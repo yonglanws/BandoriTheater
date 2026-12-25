@@ -1,0 +1,401 @@
+{
+  "SE_FOOT_RUN": {
+    "usageCount": 46
+  },
+  "event163:SE_WALK_NORMAL": {
+    "usageCount": 25
+  },
+  "SE_DOOR_C_OPEN": {
+    "usageCount": 20
+  },
+  "SE_CHEER_BIG": {
+    "usageCount": 18
+  },
+  "SE_CAMERA_SHUTTER": {
+    "usageCount": 9
+  },
+  "event19:SE_SWORD_SWING": {
+    "usageCount": 8
+  },
+  "SE_AUDIENCE_SML": {
+    "usageCount": 8
+  },
+  "SE_FOOT_WALK_WOMAN": {
+    "usageCount": 7
+  },
+  "SE_GUITAR_HIT": {
+    "usageCount": 7
+  },
+  "SE_FOOT_RUN_APP": {
+    "usageCount": 7
+  },
+  "SE_BODY_FALL_01": {
+    "usageCount": 7
+  },
+  "event178:SE_REMINISCENCE": {
+    "usageCount": 7
+  },
+  "event14:SE_SOUND_WAVE": {
+    "usageCount": 6
+  },
+  "SE_DOOR_C_CLOSE": {
+    "usageCount": 6
+  },
+  "SE_AUDIENCE_BIG": {
+    "usageCount": 6
+  },
+  "event300:SE_QUIZ_CORRECT": {
+    "usageCount": 6
+  },
+  "event172:SE_HEART_BEAT": {
+    "usageCount": 6
+  },
+  "SE_PHONE_CALL": {
+    "usageCount": 5
+  },
+  "SE_BIRD_TWITTER": {
+    "usageCount": 5
+  },
+  "event102:SE_FOOT_WALK_STAIRCASE": {
+    "usageCount": 5
+  },
+  "event52:SE_WATERFALL": {
+    "usageCount": 5
+  },
+  "SE_NOISE_CLOTH": {
+    "usageCount": 5
+  },
+  "event19:SE_MISSION_JINGLE": {
+    "usageCount": 5
+  },
+  "event300:SE_QUIZ_BUTTON": {
+    "usageCount": 5
+  },
+  "event72:SE_GAYA_WOMEN_2": {
+    "usageCount": 4
+  },
+  "event315:SE_PUT_IN_THE_BASKET": {
+    "usageCount": 4
+  },
+  "SE_PHONE_PUSH": {
+    "usageCount": 3
+  },
+  "SE_DOOR_KNOCK": {
+    "usageCount": 3
+  },
+  "SE_CLAPS_MID_CHEER": {
+    "usageCount": 3
+  },
+  "event83:SE_SCHOOL_BELL_SHORT": {
+    "usageCount": 3
+  },
+  "SE_NOISE_BAG": {
+    "usageCount": 3
+  },
+  "event222:SE_HIGH_FIVE": {
+    "usageCount": 3
+  },
+  "event268:SE_SCHOOL_BELL_VERYSHORT": {
+    "usageCount": 3
+  },
+  "event38:SE_BOW_DRAW": {
+    "usageCount": 3
+  },
+  "event33:SE_BALL_THROW": {
+    "usageCount": 3
+  },
+  "event297:SE_SHOE_RACK_OPEN": {
+    "usageCount": 3
+  },
+  "SE_PHONE_MAIL": {
+    "usageCount": 2
+  },
+  "SE_DRUM_8BEAT": {
+    "usageCount": 2
+  },
+  "event95:SE_GRASS_FLUTE_A": {
+    "usageCount": 2
+  },
+  "event56:SE_HEAVYDOOR_CLOSE": {
+    "usageCount": 2
+  },
+  "event82:SE_ZOMBIE_VOICE": {
+    "usageCount": 2
+  },
+  "SE_FOOT_LAND": {
+    "usageCount": 2
+  },
+  "event178:SE_CLAP_SOLO": {
+    "usageCount": 2
+  },
+  "event119:SE_RAIN_NORMAL_ROOM": {
+    "usageCount": 2
+  },
+  "event191:SE_SPLASH_D": {
+    "usageCount": 2
+  },
+  "SE_HAZAWA_DOOR": {
+    "usageCount": 2
+  },
+  "SE_BODY_FALL_02": {
+    "usageCount": 2
+  },
+  "event300:SE_VARIETY_COACTOR": {
+    "usageCount": 2
+  },
+  "event219:SE_CHAIR": {
+    "usageCount": 2
+  },
+  "SE_CICADA_CHIRPS": {
+    "usageCount": 2
+  },
+  "SE_DOOR_B_OPEN": {
+    "usageCount": 2
+  },
+  "SE_PIANO_HIT": {
+    "usageCount": 1
+  },
+  "event70:SE_PIANO_PRACTICE_LAST": {
+    "usageCount": 1
+  },
+  "event70:SE_CLAP_CONCERT": {
+    "usageCount": 1
+  },
+  "event95:SE_GRASS_FLUTE_B": {
+    "usageCount": 1
+  },
+  "event124:SE_SEAGULL_CRY": {
+    "usageCount": 1
+  },
+  "event160:SE_WHISTLE": {
+    "usageCount": 1
+  },
+  "SE_FOOT_RUN_SAND": {
+    "usageCount": 1
+  },
+  "SE_SPLASH_B": {
+    "usageCount": 1
+  },
+  "event160:SE_BELL_CRICKET": {
+    "usageCount": 1
+  },
+  "event160:SE_FOOT_WALK_SAND": {
+    "usageCount": 1
+  },
+  "event175:SE_FINGER_SNAP": {
+    "usageCount": 1
+  },
+  "event176:SE_CLOCK": {
+    "usageCount": 1
+  },
+  "event190:SE_VIOLIN_SHORT": {
+    "usageCount": 1
+  },
+  "event33:SE_GET_UP": {
+    "usageCount": 1
+  },
+  "event91:SE_TAKE_CARD": {
+    "usageCount": 1
+  },
+  "event19:SE_SUSPENSION_BRIDGE_C": {
+    "usageCount": 1
+  },
+  "event59:SE_SEWINGMACHINE": {
+    "usageCount": 1
+  },
+  "SE_WIND_SAD": {
+    "usageCount": 1
+  },
+  "event152:SE_SWITCH": {
+    "usageCount": 1
+  },
+  "event220:SE_TURN_PAGE2": {
+    "usageCount": 1
+  },
+  "event61:SE_PUT_CUP": {
+    "usageCount": 1
+  },
+  "event189:SE_BOOK_CLOSE": {
+    "usageCount": 1
+  },
+  "event226:SE_DEBAYASHI": {
+    "usageCount": 1
+  },
+  "event226:SE_UKEBAYASHI": {
+    "usageCount": 1
+  },
+  "SE_CLAPS_MID": {
+    "usageCount": 1
+  },
+  "event95:SE_FOOT_WALK_DEFOLIATION": {
+    "usageCount": 1
+  },
+  "event226:SE_TIMER": {
+    "usageCount": 1
+  },
+  "event152:SE_REFRESHING": {
+    "usageCount": 1
+  },
+  "event232:SE_DIG_SAND": {
+    "usageCount": 1
+  },
+  "SE_BOX_OPEN": {
+    "usageCount": 1
+  },
+  "event31:SE_WIZARD_SKILL": {
+    "usageCount": 1
+  },
+  "event19:SE_RIVER_TORRENT": {
+    "usageCount": 1
+  },
+  "event56:SE_TRICK": {
+    "usageCount": 1
+  },
+  "event48:SE_WIND_GROAN": {
+    "usageCount": 1
+  },
+  "event77:SE_NOISE_THICKET": {
+    "usageCount": 1
+  },
+  "event236:SE_DROP_WATER_JUG": {
+    "usageCount": 1
+  },
+  "event124:SE_ESCAPE_PYU": {
+    "usageCount": 1
+  },
+  "event47:SE_RAFFLE_BELL": {
+    "usageCount": 1
+  },
+  "event245:SE_HONTSUBOSUZU": {
+    "usageCount": 1
+  },
+  "event245:SE_KASHIWADE": {
+    "usageCount": 1
+  },
+  "fes2_hims:SE_AUDIENCE_BIG_SHORT": {
+    "usageCount": 1
+  },
+  "event98:SE_CRACKER": {
+    "usageCount": 1
+  },
+  "event198:SE_AUDIENCE_KIDS": {
+    "usageCount": 1
+  },
+  "event101:SE_CLAPS_SML_CHEER_FAR": {
+    "usageCount": 1
+  },
+  "event194:SE_DIVE": {
+    "usageCount": 1
+  },
+  "event28:SE_SPHENISCIDAE_2": {
+    "usageCount": 1
+  },
+  "event28:SE_SPHENISCIDAE_1": {
+    "usageCount": 1
+  },
+  "event28:SE_SPHENISCIDAE_4": {
+    "usageCount": 1
+  },
+  "event122:SE_TRAIN": {
+    "usageCount": 1
+  },
+  "event289:SE_WIND_SPRING": {
+    "usageCount": 1
+  },
+  "event194:SE_SWIM": {
+    "usageCount": 1
+  },
+  "event219:SE_SMARTPHONE": {
+    "usageCount": 1
+  },
+  "Birthday21:SE_WRITING_PEN_2": {
+    "usageCount": 1
+  },
+  "event297:SE_SHOE_RACK_CLOSE": {
+    "usageCount": 1
+  },
+  "event297:SE_SHOE_RACK_CLOSE_FORCEFULLY": {
+    "usageCount": 1
+  },
+  "event257:SE_DOOR_HOME_OPEN": {
+    "usageCount": 1
+  },
+  "event279:SE_MESSAGE_RINGTONES": {
+    "usageCount": 1
+  },
+  "event297:SE_RANA_GUITAR_SHORT_PHONE": {
+    "usageCount": 1
+  },
+  "event219:SE_TELOP_2": {
+    "usageCount": 1
+  },
+  "event300:SE_QUIZ_INCORRECT": {
+    "usageCount": 1
+  },
+  "event268:SE_HOLD_PAPER": {
+    "usageCount": 1
+  },
+  "SE_EVE_RADIO_SHORT": {
+    "usageCount": 1
+  },
+  "SE_SAMURAI_SWORD": {
+    "usageCount": 1
+  },
+  "SE_HOLD_PAPER": {
+    "usageCount": 1
+  },
+  "SE_CURTAIN_OPEN": {
+    "usageCount": 1
+  },
+  "event198:SE_AUDIENCE_KIDS_SHORT": {
+    "usageCount": 1
+  },
+  "event306:SE_NOISE_PLASTICBAG": {
+    "usageCount": 1
+  },
+  "event310:SE_EVE_RADIO_SHORT": {
+    "usageCount": 1
+  },
+  "event266:SE_JET_SKI1": {
+    "usageCount": 1
+  },
+  "SE_SPLASH_A": {
+    "usageCount": 1
+  },
+  "event266:SE_JET_SKI2": {
+    "usageCount": 1
+  },
+  "SE_ HUNGRY": {
+    "usageCount": 1
+  },
+  "event154:SE_AIRPLANE": {
+    "usageCount": 1
+  },
+  "SE_EXPLOSION_MIN": {
+    "usageCount": 1
+  },
+  "event173:SE_SHOUT": {
+    "usageCount": 1
+  },
+  "スマホ音(着信音)": {
+    "usageCount": 1
+  },
+  "SE_CLAPS_SML_CHEER": {
+    "usageCount": 1
+  },
+  "SE_LAUGH_MID": {
+    "usageCount": 1
+  },
+  "SE_DOOR_A_CLOSE": {
+    "usageCount": 1
+  },
+  "SE_PHONE_VIB": {
+    "usageCount": 1
+  },
+  "SE_RAIN_GRD_HARD": {
+    "usageCount": 1
+  },
+  "SE_CLAPS_MIN": {
+    "usageCount": 1
+  }
+}

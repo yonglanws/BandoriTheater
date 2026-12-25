@@ -1,0 +1,3056 @@
+{
+  "bg00064": {
+    "sampleCount": 27,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "04_Nobiri",
+      "63_longing",
+      "03_Normal"
+    ],
+    "topBands": [
+      45,
+      3
+    ]
+  },
+  "bg00457": {
+    "sampleCount": 11,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "13_Shittori",
+      "assignmentsong_ruirin",
+      "49_comical"
+    ],
+    "topBands": [
+      1,
+      3
+    ]
+  },
+  "bg00069": {
+    "sampleCount": 10,
+    "locationGroup": "school",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "nostalgic"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "17_Pinch",
+      "04_Nobiri"
+    ],
+    "labelCn": "羽丘女子学园 走廊",
+    "topBands": [
+      2,
+      45
+    ]
+  },
+  "bg00033": {
+    "sampleCount": 9,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "03_Normal",
+      "04_Nobiri"
+    ],
+    "labelCn": "录音棚",
+    "topBands": [
+      2,
+      5
+    ]
+  },
+  "bg00055": {
+    "sampleCount": 9,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "03_Normal",
+      "07_Comedy"
+    ],
+    "labelCn": "演艺经纪公司 会议室",
+    "topBands": [
+      4
+    ]
+  },
+  "bg00034": {
+    "sampleCount": 8,
+    "locationGroup": "livehouse",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "energetic"
+    ],
+    "coBgmTop": [
+      "03_Normal",
+      "00_Muon",
+      "05_Sirious"
+    ],
+    "labelCn": "CiRCLE大厅",
+    "topBands": [
+      1,
+      4
+    ]
+  },
+  "bg00039": {
+    "sampleCount": 6,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "03_Normal",
+      "23_BeforeLive"
+    ],
+    "labelCn": "市谷家 仓库",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00001": {
+    "sampleCount": 5,
+    "locationGroup": "school",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "nostalgic"
+    ],
+    "coBgmTop": [
+      "03_Normal",
+      "44_evening"
+    ],
+    "labelCn": "花咲川女子学园 教室",
+    "topBands": [
+      1,
+      3
+    ]
+  },
+  "bg00012": {
+    "sampleCount": 5,
+    "locationGroup": "school",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "nostalgic"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "03_Normal",
+      "12_Odekake"
+    ],
+    "labelCn": "羽丘女子学园 天台",
+    "topBands": [
+      2
+    ]
+  },
+  "bg00478": {
+    "sampleCount": 5,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "10_Kandou",
+      "29_Normal_2"
+    ],
+    "labelCn": "广町家 工作室",
+    "topBands": [
+      21
+    ]
+  },
+  "bg00029": {
+    "sampleCount": 4,
+    "locationGroup": "livehouse",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "energetic"
+    ],
+    "coBgmTop": [
+      "29_Normal_2",
+      "00_Muon",
+      "03_Normal"
+    ],
+    "labelCn": "CiRCLE 咖啡厅",
+    "topBands": [
+      5,
+      1
+    ]
+  },
+  "bg00026": {
+    "sampleCount": 4,
+    "locationGroup": "livehouse",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "energetic"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "10_Kandou",
+      "03_Normal"
+    ],
+    "labelCn": "CiRCLE 舞台",
+    "topBands": [
+      2,
+      1
+    ]
+  },
+  "bg00028": {
+    "sampleCount": 4,
+    "locationGroup": "livehouse",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "energetic"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "03_Normal",
+      "13_Shittori"
+    ],
+    "labelCn": "CiRCLE 休息室",
+    "topBands": [
+      2,
+      1
+    ]
+  },
+  "bg00314": {
+    "sampleCount": 4,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "15_Unrest",
+      "30_Serious_2"
+    ],
+    "labelCn": "费尔蒙德城堡 大房间",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00739": {
+    "sampleCount": 4,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "13_Shittori"
+    ],
+    "labelCn": "八潮家 瑠唯的房间",
+    "topBands": [
+      21,
+      5
+    ]
+  },
+  "bg00008": {
+    "sampleCount": 4,
+    "locationGroup": "school",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "nostalgic"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "03_Normal",
+      "04_Nobiri"
+    ],
+    "labelCn": "羽丘女子学园 1-A教室",
+    "topBands": [
+      18,
+      2
+    ]
+  },
+  "bg00004": {
+    "sampleCount": 4,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "57_Normal_3",
+      "00_Muon",
+      "05_Sirious"
+    ],
+    "labelCn": "放学后",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00017": {
+    "sampleCount": 4,
+    "locationGroup": "commercial",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "warm"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "03_Normal",
+      "07_Comedy"
+    ],
+    "labelCn": "商店街",
+    "topBands": [
+      2,
+      21
+    ]
+  },
+  "bg01067": {
+    "sampleCount": 4,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "08_Sad",
+      "21_Enjoy"
+    ],
+    "labelCn": "结业典礼 当天",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00011": {
+    "sampleCount": 4,
+    "locationGroup": "school",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "nostalgic"
+    ],
+    "coBgmTop": [
+      "44_evening",
+      "00_Muon",
+      "03_Normal"
+    ],
+    "labelCn": "羽丘女子学园 校门口",
+    "topBands": [
+      45,
+      18
+    ]
+  },
+  "bg00010": {
+    "sampleCount": 3,
+    "locationGroup": "school",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "nostalgic"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "03_Normal",
+      "29_Normal_2"
+    ],
+    "labelCn": "羽丘女子学园校门",
+    "topBands": [
+      5,
+      2
+    ]
+  },
+  "bg00044": {
+    "sampleCount": 3,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "04_Nobiri",
+      "07_Comedy"
+    ],
+    "labelCn": "弦卷家",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00419": {
+    "sampleCount": 3,
+    "locationGroup": "commercial",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "warm"
+    ],
+    "coBgmTop": [
+      "08_Sad",
+      "00_Muon",
+      "04_Nobiri"
+    ],
+    "labelCn": "山吹面包房",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00775": {
+    "sampleCount": 3,
+    "locationGroup": "outdoor",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "04_Nobiri",
+      "11_Rain"
+    ],
+    "labelCn": "繁华街",
+    "topBands": [
+      45,
+      1
+    ]
+  },
+  "bg01062": {
+    "sampleCount": 3,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "65_rain_light",
+      "63_longing"
+    ],
+    "labelCn": "长崎家 起居室",
+    "topBands": [
+      45
+    ]
+  },
+  "bg00076": {
+    "sampleCount": 3,
+    "locationGroup": "commercial",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "warm"
+    ],
+    "coBgmTop": [
+      "12_Odekake",
+      "00_Muon"
+    ],
+    "labelCn": "购物结束后",
+    "topBands": [
+      18,
+      3
+    ]
+  },
+  "bg00170": {
+    "sampleCount": 3,
+    "locationGroup": "waterside",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "hellohappy_06"
+    ],
+    "labelCn": "水族馆 馆内",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00205": {
+    "sampleCount": 3,
+    "locationGroup": "waterside",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "hellohappy_06",
+      "49_comical"
+    ],
+    "labelCn": "水族馆 海豚表演会场",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00005": {
+    "sampleCount": 3,
+    "locationGroup": "outdoor",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon"
+    ],
+    "labelCn": "上学路上",
+    "topBands": [
+      1,
+      3
+    ]
+  },
+  "bg00371": {
+    "sampleCount": 3,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "03_Normal",
+      "00_Muon"
+    ],
+    "topBands": [
+      45
+    ]
+  },
+  "bg01185": {
+    "sampleCount": 3,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "21_Enjoy",
+      "20_Sports"
+    ],
+    "labelCn": "节目录制日",
+    "topBands": [
+      4
+    ]
+  },
+  "bg00056": {
+    "sampleCount": 3,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "04_Nobiri"
+    ],
+    "labelCn": "巡演第二周结束的几天后",
+    "topBands": [
+      4
+    ]
+  },
+  "bg00014": {
+    "sampleCount": 3,
+    "locationGroup": "outdoor",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "03_Normal",
+      "07_Comedy"
+    ],
+    "labelCn": "车站前",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00038": {
+    "sampleCount": 2,
+    "locationGroup": "commercial",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "warm"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "03_Normal",
+      "21_Enjoy"
+    ],
+    "labelCn": "便利店",
+    "topBands": [
+      5
+    ]
+  },
+  "bg00015": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "03_Normal",
+      "05_Sirious"
+    ],
+    "labelCn": "打工结束后",
+    "topBands": [
+      2,
+      5
+    ]
+  },
+  "bg00350": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "13_Shittori",
+      "00_Muon",
+      "05_Sirious"
+    ],
+    "topBands": [
+      5
+    ]
+  },
+  "bg00036": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "05_Sirious",
+      "00_Muon",
+      "36_piano_miss_concert"
+    ],
+    "topBands": [
+      5
+    ]
+  },
+  "bg00035": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "13_Shittori",
+      "00_Muon"
+    ],
+    "labelCn": "钢琴比赛当天",
+    "topBands": [
+      5,
+      21
+    ]
+  },
+  "bg00331": {
+    "sampleCount": 2,
+    "locationGroup": "commercial",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "warm"
+    ],
+    "coBgmTop": [
+      "03_Normal",
+      "04_Nobiri"
+    ],
+    "labelCn": "商店街 北泽精肉店",
+    "topBands": [
+      1,
+      21
+    ]
+  },
+  "bg00421": {
+    "sampleCount": 2,
+    "locationGroup": "school",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "nostalgic"
+    ],
+    "coBgmTop": [],
+    "labelCn": "吹树叶体验教室",
+    "topBands": [
+      5,
+      1
+    ]
+  },
+  "bg00006": {
+    "sampleCount": 2,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "04_Nobiri",
+      "03_Normal"
+    ],
+    "labelCn": "回家路上",
+    "topBands": [
+      1,
+      5
+    ]
+  },
+  "bg00499": {
+    "sampleCount": 2,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "03_Normal"
+    ],
+    "labelCn": "CHU²的公寓 录音棚",
+    "topBands": [
+      18
+    ]
+  },
+  "bg00123": {
+    "sampleCount": 2,
+    "locationGroup": "waterside",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "20_Sports",
+      "29_Normal_2",
+      "00_Muon"
+    ],
+    "labelCn": "海边",
+    "topBands": [
+      1,
+      18
+    ]
+  },
+  "bg00858": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "45_serious_3",
+      "04_Nobiri",
+      "00_Muon"
+    ],
+    "labelCn": "游乐园 摩天轮座舱内",
+    "topBands": [
+      2
+    ]
+  },
+  "bg00192": {
+    "sampleCount": 2,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "13_Shittori",
+      "04_Nobiri"
+    ],
+    "labelCn": "牛込家 里美的房间",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00215": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "46_GoodNight_normal",
+      "00_Muon"
+    ],
+    "topBands": [
+      1
+    ]
+  },
+  "bg00645": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "46_GoodNight_normal",
+      "04_Nobiri"
+    ],
+    "topBands": [
+      1
+    ]
+  },
+  "bg00071": {
+    "sampleCount": 2,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [],
+    "labelCn": "市谷家 有咲的房间",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00066": {
+    "sampleCount": 2,
+    "locationGroup": "school",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "nostalgic"
+    ],
+    "coBgmTop": [
+      "00_Muon"
+    ],
+    "labelCn": "艺人经纪公司 走廊",
+    "topBands": [
+      4
+    ]
+  },
+  "bg00970": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "03_Normal",
+      "00_Muon",
+      "46_GoodNight_normal"
+    ],
+    "topBands": [
+      4
+    ]
+  },
+  "bg00500": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "12_Odekake",
+      "00_Muon",
+      "13_Shittori"
+    ],
+    "labelCn": "放学后",
+    "topBands": [
+      2
+    ]
+  },
+  "bg00018": {
+    "sampleCount": 2,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [],
+    "labelCn": "回家路上",
+    "topBands": [
+      5,
+      1
+    ]
+  },
+  "bg00919": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "57_Normal_3",
+      "00_Muon"
+    ],
+    "labelCn": "几小时前",
+    "topBands": [
+      45,
+      1
+    ]
+  },
+  "bg01063": {
+    "sampleCount": 2,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "04_Nobiri",
+      "00_Muon"
+    ],
+    "labelCn": "公寓 大厅",
+    "topBands": [
+      45
+    ]
+  },
+  "bg00999": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "topBands": [
+      45
+    ]
+  },
+  "bg01058": {
+    "sampleCount": 2,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "05_Sirious"
+    ],
+    "labelCn": "弦卷家 外观",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00053": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon"
+    ],
+    "topBands": [
+      3,
+      2
+    ]
+  },
+  "bg00068": {
+    "sampleCount": 2,
+    "locationGroup": "school",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "nostalgic"
+    ],
+    "coBgmTop": [
+      "57_Normal_3",
+      "03_Normal"
+    ],
+    "labelCn": "花咲川女子学园 1-B教室前",
+    "topBands": [
+      3,
+      1
+    ]
+  },
+  "bg00293": {
+    "sampleCount": 2,
+    "locationGroup": "commercial",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "warm"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "21_Enjoy",
+      "12_Odekake"
+    ],
+    "labelCn": "购物中心 美食广场",
+    "topBands": [
+      18,
+      3
+    ]
+  },
+  "bg00472": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "night",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [],
+    "labelCn": "一个月后",
+    "topBands": [
+      18,
+      45
+    ]
+  },
+  "bg00978": {
+    "sampleCount": 2,
+    "locationGroup": "school",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "nostalgic"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "45_serious_3"
+    ],
+    "labelCn": "花咲川女子学园 天台",
+    "topBands": [
+      3
+    ]
+  },
+  "bg01108": {
+    "sampleCount": 2,
+    "locationGroup": "waterside",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "21_Enjoy",
+      "hellohappy_06"
+    ],
+    "labelCn": "水族馆 后院",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00203": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "12_Odekake"
+    ],
+    "labelCn": "井之岛",
+    "topBands": [
+      18
+    ]
+  },
+  "bg01095": {
+    "sampleCount": 2,
+    "locationGroup": "commercial",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "warm"
+    ],
+    "coBgmTop": [
+      "04_Nobiri",
+      "57_Normal_3"
+    ],
+    "labelCn": "井之岛 简餐店",
+    "topBands": [
+      18,
+      4
+    ]
+  },
+  "bg00552": {
+    "sampleCount": 2,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "22_christmas",
+      "49_comical",
+      "00_Muon"
+    ],
+    "labelCn": "弦巻家プライベートジェット機内",
+    "topBands": [
+      18,
+      1
+    ]
+  },
+  "bg01126": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "labelCn": "某天早晨",
+    "topBands": [
+      2,
+      4
+    ]
+  },
+  "bg00416": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "topBands": [
+      2
+    ]
+  },
+  "bg01150": {
+    "sampleCount": 2,
+    "locationGroup": "outdoor",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "12_Odekake",
+      "04_Nobiri"
+    ],
+    "labelCn": "欧洲公园 射箭场",
+    "topBands": [
+      4
+    ]
+  },
+  "bg00549": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "labelCn": "演出结束后",
+    "topBands": [
+      45
+    ]
+  },
+  "bg01129": {
+    "sampleCount": 2,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "45_serious_3",
+      "00_Muon"
+    ],
+    "labelCn": "高松家 灯的房间",
+    "topBands": [
+      45
+    ]
+  },
+  "bg01176": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "08_Sad",
+      "00_Muon"
+    ],
+    "topBands": [
+      45
+    ]
+  },
+  "bg01173": {
+    "sampleCount": 2,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "08_Sad",
+      "58_Sad_2",
+      "00_Muon"
+    ],
+    "labelCn": "若叶家 睦的房间",
+    "topBands": [
+      45
+    ]
+  },
+  "bg00997": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "04_Nobiri",
+      "00_Muon"
+    ],
+    "labelCn": "收录日",
+    "topBands": [
+      4
+    ]
+  },
+  "bg00023": {
+    "sampleCount": 2,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "29_Normal_2",
+      "00_Muon",
+      "04_Nobiri"
+    ],
+    "labelCn": "住宅区",
+    "topBands": [
+      5
+    ]
+  },
+  "bg01221": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "04_Nobiri"
+    ],
+    "labelCn": "1小时后",
+    "topBands": [
+      5
+    ]
+  },
+  "bg01128": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "04_Nobiri",
+      "00_Muon"
+    ],
+    "topBands": [
+      2
+    ]
+  },
+  "bg00959": {
+    "sampleCount": 2,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "29_Normal_2"
+    ],
+    "topBands": [
+      21
+    ]
+  },
+  "bg00081": {
+    "sampleCount": 1,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "00_Muon"
+    ],
+    "labelCn": "今井家 莉莎的房间",
+    "topBands": [
+      5
+    ]
+  },
+  "bg00080": {
+    "sampleCount": 1,
+    "locationGroup": "commercial",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "warm"
+    ],
+    "coBgmTop": [
+      "03_Normal",
+      "00_Muon",
+      "04_Nobiri"
+    ],
+    "labelCn": "家庭餐厅",
+    "topBands": [
+      2
+    ]
+  },
+  "bg00138": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "03_Normal",
+      "06_Comedy_dotabata"
+    ],
+    "labelCn": "与此同时，另一边……",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00260": {
+    "sampleCount": 1,
+    "locationGroup": "school",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "nostalgic"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "07_Comedy",
+      "03_Normal"
+    ],
+    "labelCn": "羽丘女子学园 古井",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00351": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "13_Shittori"
+    ],
+    "topBands": [
+      5
+    ]
+  },
+  "bg00108": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "29_Normal_2",
+      "00_Muon"
+    ],
+    "labelCn": "等候室",
+    "topBands": [
+      5
+    ]
+  },
+  "bg00073": {
+    "sampleCount": 1,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [],
+    "labelCn": "牛込家 里美的房间",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00452": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "13_Shittori"
+    ],
+    "topBands": [
+      2
+    ]
+  },
+  "bg00363": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "04_Nobiri",
+      "00_Muon"
+    ],
+    "topBands": [
+      1
+    ]
+  },
+  "bg00719": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "12_Odekake"
+    ],
+    "labelCn": "渡轮 甲板",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00722": {
+    "sampleCount": 1,
+    "locationGroup": "outdoor",
+    "indoor": false,
+    "timeOfDay": "night",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [],
+    "labelCn": "深夜",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00723": {
+    "sampleCount": 1,
+    "locationGroup": "waterside",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "poppin_24"
+    ],
+    "labelCn": "海边",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00316": {
+    "sampleCount": 1,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [],
+    "labelCn": "费尔蒙德城堡 小房间",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00762": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "15_Unrest"
+    ],
+    "topBands": [
+      3
+    ]
+  },
+  "bg00315": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "16_Romeo",
+      "00_Muon"
+    ],
+    "topBands": [
+      3
+    ]
+  },
+  "bg00804": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon"
+    ],
+    "labelCn": "修学旅行 第一天",
+    "topBands": [
+      4
+    ]
+  },
+  "bg00183": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "04_Nobiri",
+      "00_Muon",
+      "07_Comedy"
+    ],
+    "labelCn": "旅游大巴 车内",
+    "topBands": [
+      4
+    ]
+  },
+  "bg00746": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "night",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "00_Muon"
+    ],
+    "labelCn": "傍晚",
+    "topBands": [
+      5
+    ]
+  },
+  "bg00094": {
+    "sampleCount": 1,
+    "locationGroup": "commercial",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "warm"
+    ],
+    "coBgmTop": [
+      "29_Normal_2",
+      "00_Muon",
+      "04_Nobiri"
+    ],
+    "labelCn": "旅馆 馆内商店",
+    "topBands": [
+      5
+    ]
+  },
+  "bg00808": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "13_Shittori",
+      "04_Nobiri"
+    ],
+    "labelCn": "旅馆 客房",
+    "topBands": [
+      4
+    ]
+  },
+  "bg00824": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "topBands": [
+      21
+    ]
+  },
+  "bg00065": {
+    "sampleCount": 1,
+    "locationGroup": "commercial",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "warm"
+    ],
+    "coBgmTop": [
+      "04_Nobiri"
+    ],
+    "labelCn": "江户川乐器店",
+    "topBands": [
+      21
+    ]
+  },
+  "bg00524": {
+    "sampleCount": 1,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "00_Muon"
+    ],
+    "labelCn": "广町家 工作室",
+    "topBands": [
+      21
+    ]
+  },
+  "bg00037": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "04_Nobiri"
+    ],
+    "labelCn": "音乐比赛会场 休息室",
+    "topBands": [
+      21
+    ]
+  },
+  "bg00352": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "04_Nobiri",
+      "45_serious_3"
+    ],
+    "topBands": [
+      5
+    ]
+  },
+  "bg00045": {
+    "sampleCount": 1,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "abstract",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "assignmentsong_ruirin"
+    ],
+    "labelCn": "白金家 燐子的房间",
+    "topBands": [
+      5
+    ]
+  },
+  "bg00855": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "04_Nobiri",
+      "06_Comedy_dotabata"
+    ],
+    "labelCn": "游乐园",
+    "topBands": [
+      2
+    ]
+  },
+  "bg00857": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "15_Unrest",
+      "06_Comedy_dotabata"
+    ],
+    "labelCn": "鬼屋",
+    "topBands": [
+      2
+    ]
+  },
+  "bg00531": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "45_serious_3"
+    ],
+    "topBands": [
+      2
+    ]
+  },
+  "bg00856": {
+    "sampleCount": 1,
+    "locationGroup": "commercial",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "warm"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "45_serious_3",
+      "07_Comedy"
+    ],
+    "labelCn": "游乐园 旋转咖啡杯",
+    "topBands": [
+      2
+    ]
+  },
+  "bg00082": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon"
+    ],
+    "labelCn": "早晨",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00105": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "03_Normal",
+      "00_Muon"
+    ],
+    "labelCn": "午休时间",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00016": {
+    "sampleCount": 1,
+    "locationGroup": "outdoor",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "44_crowd_people",
+      "00_Muon"
+    ],
+    "labelCn": "车站前",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00019": {
+    "sampleCount": 1,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [],
+    "labelCn": "山吹家门前",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00758": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "topBands": [
+      1
+    ]
+  },
+  "bg00025": {
+    "sampleCount": 1,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [],
+    "labelCn": "住宅区",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00949": {
+    "sampleCount": 1,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [],
+    "labelCn": "回家路上",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00860": {
+    "sampleCount": 1,
+    "locationGroup": "school",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "nostalgic"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "03_Normal",
+      "43_elegant"
+    ],
+    "labelCn": "庆鹏女子大学 食堂",
+    "topBands": [
+      4
+    ]
+  },
+  "bg00966": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "29_Normal_2",
+      "47_Japanese"
+    ],
+    "labelCn": "落语研究会 活动室",
+    "topBands": [
+      4
+    ]
+  },
+  "bg00969": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "topBands": [
+      4
+    ]
+  },
+  "bg00526": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "topBands": [
+      4
+    ]
+  },
+  "bg00282": {
+    "sampleCount": 1,
+    "locationGroup": "waterside",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "57_Normal_3",
+      "04_Nobiri"
+    ],
+    "labelCn": "欢乐岛 海滩",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00989": {
+    "sampleCount": 1,
+    "locationGroup": "waterside",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "57_Normal_3",
+      "26_RPG_dungeon"
+    ],
+    "labelCn": "海边的洞穴",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00991": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "12_Odekake",
+      "13_Shittori"
+    ],
+    "labelCn": "古代遗迹",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00404": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "29_Normal_2"
+    ],
+    "labelCn": "放学后",
+    "topBands": [
+      18
+    ]
+  },
+  "bg01026": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "topBands": [
+      2
+    ]
+  },
+  "bg00586": {
+    "sampleCount": 1,
+    "locationGroup": "commercial",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "warm"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "47_Japanese",
+      "49_comical"
+    ],
+    "labelCn": "和服店",
+    "topBands": [
+      21
+    ]
+  },
+  "bg00171": {
+    "sampleCount": 1,
+    "locationGroup": "outdoor",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "labelCn": "神社",
+    "topBands": [
+      21
+    ]
+  },
+  "bg00257": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "28_Nonbiri_Japanese"
+    ],
+    "topBands": [
+      21
+    ]
+  },
+  "bg00752": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "59_unrest_2",
+      "00_Muon"
+    ],
+    "topBands": [
+      3
+    ]
+  },
+  "bg01022": {
+    "sampleCount": 1,
+    "locationGroup": "outdoor",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "57_Normal_3"
+    ],
+    "labelCn": "繁华街",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00283": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "05_Sirious"
+    ],
+    "topBands": [
+      3
+    ]
+  },
+  "bg00085": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "05_Sirious"
+    ],
+    "topBands": [
+      3
+    ]
+  },
+  "bg00161": {
+    "sampleCount": 1,
+    "locationGroup": "commercial",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "warm"
+    ],
+    "coBgmTop": [
+      "12_Odekake"
+    ],
+    "labelCn": "购物中心 杂货店",
+    "topBands": [
+      18
+    ]
+  },
+  "bg00565": {
+    "sampleCount": 1,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "38_GoodNight",
+      "10_Kandou"
+    ],
+    "labelCn": "广町家 工作室",
+    "topBands": [
+      21
+    ]
+  },
+  "bg00458": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "45_serious_3",
+      "00_Muon"
+    ],
+    "topBands": [
+      3
+    ]
+  },
+  "bg00599": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "08_Sad"
+    ],
+    "topBands": [
+      3
+    ]
+  },
+  "bg01099": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "63_longing"
+    ],
+    "topBands": [
+      3
+    ]
+  },
+  "bg01085": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "topBands": [
+      1
+    ]
+  },
+  "bg01086": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "21_Enjoy"
+    ],
+    "topBands": [
+      1
+    ]
+  },
+  "bg01087": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "poppin_06_scenario",
+      "00_Muon",
+      "poppin_29_scenario"
+    ],
+    "topBands": [
+      1
+    ]
+  },
+  "bg00169": {
+    "sampleCount": 1,
+    "locationGroup": "waterside",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon"
+    ],
+    "labelCn": "水族馆 入口",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00167": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "hellohappy_06"
+    ],
+    "topBands": [
+      3
+    ]
+  },
+  "bg00310": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "labelCn": "电车",
+    "topBands": [
+      18
+    ]
+  },
+  "bg00783": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "labelCn": "井之岛 灯光秀会场",
+    "topBands": [
+      18
+    ]
+  },
+  "bg00009": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "topBands": [
+      2
+    ]
+  },
+  "bg00456": {
+    "sampleCount": 1,
+    "locationGroup": "school",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "nostalgic"
+    ],
+    "coBgmTop": [
+      "afterglow_08",
+      "00_Muon",
+      "afterglow_13_scenario"
+    ],
+    "labelCn": "羽丘女子学园 中庭",
+    "topBands": [
+      2
+    ]
+  },
+  "bg00725": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "04_Nobiri",
+      "12_Odekake"
+    ],
+    "labelCn": "休假当天",
+    "topBands": [
+      4
+    ]
+  },
+  "bg01152": {
+    "sampleCount": 1,
+    "locationGroup": "waterside",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "21_Enjoy",
+      "20_Sports"
+    ],
+    "labelCn": "欧洲公园 湖区",
+    "topBands": [
+      4
+    ]
+  },
+  "bg00079": {
+    "sampleCount": 1,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [],
+    "labelCn": "山吹家 沙绫的房间",
+    "topBands": [
+      1
+    ]
+  },
+  "bg01167": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "44_evening"
+    ],
+    "labelCn": "SPACE旧址",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00492": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "69_dark_waltz",
+      "70_comical_waltz"
+    ],
+    "labelCn": "武道馆",
+    "topBands": [
+      45
+    ]
+  },
+  "bg01174": {
+    "sampleCount": 1,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "16_Romeo"
+    ],
+    "labelCn": "丰川家 台球室",
+    "topBands": [
+      45
+    ]
+  },
+  "bg01171": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "topBands": [
+      45
+    ]
+  },
+  "bg00918": {
+    "sampleCount": 1,
+    "locationGroup": "livehouse",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "energetic"
+    ],
+    "coBgmTop": [
+      "45_serious_3",
+      "00_Muon"
+    ],
+    "labelCn": "RiNG 录音棚",
+    "topBands": [
+      45
+    ]
+  },
+  "bg00146": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "topBands": [
+      4
+    ]
+  },
+  "bg00815": {
+    "sampleCount": 1,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "46_GoodNight_normal"
+    ],
+    "labelCn": "桐谷家 透子的房间",
+    "topBands": [
+      21
+    ]
+  },
+  "bg00603": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "28_Nonbiri_Japanese",
+      "04_Nobiri"
+    ],
+    "labelCn": "广播室",
+    "topBands": [
+      4
+    ]
+  },
+  "bg01206": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "04_Nobiri"
+    ],
+    "topBands": [
+      4
+    ]
+  },
+  "bg00162": {
+    "sampleCount": 1,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [],
+    "labelCn": "若宫家 伊芙的房间",
+    "topBands": [
+      4
+    ]
+  },
+  "bg00024": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "44_evening"
+    ],
+    "topBands": [
+      4
+    ]
+  },
+  "bg00766": {
+    "sampleCount": 1,
+    "locationGroup": "outdoor",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "labelCn": "车站前",
+    "topBands": [
+      5
+    ]
+  },
+  "bg01222": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "labelCn": "托儿所",
+    "topBands": [
+      3
+    ]
+  },
+  "bg01233": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "21_Enjoy"
+    ],
+    "topBands": [
+      2
+    ]
+  },
+  "bg01245": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "circle_thanks_music",
+      "00_Muon"
+    ],
+    "topBands": [
+      1
+    ]
+  },
+  "bg00340": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "night",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "00_Muon"
+    ],
+    "labelCn": "某天晚上",
+    "topBands": [
+      4
+    ]
+  },
+  "bg01253": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "12_Odekake"
+    ],
+    "labelCn": "巡演第三周 首日",
+    "topBands": [
+      4
+    ]
+  },
+  "bg01255": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon"
+    ],
+    "labelCn": "福井县",
+    "topBands": [
+      4
+    ]
+  },
+  "bg00838": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "labelCn": "夏のある日",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00735": {
+    "sampleCount": 1,
+    "locationGroup": "waterside",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon"
+    ],
+    "labelCn": "海",
+    "topBands": [
+      18
+    ]
+  },
+  "bg00125": {
+    "sampleCount": 1,
+    "locationGroup": "home",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "calm"
+    ],
+    "coBgmTop": [
+      "04_Nobiri"
+    ],
+    "labelCn": "海の家",
+    "topBands": [
+      18
+    ]
+  },
+  "bg00375": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "29_Normal_2",
+      "00_Muon"
+    ],
+    "labelCn": "廃校 屋外",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00836": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "13_Shittori"
+    ],
+    "labelCn": "南の島 山道",
+    "topBands": [
+      1
+    ]
+  },
+  "bg00100": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "13_Shittori"
+    ],
+    "topBands": [
+      1
+    ]
+  },
+  "bg00057": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "29_Normal_2"
+    ],
+    "topBands": [
+      21
+    ]
+  },
+  "bg00132": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "topBands": [
+      5
+    ]
+  },
+  "bg00850": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "yatai",
+      "00_Muon",
+      "83_kawara_maturi"
+    ],
+    "topBands": [
+      5
+    ]
+  },
+  "bg01287": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "04_Nobiri"
+    ],
+    "topBands": [
+      21
+    ]
+  },
+  "bg00828": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "13_Shittori",
+      "00_Muon",
+      "29_Normal_2"
+    ],
+    "topBands": [
+      21
+    ]
+  },
+  "bg01288": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "00_Muon",
+      "29_Normal_2"
+    ],
+    "topBands": [
+      21
+    ]
+  },
+  "bg00003": {
+    "sampleCount": 1,
+    "locationGroup": "school",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "nostalgic"
+    ],
+    "coBgmTop": [
+      "00_Muon"
+    ],
+    "labelCn": "花咲川女子学园",
+    "topBands": [
+      3
+    ]
+  },
+  "bg00030": {
+    "sampleCount": 1,
+    "locationGroup": "commercial",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "warm"
+    ],
+    "coBgmTop": [
+      "03_Normal"
+    ],
+    "labelCn": "咖啡厅",
+    "topBands": [
+      5
+    ]
+  },
+  "bg00470": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [],
+    "labelCn": "春",
+    "topBands": [
+      21
+    ]
+  },
+  "bg00471": {
+    "sampleCount": 1,
+    "locationGroup": "school",
+    "indoor": true,
+    "timeOfDay": "night",
+    "moodTags": [
+      "calm",
+      "nostalgic"
+    ],
+    "coBgmTop": [
+      "03_Normal"
+    ],
+    "labelCn": "月之森女子学园 走廊",
+    "topBands": [
+      21
+    ]
+  },
+  "bg00473": {
+    "sampleCount": 1,
+    "locationGroup": "school",
+    "indoor": true,
+    "timeOfDay": "night",
+    "moodTags": [
+      "calm",
+      "nostalgic"
+    ],
+    "coBgmTop": [
+      "03_Normal",
+      "08_Sad"
+    ],
+    "labelCn": "月之森女子学园 庭园",
+    "topBands": [
+      21
+    ]
+  },
+  "bg00496": {
+    "sampleCount": 1,
+    "locationGroup": "livehouse",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "energetic"
+    ],
+    "coBgmTop": [
+      "03_Normal"
+    ],
+    "labelCn": "Galaxy 舞台",
+    "topBands": [
+      18
+    ]
+  },
+  "bg00497": {
+    "sampleCount": 1,
+    "locationGroup": "other",
+    "indoor": false,
+    "timeOfDay": "day",
+    "moodTags": [
+      "bright"
+    ],
+    "coBgmTop": [
+      "03_Normal"
+    ],
+    "topBands": [
+      18
+    ]
+  },
+  "bg00528": {
+    "sampleCount": 1,
+    "locationGroup": "livehouse",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "energetic"
+    ],
+    "coBgmTop": [],
+    "labelCn": "Galaxy 舞台",
+    "topBands": [
+      18
+    ]
+  },
+  "bg00455": {
+    "sampleCount": 1,
+    "locationGroup": "school",
+    "indoor": true,
+    "timeOfDay": "indoor",
+    "moodTags": [
+      "nostalgic"
+    ],
+    "coBgmTop": [
+      "04_Nobiri"
+    ],
+    "labelCn": "羽丘女子学园 中庭",
+    "topBands": [
+      45
+    ]
+  }
+}

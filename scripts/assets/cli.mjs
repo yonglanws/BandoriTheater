@@ -20,6 +20,7 @@ import {
   BestdoriClient,
   buildCatalog,
   loadCatalog,
+  loadDefaultCatalogSemantics,
 } from '../../out-host/host/assets/index.js';
 
 const USAGE = `BandoriTheater asset CLI
@@ -67,18 +68,30 @@ function parseArgs(argv) {
   return { positionals, flags };
 }
 
-function bgmRequestFor(rawKey) {
+async function bgmRequestFor(cache, rawKey) {
   const key = rawKey.trim();
   if (key.startsWith('song:')) {
     const name = key.slice('song:'.length);
-    return { key: name, bundlePath: 'sound/bgm', fileName: `${name}.mp3` };
+    const bundlePath = /^bgm\d+$/i.test(name) ? `sound/${name}` : 'sound/bgm';
+    let fileName = `${name}.mp3`;
+    try {
+      const resolved = await cache.resolveBgmFileName(name, bundlePath);
+      fileName = resolved.fileName;
+    } catch {
+      // Fallback to `${name}.mp3` when explorer listing is unavailable.
+    }
+    return { key: name, bundlePath, fileName };
   }
   const scenarioKey = key.startsWith('scenario:') ? key.slice('scenario:'.length) : key;
-  return {
-    key: scenarioKey,
-    bundlePath: `sound/scenario/bgm/${scenarioKey}`,
-    fileName: `${scenarioKey}.mp3`,
-  };
+  const bundlePath = `sound/scenario/bgm/${scenarioKey}`;
+  let fileName = `${scenarioKey}.mp3`;
+  try {
+    const resolved = await cache.resolveBgmFileName(scenarioKey, bundlePath);
+    fileName = resolved.fileName;
+  } catch {
+    // Fallback to `${scenarioKey}.mp3` when explorer listing is unavailable.
+  }
+  return { key: scenarioKey, bundlePath, fileName };
 }
 
 function seRequestFor(rawKey) {
@@ -104,7 +117,12 @@ async function run(command, args, flags) {
 
   switch (command) {
     case 'catalog': {
-      const catalog = await buildCatalog(client, { catalogDir });
+      const semantics = await loadDefaultCatalogSemantics();
+      const catalog = await buildCatalog(client, {
+        catalogDir,
+        semantics,
+        resolveBgmFileNames: flags.has('resolve-bgm'),
+      });
       const reloaded = await loadCatalog(catalogDir);
       printJson({ catalogDir, summary: catalog.summary, reloadedCounts: reloaded.summary.counts });
       return;
@@ -138,7 +156,7 @@ async function run(command, args, flags) {
       const [kind, key] = args;
       if (!kind || !key) throw new UsageError('fetch-audio requires <bgm|se> <key>');
       if (kind === 'bgm') {
-        const request = bgmRequestFor(key);
+        const request = await bgmRequestFor(cache, key);
         const asset = await cache.ensureBgm(request);
         printJson({
           kind: 'bgm',

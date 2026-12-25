@@ -1,0 +1,806 @@
+{
+  "00_Muon": {
+    "usageCount": 184,
+    "bandId": 4,
+    "topBgs": [
+      "bg00033",
+      "bg00478",
+      "bg00055"
+    ]
+  },
+  "00_muon": {
+    "usageCount": 0,
+    "exactFileName": "00_Muon.mp3"
+  },
+  "03_Normal": {
+    "usageCount": 51,
+    "bandId": 1,
+    "topBgs": [
+      "bg00034",
+      "bg00033",
+      "bg00039"
+    ]
+  },
+  "03_normal": {
+    "usageCount": 0,
+    "exactFileName": "03_Normal.mp3"
+  },
+  "04_Nobiri": {
+    "usageCount": 69,
+    "bandId": 2,
+    "topBgs": [
+      "bg00064",
+      "bg00033",
+      "bg00775"
+    ]
+  },
+  "04_nobiri": {
+    "usageCount": 0,
+    "exactFileName": "04_Nobiri.mp3"
+  },
+  "05_Sirious": {
+    "usageCount": 6,
+    "bandId": 5,
+    "topBgs": [
+      "bg00350",
+      "bg00034",
+      "bg00036"
+    ]
+  },
+  "05_sirious": {
+    "usageCount": 0,
+    "exactFileName": "05_Sirious.mp3"
+  },
+  "06_Comedy_dotabata": {
+    "usageCount": 3,
+    "bandId": 2,
+    "topBgs": [
+      "bg00138",
+      "bg00855",
+      "bg00857"
+    ]
+  },
+  "06_comedy_dotabata": {
+    "usageCount": 0,
+    "exactFileName": "06_Comedy_dotabata.mp3"
+  },
+  "07_Comedy": {
+    "usageCount": 12,
+    "bandId": 3,
+    "topBgs": [
+      "bg00033",
+      "bg00055",
+      "bg00038"
+    ]
+  },
+  "07_comedy": {
+    "usageCount": 0,
+    "exactFileName": "07_Comedy.mp3"
+  },
+  "08_Sad": {
+    "usageCount": 6,
+    "bandId": 3,
+    "topBgs": [
+      "bg01067",
+      "bg01176",
+      "bg00033"
+    ]
+  },
+  "08_sad": {
+    "usageCount": 0,
+    "exactFileName": "08_Sad.mp3"
+  },
+  "09_ending": {
+    "usageCount": 0,
+    "exactFileName": "09_Ending.mp3"
+  },
+  "10_Kandou": {
+    "usageCount": 4,
+    "bandId": 21,
+    "topBgs": [
+      "bg00478",
+      "bg00033",
+      "bg00565"
+    ]
+  },
+  "10_kandou": {
+    "usageCount": 0,
+    "exactFileName": "10_Kandou.mp3"
+  },
+  "11_Rain": {
+    "usageCount": 1,
+    "bandId": 45,
+    "topBgs": [
+      "bg00775"
+    ]
+  },
+  "11_rain": {
+    "usageCount": 0,
+    "exactFileName": "11_Rain.mp3"
+  },
+  "12_Odekake": {
+    "usageCount": 17,
+    "bandId": 2,
+    "topBgs": [
+      "bg00076",
+      "bg00421",
+      "bg00500"
+    ]
+  },
+  "12_odekake": {
+    "usageCount": 0,
+    "exactFileName": "12_Odekake.mp3"
+  },
+  "13_Shittori": {
+    "usageCount": 12,
+    "bandId": 2,
+    "topBgs": [
+      "bg00350",
+      "bg00457",
+      "bg00351"
+    ]
+  },
+  "13_shittori": {
+    "usageCount": 0,
+    "exactFileName": "13_Shittori.mp3"
+  },
+  "14_shittori_on_hanabi": {
+    "usageCount": 0,
+    "exactFileName": "14_Shittori_on_hanabi.mp3"
+  },
+  "15_Unrest": {
+    "usageCount": 3,
+    "bandId": 2,
+    "topBgs": [
+      "bg00314",
+      "bg00857",
+      "bg00762"
+    ]
+  },
+  "15_unrest": {
+    "usageCount": 0,
+    "exactFileName": "15_Unrest.mp3"
+  },
+  "16_Romeo": {
+    "usageCount": 3,
+    "bandId": 3,
+    "topBgs": [
+      "bg00315",
+      "bg00966",
+      "bg01174"
+    ]
+  },
+  "16_romeo": {
+    "usageCount": 0,
+    "exactFileName": "16_Romeo.mp3"
+  },
+  "16_romeo_top": {
+    "usageCount": 0,
+    "exactFileName": "16_Romeo_top.mp3"
+  },
+  "17_Pinch": {
+    "usageCount": 3,
+    "bandId": 3,
+    "topBgs": [
+      "bg00069",
+      "bg00989"
+    ]
+  },
+  "17_pinch": {
+    "usageCount": 0,
+    "exactFileName": "17_Pinch.mp3"
+  },
+  "18_jungle": {
+    "usageCount": 0,
+    "exactFileName": "18_Jungle.mp3"
+  },
+  "19_halloween": {
+    "usageCount": 0,
+    "exactFileName": "19_halloween.mp3"
+  },
+  "20_Sports": {
+    "usageCount": 3,
+    "bandId": 4,
+    "topBgs": [
+      "bg00123",
+      "bg01152",
+      "bg01185"
+    ]
+  },
+  "20_livelobby": {
+    "usageCount": 0,
+    "exactFileName": "20_LiveLobby.mp3"
+  },
+  "20_sports": {
+    "usageCount": 0,
+    "exactFileName": "20_Sports.mp3"
+  },
+  "21_Enjoy": {
+    "usageCount": 14,
+    "bandId": 4,
+    "topBgs": [
+      "bg01185",
+      "bg00038",
+      "bg00123"
+    ]
+  },
+  "21_enjoy": {
+    "usageCount": 0,
+    "exactFileName": "21_Enjoy.mp3"
+  },
+  "22_christmas": {
+    "usageCount": 1,
+    "exactFileName": "22_christmas.mp3",
+    "bandId": 18,
+    "topBgs": [
+      "bg00783",
+      "bg00552"
+    ]
+  },
+  "23_BeforeLive": {
+    "usageCount": 7,
+    "bandId": 1,
+    "topBgs": [
+      "bg00039",
+      "bg00028",
+      "bg01150"
+    ]
+  },
+  "23_beforelive": {
+    "usageCount": 0,
+    "exactFileName": "23_BeforeLive.mp3"
+  },
+  "24_newyear": {
+    "usageCount": 0,
+    "exactFileName": "24_newyear.mp3"
+  },
+  "25_rpg_field": {
+    "usageCount": 0,
+    "exactFileName": "25_RPG_field.mp3"
+  },
+  "26_RPG_dungeon": {
+    "usageCount": 1,
+    "bandId": 3,
+    "topBgs": [
+      "bg00989"
+    ]
+  },
+  "26_rpg_dungeon": {
+    "usageCount": 0,
+    "exactFileName": "26_RPG_dungeon.mp3"
+  },
+  "27_rpg_battle": {
+    "usageCount": 0,
+    "exactFileName": "27_RPG_battle.mp3"
+  },
+  "28_Nonbiri_Japanese": {
+    "usageCount": 2,
+    "bandId": 21,
+    "topBgs": [
+      "bg00171",
+      "bg00257",
+      "bg00457"
+    ]
+  },
+  "28_nonbiri_japanese": {
+    "usageCount": 0,
+    "exactFileName": "28_Nonbiri_Japanese.mp3"
+  },
+  "29_Normal_2": {
+    "usageCount": 28,
+    "bandId": 21,
+    "topBgs": [
+      "bg00069",
+      "bg00966",
+      "bg00478"
+    ]
+  },
+  "29_normal_2": {
+    "usageCount": 0,
+    "exactFileName": "29_Normal_2.mp3"
+  },
+  "30_Serious_2": {
+    "usageCount": 2,
+    "bandId": 3,
+    "topBgs": [
+      "bg00314",
+      "bg01150"
+    ]
+  },
+  "30_serious_2": {
+    "usageCount": 0,
+    "exactFileName": "30_Serious_2.mp3"
+  },
+  "31_search": {
+    "usageCount": 0,
+    "exactFileName": "31_Search.mp3"
+  },
+  "32_inquire": {
+    "usageCount": 0,
+    "exactFileName": "32_Inquire.mp3"
+  },
+  "33_piano_full_concert": {
+    "usageCount": 1,
+    "exactFileName": "33_piano_full_concert.mp3",
+    "bandId": 5,
+    "topBgs": [
+      "bg00036"
+    ]
+  },
+  "34_piano_weak": {
+    "usageCount": 0,
+    "exactFileName": "34_piano_weak.mp3"
+  },
+  "35_piano_strong": {
+    "usageCount": 0,
+    "exactFileName": "35_piano_strong.mp3"
+  },
+  "36_piano_miss_concert": {
+    "usageCount": 1,
+    "exactFileName": "36_piano_miss_concert.mp3",
+    "bandId": 5,
+    "topBgs": [
+      "bg00036",
+      "bg00350"
+    ]
+  },
+  "37_zombie": {
+    "usageCount": 0,
+    "exactFileName": "37_zombie.mp3"
+  },
+  "38_GoodNight": {
+    "usageCount": 2,
+    "bandId": 4,
+    "topBgs": [
+      "bg00808",
+      "bg00064",
+      "bg00565"
+    ]
+  },
+  "38_goodnight": {
+    "usageCount": 0,
+    "exactFileName": "38_GoodNight.mp3"
+  },
+  "38_wadaiko": {
+    "usageCount": 0,
+    "exactFileName": "38_wadaiko.mp3"
+  },
+  "39_wadaiko_far": {
+    "usageCount": 0,
+    "exactFileName": "39_wadaiko_far.mp3"
+  },
+  "40_ballroom_dancing": {
+    "usageCount": 0,
+    "exactFileName": "40_ballroom_dancing.mp3"
+  },
+  "41_rain_drizzle": {
+    "usageCount": 0,
+    "exactFileName": "41_Rain_drizzle.mp3"
+  },
+  "42_upper_window": {
+    "usageCount": 1,
+    "exactFileName": "42_upper_window.mp3",
+    "bandId": 3,
+    "topBgs": [
+      "bg00989"
+    ]
+  },
+  "43_elegant": {
+    "usageCount": 1,
+    "exactFileName": "43_elegant.mp3",
+    "bandId": 4,
+    "topBgs": [
+      "bg00860"
+    ]
+  },
+  "44_crowd_people": {
+    "usageCount": 1,
+    "exactFileName": "44_crowd_people.mp3",
+    "bandId": 1,
+    "topBgs": [
+      "bg00016"
+    ]
+  },
+  "44_evening": {
+    "usageCount": 5,
+    "exactFileName": "44_evening.mp3",
+    "bandId": 3,
+    "topBgs": [
+      "bg00011",
+      "bg00001",
+      "bg01167"
+    ]
+  },
+  "45_serious_3": {
+    "usageCount": 7,
+    "exactFileName": "45_serious_3.mp3",
+    "bandId": 3,
+    "topBgs": [
+      "bg00858",
+      "bg01129",
+      "bg00352"
+    ]
+  },
+  "46_GoodNight_normal": {
+    "usageCount": 4,
+    "bandId": 1,
+    "topBgs": [
+      "bg00215",
+      "bg00949",
+      "bg00645"
+    ]
+  },
+  "46_goodnight_normal": {
+    "usageCount": 0,
+    "exactFileName": "46_GoodNight_normal.mp3"
+  },
+  "47_Japanese": {
+    "usageCount": 3,
+    "bandId": 4,
+    "topBgs": [
+      "bg00966",
+      "bg00586",
+      "bg01255"
+    ]
+  },
+  "47_japanese": {
+    "usageCount": 0,
+    "exactFileName": "47_Japanese.mp3"
+  },
+  "48_revenge": {
+    "usageCount": 0,
+    "exactFileName": "48_revenge.mp3"
+  },
+  "49_comical": {
+    "usageCount": 5,
+    "exactFileName": "49_comical.mp3",
+    "bandId": 4,
+    "topBgs": [
+      "bg00966",
+      "bg00586",
+      "bg00457"
+    ]
+  },
+  "50_rain_umbrella": {
+    "usageCount": 0,
+    "exactFileName": "50_Rain_Umbrella.mp3"
+  },
+  "51_country": {
+    "usageCount": 0,
+    "exactFileName": "51_country.mp3"
+  },
+  "52_but_song_drmaya": {
+    "usageCount": 0,
+    "exactFileName": "52_BUT_song_DrMaya.mp3"
+  },
+  "53_but_song_drmaski": {
+    "usageCount": 0,
+    "exactFileName": "53_BUT_song_DrMaski.mp3"
+  },
+  "54_but_song_drmaya_earphone": {
+    "usageCount": 0,
+    "exactFileName": "54_BUT_song_DrMaya_earphone.mp3"
+  },
+  "55_satan_audience_room": {
+    "usageCount": 0,
+    "exactFileName": "55_satan_audience_room.mp3"
+  },
+  "56_satan_field": {
+    "usageCount": 0,
+    "exactFileName": "56_satan_field.mp3"
+  },
+  "57_Normal_3": {
+    "usageCount": 11,
+    "bandId": 3,
+    "topBgs": [
+      "bg00478",
+      "bg00282",
+      "bg00989"
+    ]
+  },
+  "57_normal_3": {
+    "usageCount": 0,
+    "exactFileName": "57_Normal_3.mp3"
+  },
+  "58_Sad_2": {
+    "usageCount": 3,
+    "bandId": 3,
+    "topBgs": [
+      "bg00991",
+      "bg00053",
+      "bg01173"
+    ]
+  },
+  "58_sad_2": {
+    "usageCount": 0,
+    "exactFileName": "58_Sad_2.mp3"
+  },
+  "59_unrest_2": {
+    "usageCount": 1,
+    "exactFileName": "59_unrest_2.mp3",
+    "bandId": 3,
+    "topBgs": [
+      "bg00752"
+    ]
+  },
+  "60_exciting_live": {
+    "usageCount": 0,
+    "exactFileName": "60_exciting_live.mp3"
+  },
+  "61_deathmetal": {
+    "usageCount": 0,
+    "exactFileName": "61_deathmetal.mp3"
+  },
+  "62_sense": {
+    "usageCount": 1,
+    "exactFileName": "62_sense.mp3",
+    "bandId": 21,
+    "topBgs": [
+      "bg00478"
+    ]
+  },
+  "63_longing": {
+    "usageCount": 2,
+    "exactFileName": "63_longing.mp3",
+    "bandId": 45,
+    "topBgs": [
+      "bg00064",
+      "bg01062",
+      "bg01099"
+    ]
+  },
+  "64_chillout": {
+    "usageCount": 0,
+    "exactFileName": "64_chillout.mp3"
+  },
+  "65_rain_light": {
+    "usageCount": 1,
+    "exactFileName": "65_rain_light.mp3",
+    "bandId": 45,
+    "topBgs": [
+      "bg01062"
+    ]
+  },
+  "66_rain_light_umbrella": {
+    "usageCount": 0,
+    "exactFileName": "66_rain_light_umbrella.mp3"
+  },
+  "67_atmospheric": {
+    "usageCount": 0,
+    "exactFileName": "67_atmospheric.mp3"
+  },
+  "68_horror": {
+    "usageCount": 0,
+    "exactFileName": "68_horror.mp3"
+  },
+  "69_dark_waltz": {
+    "usageCount": 1,
+    "exactFileName": "69_dark_waltz.mp3",
+    "bandId": 45,
+    "topBgs": [
+      "bg00064",
+      "bg00492"
+    ]
+  },
+  "70_comical_waltz": {
+    "usageCount": 1,
+    "exactFileName": "70_comical_waltz.mp3",
+    "bandId": 45,
+    "topBgs": [
+      "bg00492"
+    ]
+  },
+  "71_serious_4": {
+    "usageCount": 0,
+    "exactFileName": "71_serious_4.mp3"
+  },
+  "72_serious_5": {
+    "usageCount": 0,
+    "exactFileName": "72_serious_5.mp3"
+  },
+  "73_longing_2": {
+    "usageCount": 0,
+    "exactFileName": "73_longing_2.mp3"
+  },
+  "74_christmas_2": {
+    "usageCount": 1,
+    "exactFileName": "74_christmas_2.mp3",
+    "bandId": 3,
+    "topBgs": [
+      "bg01222",
+      "bg00457"
+    ]
+  },
+  "75_wave_wind": {
+    "usageCount": 0,
+    "exactFileName": "75_wave_wind.mp3"
+  },
+  "76_wave_wind_chirping": {
+    "usageCount": 0,
+    "exactFileName": "76_wave_wind_chirping.mp3"
+  },
+  "77_romeo_onstage_1": {
+    "usageCount": 0,
+    "exactFileName": "77_Romeo_onstage_1.mp3"
+  },
+  "78_romeo_onstage_2": {
+    "usageCount": 0,
+    "exactFileName": "78_Romeo_onstage_2.mp3"
+  },
+  "79_romeo_top_etude": {
+    "usageCount": 0,
+    "exactFileName": "79_Romeo_top_etude.mp3"
+  },
+  "80_romeo_epilogue": {
+    "usageCount": 0,
+    "exactFileName": "80_Romeo_epilogue.mp3"
+  },
+  "81_romeo_top_encore": {
+    "usageCount": 0,
+    "exactFileName": "81_Romeo_top_encore.mp3"
+  },
+  "82_girlsrock_live": {
+    "usageCount": 0,
+    "exactFileName": "82_girlsrock_live.mp3"
+  },
+  "83_kawara_maturi": {
+    "usageCount": 1,
+    "exactFileName": "83_kawara_maturi.mp3",
+    "bandId": 5,
+    "topBgs": [
+      "bg00850"
+    ]
+  },
+  "84_kachashi": {
+    "usageCount": 0,
+    "exactFileName": "84_kachashi.mp3"
+  },
+  "85_waterfall": {
+    "usageCount": 0,
+    "exactFileName": "85_waterfall.mp3"
+  },
+  "QuintupleSmile": {
+    "usageCount": 1,
+    "bandId": 1,
+    "topBgs": [
+      "bg00034"
+    ]
+  },
+  "afterglow_03": {
+    "usageCount": 1,
+    "exactFileName": "afterglow_03.mp3",
+    "bandId": 2,
+    "topBgs": [
+      "bg00033"
+    ]
+  },
+  "afterglow_05": {
+    "usageCount": 1,
+    "exactFileName": "afterglow_05.mp3",
+    "bandId": 2,
+    "topBgs": [
+      "bg00033"
+    ]
+  },
+  "afterglow_08": {
+    "usageCount": 1,
+    "exactFileName": "afterglow_08.mp3",
+    "bandId": 2,
+    "topBgs": [
+      "bg00456"
+    ]
+  },
+  "afterglow_13_scenario": {
+    "usageCount": 1,
+    "exactFileName": "afterglow_13_scenario.mp3",
+    "bandId": 2,
+    "topBgs": [
+      "bg00456"
+    ]
+  },
+  "assignmentsong_ruirin": {
+    "usageCount": 1,
+    "exactFileName": "assignmentsong_ruirin.mp3",
+    "bandId": 5,
+    "topBgs": [
+      "bg00045",
+      "bg00457"
+    ]
+  },
+  "circle_thanks_music": {
+    "usageCount": 1,
+    "exactFileName": "circle_thanks_music.mp3",
+    "bandId": 1,
+    "topBgs": [
+      "bg01245"
+    ]
+  },
+  "hellohappy_03": {
+    "usageCount": 1,
+    "exactFileName": "hellohappy_03.mp3",
+    "bandId": 3,
+    "topBgs": [
+      "bg00044"
+    ]
+  },
+  "hellohappy_06": {
+    "usageCount": 1,
+    "exactFileName": "hellohappy_06.mp3",
+    "bandId": 3,
+    "topBgs": [
+      "bg00205",
+      "bg00167",
+      "bg00170"
+    ]
+  },
+  "poppin_03": {
+    "usageCount": 1,
+    "exactFileName": "poppin_03.mp3",
+    "bandId": 21,
+    "topBgs": [
+      "bg00026"
+    ]
+  },
+  "poppin_06_scenario": {
+    "usageCount": 1,
+    "exactFileName": "poppin_06_scenario.mp3",
+    "bandId": 1,
+    "topBgs": [
+      "bg01087"
+    ]
+  },
+  "poppin_17": {
+    "usageCount": 1,
+    "exactFileName": "poppin_17.mp3",
+    "bandId": 18,
+    "topBgs": [
+      "bg00496"
+    ]
+  },
+  "poppin_24": {
+    "usageCount": 1,
+    "exactFileName": "poppin_24.mp3",
+    "bandId": 1,
+    "topBgs": [
+      "bg00723"
+    ]
+  },
+  "poppin_29_scenario": {
+    "usageCount": 1,
+    "exactFileName": "poppin_29_scenario.mp3",
+    "bandId": 1,
+    "topBgs": [
+      "bg01087",
+      "bg00457"
+    ]
+  },
+  "quintuplesmile": {
+    "usageCount": 0,
+    "exactFileName": "QuintupleSmile.mp3"
+  },
+  "roselia_01": {
+    "usageCount": 1,
+    "exactFileName": "roselia_01.mp3",
+    "bandId": 5,
+    "topBgs": [
+      "bg00033"
+    ]
+  },
+  "roselia_05": {
+    "usageCount": 1,
+    "exactFileName": "roselia_05.mp3",
+    "bandId": 5,
+    "topBgs": [
+      "bg00036"
+    ]
+  },
+  "yatai": {
+    "usageCount": 1,
+    "exactFileName": "yatai.mp3",
+    "bandId": 5,
+    "topBgs": [
+      "bg00132",
+      "bg00850"
+    ]
+  }
+}

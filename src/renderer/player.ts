@@ -1024,11 +1024,19 @@ export class StoryPlayer implements RenderDriver {
     const camPxY = frame.y * LOGICAL_STAGE_HEIGHT;
     const shakeX = frame.shakeX + fx.screenShake.x;
     const shakeY = frame.shakeY + fx.screenShake.y;
+    // Blend zoom pivot from stage center (zoom=1) toward upper-torso/face height
+    // (~31% of 1080p) so push-ins frame eyes & shoulders instead of cropping heads.
+    const zoomT = Math.max(0, Math.min(1, (zoom - 1) / 0.6));
+    const pivotY = LOGICAL_STAGE_HEIGHT * (0.5 - 0.19 * zoomT);
+    const minX = LOGICAL_STAGE_WIDTH * (1 - zoom);
+    const minY = LOGICAL_STAGE_HEIGHT * (1 - zoom);
+    const rawX = LOGICAL_STAGE_WIDTH / 2 - (LOGICAL_STAGE_WIDTH / 2 + camPxX) * zoom;
+    const rawY = pivotY - (pivotY + camPxY) * zoom;
+    // Clamp base camera frame inside scaled stage bounds so pan/focus can never reveal black bars.
+    const clampedX = Math.max(minX, Math.min(0, rawX));
+    const clampedY = Math.max(minY, Math.min(0, rawY));
     this.cameraRoot.scale.set(zoom, zoom);
-    this.cameraRoot.position.set(
-      LOGICAL_STAGE_WIDTH / 2 - (LOGICAL_STAGE_WIDTH / 2 + camPxX) * zoom + shakeX,
-      LOGICAL_STAGE_HEIGHT / 2 - (LOGICAL_STAGE_HEIGHT / 2 + camPxY) * zoom + shakeY,
-    );
+    this.cameraRoot.position.set(clampedX + shakeX, clampedY + shakeY);
   }
 
   private updateVisuals(nowMs: number): void {

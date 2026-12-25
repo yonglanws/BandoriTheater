@@ -159,6 +159,8 @@ export const RECURRING_NPC_MAX_ID = 299;
 const TENSE_ERAS: ReadonlySet<string> = new Set([
   'mygo',
   's3',
+  'modern_s3',
+  '2026',
   'ave_mujica',
   'avemujica',
   'mujica',
@@ -1282,7 +1284,42 @@ export function repairStoryScriptDeterministically(
 
   const repaired: StoryBeat[] = [];
   let pending: PendingAction | null = null;
+  const lastMotionByChar = new Map<number, string>();
   const modernEra = (options.era ?? story.meta.era) !== 'classic';
+
+  // Repair invalid initial BG / BGM / appearCharacter costumes deterministically.
+  let nextInitial = story.initial;
+  if (
+    options.validBgIds !== undefined &&
+    options.validBgIds.length > 0 &&
+    !options.validBgIds.includes(story.initial.bgId)
+  ) {
+    applied.push(`VALID_ASSETS:initial.bgId:${story.initial.bgId}`);
+    nextInitial = { ...nextInitial, bgId: options.validBgIds[0]! };
+  }
+  if (
+    options.validBgmIds !== undefined &&
+    options.validBgmIds.length > 0 &&
+    story.initial.bgm !== null &&
+    story.initial.bgm !== '' &&
+    story.initial.bgm.toLowerCase() !== '00_muon' &&
+    !options.validBgmIds.includes(story.initial.bgm)
+  ) {
+    applied.push(`VALID_ASSETS:initial.bgm:${story.initial.bgm}`);
+    nextInitial = { ...nextInitial, bgm: options.validBgmIds[0]! };
+  }
+  const nextAppearCharacters = story.appearCharacters.map((actor) => {
+    const allowedCostumes = options.validCostumes?.[actor.characterId];
+    if (
+      allowedCostumes !== undefined &&
+      allowedCostumes.length > 0 &&
+      !allowedCostumes.includes(actor.costumeType)
+    ) {
+      applied.push(`VALID_ASSETS:costume:${actor.characterId}:${actor.costumeType}`);
+      return { ...actor, costumeType: allowedCostumes[0]! };
+    }
+    return actor;
+  });
 
   const mapMotion = (characterId: number, motionName: string): string => {
     const allowed = options.allowedMotions?.[characterId];
@@ -1329,8 +1366,13 @@ export function repairStoryScriptDeterministically(
     }
 
     if (beat.kind === 'wait') {
+      if (pending !== null && beat.durationSec < pending.requiredSec) {
+        applied.push(`NO_ZERO_GAP_ACTION:${beat.id}:extend`);
+        repaired.push({ ...beat, durationSec: pending.requiredSec });
+      } else {
+        repaired.push(beat);
+      }
       pending = null;
-      repaired.push(beat);
       continue;
     }
 
@@ -1386,12 +1428,31 @@ export function repairStoryScriptDeterministically(
     }
 
     if (next.motions.length > 0) {
-      const motions = next.motions.map((cue) => {
-        const mapped = mapMotion(cue.characterId, cue.motionName);
-        if (mapped !== cue.motionName)
-          applied.push(`VALID_MOTION_EXPR:${next.id}:${cue.motionName}`);
-        return mapped === cue.motionName ? cue : { ...cue, motionName: mapped };
-      });
+      const motions = next.motions
+        .map((cue) => {
+          let mapped = mapMotion(cue.characterId, cue.motionName);
+          if (mapped !== cue.motionName) {
+            applied.push(`VALID_MOTION_EXPR:${next.id}:${cue.motionName}`);
+          }
+          // Consecutive duplicate non-idle motion dedup (prevents twitchy re-triggers).
+          const prevMotion = lastMotionByChar.get(cue.characterId);
+          if (prevMotion === mapped && !/^(idle|idle01|)$/i.test(mapped) && mapped !== '') {
+            const allowed = options.allowedMotions?.[cue.characterId];
+            const alt = allowed?.find(
+              (m) => m !== mapped && !/^idle/i.test(m) && /^(nnf|nf)/i.test(m),
+            );
+            if (alt) {
+              applied.push(`MOTION_CONSEC_DEDUP:${next.id}:${cue.characterId}:${mapped}->${alt}`);
+              mapped = alt;
+            } else {
+              lastMotionByChar.set(cue.characterId, mapped);
+              return null;
+            }
+          }
+          lastMotionByChar.set(cue.characterId, mapped);
+          return mapped === cue.motionName ? cue : { ...cue, motionName: mapped };
+        })
+        .filter((cue): cue is NonNullable<typeof cue> => cue !== null);
       next = { ...next, motions };
     }
 
@@ -1399,7 +1460,12 @@ export function repairStoryScriptDeterministically(
   }
 
   return {
-    story: { ...story, beats: repaired },
+    story: {
+      ...story,
+      initial: nextInitial,
+      appearCharacters: nextAppearCharacters,
+      beats: repaired,
+    },
     applied,
   };
 }

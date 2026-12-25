@@ -1,0 +1,693 @@
+{
+  "motions": {
+    "smile01": {
+      "usageCount": 754,
+      "classic": 732,
+      "modern": 22
+    },
+    "nf03": {
+      "usageCount": 730,
+      "classic": 684,
+      "modern": 46
+    },
+    "nf05": {
+      "usageCount": 646,
+      "classic": 624,
+      "modern": 22
+    },
+    "nf02": {
+      "usageCount": 632,
+      "classic": 608,
+      "modern": 24
+    },
+    "nf04": {
+      "usageCount": 591,
+      "classic": 558,
+      "modern": 33
+    },
+    "surprised01": {
+      "usageCount": 548,
+      "classic": 516,
+      "modern": 32
+    },
+    "smile02": {
+      "usageCount": 502,
+      "classic": 487,
+      "modern": 15
+    },
+    "smile03": {
+      "usageCount": 301,
+      "classic": 293,
+      "modern": 8
+    },
+    "serious01": {
+      "usageCount": 244,
+      "classic": 241,
+      "modern": 3
+    },
+    "nnf04": {
+      "usageCount": 214,
+      "classic": 185,
+      "modern": 29
+    },
+    "nnf03": {
+      "usageCount": 213,
+      "classic": 186,
+      "modern": 27
+    },
+    "sad01": {
+      "usageCount": 207,
+      "classic": 195,
+      "modern": 12
+    },
+    "nnf02": {
+      "usageCount": 197,
+      "classic": 165,
+      "modern": 32
+    },
+    "nf01": {
+      "usageCount": 183,
+      "classic": 167,
+      "modern": 16
+    },
+    "gattsu01": {
+      "usageCount": 164,
+      "classic": 164,
+      "modern": 0
+    },
+    "nnf05": {
+      "usageCount": 133,
+      "classic": 126,
+      "modern": 7
+    },
+    "eeto01": {
+      "usageCount": 115,
+      "classic": 115,
+      "modern": 0
+    },
+    "nnf01": {
+      "usageCount": 112,
+      "classic": 97,
+      "modern": 15
+    },
+    "odoodo01": {
+      "usageCount": 104,
+      "classic": 104,
+      "modern": 0
+    },
+    "angry01": {
+      "usageCount": 97,
+      "classic": 90,
+      "modern": 7
+    },
+    "kime01": {
+      "usageCount": 91,
+      "classic": 91,
+      "modern": 0
+    },
+    "smile04": {
+      "usageCount": 72,
+      "classic": 70,
+      "modern": 2
+    },
+    "awate01": {
+      "usageCount": 64,
+      "classic": 64,
+      "modern": 0
+    },
+    "nod01": {
+      "usageCount": 52,
+      "classic": 51,
+      "modern": 1
+    },
+    "thinking01": {
+      "usageCount": 45,
+      "classic": 37,
+      "modern": 8
+    },
+    "sad02": {
+      "usageCount": 40,
+      "classic": 28,
+      "modern": 12
+    },
+    "serious02": {
+      "usageCount": 39,
+      "classic": 33,
+      "modern": 6
+    },
+    "nf_right01": {
+      "usageCount": 37,
+      "classic": 35,
+      "modern": 2
+    },
+    "shame01": {
+      "usageCount": 36,
+      "classic": 36,
+      "modern": 0
+    },
+    "sigh01": {
+      "usageCount": 36,
+      "classic": 31,
+      "modern": 5
+    },
+    "bye01": {
+      "usageCount": 33,
+      "classic": 33,
+      "modern": 0
+    },
+    "jaan01": {
+      "usageCount": 30,
+      "classic": 30,
+      "modern": 0
+    },
+    "angry02": {
+      "usageCount": 29,
+      "classic": 22,
+      "modern": 7
+    },
+    "niyaniya01": {
+      "usageCount": 29,
+      "classic": 29,
+      "modern": 0
+    },
+    "ando01": {
+      "usageCount": 29,
+      "classic": 27,
+      "modern": 2
+    },
+    "cry01": {
+      "usageCount": 27,
+      "classic": 26,
+      "modern": 1
+    },
+    "smile05": {
+      "usageCount": 27,
+      "classic": 27,
+      "modern": 0
+    },
+    "kime02": {
+      "usageCount": 25,
+      "classic": 25,
+      "modern": 0
+    },
+    "pui01": {
+      "usageCount": 21,
+      "classic": 21,
+      "modern": 0
+    },
+    "nf_left01": {
+      "usageCount": 17,
+      "classic": 17,
+      "modern": 0
+    },
+    "nnf_left01": {
+      "usageCount": 17,
+      "classic": 17,
+      "modern": 0
+    },
+    "sad03": {
+      "usageCount": 17,
+      "classic": 14,
+      "modern": 3
+    },
+    "odoodo02": {
+      "usageCount": 16,
+      "classic": 16,
+      "modern": 0
+    },
+    "gattsu02": {
+      "usageCount": 16,
+      "classic": 16,
+      "modern": 0
+    },
+    "smile06": {
+      "usageCount": 15,
+      "classic": 15,
+      "modern": 0
+    },
+    "uziuzi01": {
+      "usageCount": 15,
+      "classic": 15,
+      "modern": 0
+    },
+    "surprised02": {
+      "usageCount": 13,
+      "classic": 13,
+      "modern": 0
+    },
+    "nnf_right01": {
+      "usageCount": 13,
+      "classic": 12,
+      "modern": 1
+    },
+    "angry03": {
+      "usageCount": 10,
+      "classic": 8,
+      "modern": 2
+    },
+    "oowarai01": {
+      "usageCount": 9,
+      "classic": 9,
+      "modern": 0
+    },
+    "kime05": {
+      "usageCount": 8,
+      "classic": 8,
+      "modern": 0
+    },
+    "nod02": {
+      "usageCount": 8,
+      "classic": 8,
+      "modern": 0
+    },
+    "kime04": {
+      "usageCount": 7,
+      "classic": 7,
+      "modern": 0
+    },
+    "nf01_openeye": {
+      "usageCount": 7,
+      "classic": 7,
+      "modern": 0
+    },
+    "uziuzi04": {
+      "usageCount": 7,
+      "classic": 7,
+      "modern": 0
+    },
+    "m_nf04": {
+      "usageCount": 7,
+      "classic": 7,
+      "modern": 0
+    },
+    "wink01": {
+      "usageCount": 6,
+      "classic": 6,
+      "modern": 0
+    },
+    "worry01": {
+      "usageCount": 6,
+      "classic": 6,
+      "modern": 0
+    },
+    "sigh02": {
+      "usageCount": 6,
+      "classic": 4,
+      "modern": 2
+    },
+    "kime03": {
+      "usageCount": 5,
+      "classic": 5,
+      "modern": 0
+    },
+    "nnf01_openeye": {
+      "usageCount": 5,
+      "classic": 5,
+      "modern": 0
+    },
+    "thinking02": {
+      "usageCount": 5,
+      "classic": 4,
+      "modern": 1
+    },
+    "kandou01": {
+      "usageCount": 5,
+      "classic": 5,
+      "modern": 0
+    },
+    "bushido01": {
+      "usageCount": 5,
+      "classic": 5,
+      "modern": 0
+    },
+    "maskon_bow": {
+      "usageCount": 5,
+      "classic": 0,
+      "modern": 5
+    },
+    "angry04": {
+      "usageCount": 5,
+      "classic": 0,
+      "modern": 5
+    },
+    "stare01": {
+      "usageCount": 4,
+      "classic": 4,
+      "modern": 0
+    },
+    "shame02": {
+      "usageCount": 4,
+      "classic": 4,
+      "modern": 0
+    },
+    "simizimi01": {
+      "usageCount": 4,
+      "classic": 4,
+      "modern": 0
+    },
+    "modesty01": {
+      "usageCount": 4,
+      "classic": 4,
+      "modern": 0
+    },
+    "sad04": {
+      "usageCount": 4,
+      "classic": 1,
+      "modern": 3
+    },
+    "penlight": {
+      "usageCount": 4,
+      "classic": 4,
+      "modern": 0
+    },
+    "talk01": {
+      "usageCount": 3,
+      "classic": 3,
+      "modern": 0
+    },
+    "serious03": {
+      "usageCount": 3,
+      "classic": 2,
+      "modern": 1
+    },
+    "uziuzi02": {
+      "usageCount": 3,
+      "classic": 3,
+      "modern": 0
+    },
+    "m_awate": {
+      "usageCount": 3,
+      "classic": 3,
+      "modern": 0
+    },
+    "chuni02": {
+      "usageCount": 3,
+      "classic": 3,
+      "modern": 0
+    },
+    "wink02": {
+      "usageCount": 3,
+      "classic": 3,
+      "modern": 0
+    },
+    "smile03_water": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "nf04_water": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "event160_03_048": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "event160_03_049": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "event160_03_050": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "event160_03_051": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "event160_03_052": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "event160_03_053": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "event160_03_054": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "event160_03_055": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "handclap01": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "worry02": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "awate02": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "odoodo01_shame": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "thinking03": {
+      "usageCount": 2,
+      "classic": 0,
+      "modern": 2
+    },
+    "sayomane04": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "sayomane01": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "wondering01": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "m_nf03": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "sing01": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "strange01": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "uziuzi03": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "m_sad": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "chuni01": {
+      "usageCount": 2,
+      "classic": 2,
+      "modern": 0
+    },
+    "uwame01": {
+      "usageCount": 1,
+      "classic": 1,
+      "modern": 0
+    },
+    "nf02_water": {
+      "usageCount": 1,
+      "classic": 1,
+      "modern": 0
+    },
+    "angry01_water": {
+      "usageCount": 1,
+      "classic": 1,
+      "modern": 0
+    },
+    "smile01_water": {
+      "usageCount": 1,
+      "classic": 1,
+      "modern": 0
+    },
+    "nf05_water": {
+      "usageCount": 1,
+      "classic": 1,
+      "modern": 0
+    },
+    "ranmane01": {
+      "usageCount": 1,
+      "classic": 1,
+      "modern": 0
+    },
+    "hukumi01": {
+      "usageCount": 1,
+      "classic": 1,
+      "modern": 0
+    },
+    "scared01": {
+      "usageCount": 1,
+      "classic": 1,
+      "modern": 0
+    },
+    "happy01": {
+      "usageCount": 1,
+      "classic": 1,
+      "modern": 0
+    },
+    "maskon_bye01": {
+      "usageCount": 1,
+      "classic": 0,
+      "modern": 1
+    },
+    "maskon_smile07": {
+      "usageCount": 1,
+      "classic": 0,
+      "modern": 1
+    },
+    "maskon_nnf02": {
+      "usageCount": 1,
+      "classic": 0,
+      "modern": 1
+    },
+    "maskoff": {
+      "usageCount": 1,
+      "classic": 0,
+      "modern": 1
+    },
+    "bored": {
+      "usageCount": 1,
+      "classic": 0,
+      "modern": 1
+    },
+    "maskon_angry05": {
+      "usageCount": 1,
+      "classic": 0,
+      "modern": 1
+    },
+    "niyake": {
+      "usageCount": 1,
+      "classic": 0,
+      "modern": 1
+    },
+    "maskon_nnf04": {
+      "usageCount": 1,
+      "classic": 0,
+      "modern": 1
+    },
+    "maskon_serious01": {
+      "usageCount": 1,
+      "classic": 0,
+      "modern": 1
+    }
+  },
+  "expressions": {
+    "default": {
+      "usageCount": 6635
+    },
+    "smile01": {
+      "usageCount": 227
+    },
+    "smile03": {
+      "usageCount": 164
+    },
+    "surprised01": {
+      "usageCount": 135
+    },
+    "sad01": {
+      "usageCount": 98
+    },
+    "serious01": {
+      "usageCount": 90
+    },
+    "angry01": {
+      "usageCount": 35
+    },
+    "smile02": {
+      "usageCount": 34
+    },
+    "kime01": {
+      "usageCount": 24
+    },
+    "thinking03": {
+      "usageCount": 10
+    },
+    "serious03": {
+      "usageCount": 8
+    },
+    "serious02": {
+      "usageCount": 7
+    },
+    "thinking01": {
+      "usageCount": 5
+    },
+    "shame01": {
+      "usageCount": 4
+    },
+    "cry01": {
+      "usageCount": 3
+    },
+    "sad02": {
+      "usageCount": 3
+    },
+    "sad03": {
+      "usageCount": 3
+    },
+    "angry02": {
+      "usageCount": 3
+    },
+    "sad04": {
+      "usageCount": 3
+    },
+    "smile04": {
+      "usageCount": 2
+    },
+    "surprise01": {
+      "usageCount": 1
+    },
+    "worry01": {
+      "usageCount": 1
+    },
+    "idle01": {
+      "usageCount": 1
+    },
+    "smile06": {
+      "usageCount": 1
+    },
+    "niyake": {
+      "usageCount": 1
+    },
+    "surprised02": {
+      "usageCount": 1
+    },
+    "mts_default": {
+      "usageCount": 1
+    },
+    "cry02": {
+      "usageCount": 1
+    },
+    "awate01": {
+      "usageCount": 1
+    }
+  }
+}

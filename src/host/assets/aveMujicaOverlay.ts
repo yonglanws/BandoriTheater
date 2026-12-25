@@ -34,7 +34,7 @@ export function buildAveMujicaBandEntry(): BandCatalogEntry {
   return {
     id: AVE_MUJICA_BAND_ID,
     name: { jp: 'Ave Mujica', cn: 'Ave Mujica', tw: 'Ave Mujica', en: 'Ave Mujica' },
-    isMainPlayable: false,
+    isMainPlayable: true,
     colorCode: AVE_MUJICA_BAND_COLOR,
     memberIds: [...AVE_MUJICA_CHARACTER_IDS],
   };

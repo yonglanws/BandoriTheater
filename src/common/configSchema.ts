@@ -120,6 +120,9 @@ export const AiConfigSchema = z.object({
   fallbackModels: z.array(z.string()).default([]),
   pipeline: z.enum(AI_PIPELINES).default('staged'),
   personaDir: z.string().default('personas/bandori'),
+  maxTokens: z.number().int().min(512).max(65_536).default(16_384),
+  timeoutMs: z.number().int().min(5_000).max(600_000).default(180_000),
+  maxRetries: z.number().int().min(0).max(6).default(2),
 });
 export type AiConfig = z.infer<typeof AiConfigSchema>;
 

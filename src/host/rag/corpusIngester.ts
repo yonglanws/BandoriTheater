@@ -418,8 +418,10 @@ export function sliceScenarioScenes(parsed: ParsedGbpScenario): SceneSlice[] {
     });
     talks = [];
     effectTags = [];
-    bgIds = [];
-    bgmIds = [];
+    // Carry forward active BG/BGM across telops and scene cuts until explicitly replaced.
+    bgIds = bgIds.length > 0 ? [bgIds[bgIds.length - 1]!] : [];
+    bgmIds = bgmIds.length > 0 ? [bgmIds[bgmIds.length - 1]!] : [];
+    telop = '';
   };
 
   for (const snippet of parsed.snippets) {
@@ -517,8 +519,7 @@ function speakerIds(talks: readonly GbpTalkLine[]): number[] {
 
 /**
  * Dominant band facet: the band of the speakers that appear most often in
- * `characters` (ties resolved by first appearance). A crossover scene keeps
- * its primary band instead of matching every band that has a line in it.
+ * `characters` (ties resolved by first appearance).
  */
 function bandIdsFor(characters: readonly number[], override?: readonly number[]): number[] {
   if (override !== undefined && override.length > 0) return uniqueNumbers([...override]);

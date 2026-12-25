@@ -1082,15 +1082,56 @@ function normalizeNameKey(value: string): string {
   return value.toLowerCase().replace(/[\s\u3000'’・、。,.!?？()（）/／]/g, '');
 }
 
-const CHARACTER_BY_NAME: ReadonlyMap<string, CharacterProfile> = new Map(
-  CHARACTER_PROFILES.flatMap((profile) => {
-    const candidates = [profile.name.cn, profile.name.jp, profile.name.en];
-    return candidates
-      .map((candidate) => normalizeNameKey(candidate))
-      .filter((key) => key.length > 0)
-      .map((key) => [key, profile] as const);
-  }),
-);
+const CHARACTER_BY_NAME: ReadonlyMap<string, CharacterProfile> = (() => {
+  const map = new Map<string, CharacterProfile>();
+  // Full canonical names always win.
+  for (const profile of CHARACTER_PROFILES) {
+    for (const candidate of [profile.name.cn, profile.name.jp, profile.name.en]) {
+      const key = normalizeNameKey(candidate);
+      if (key.length > 0) map.set(key, profile);
+    }
+    // Ave Mujica EN names carry `(Doloris)` etc. — also index the plain name & stage name.
+    const plainEn = profile.name.en.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+    if (plainEn !== profile.name.en) {
+      const key = normalizeNameKey(plainEn);
+      if (key.length > 0 && !map.has(key)) map.set(key, profile);
+    }
+    const stageMatch = /\(([^)]+)\)/.exec(profile.name.en);
+    if (stageMatch?.[1]) {
+      const key = normalizeNameKey(stageMatch[1]);
+      if (key.length > 0 && !map.has(key)) map.set(key, profile);
+    }
+  }
+  // Unique short given-name aliases (`灯`, `祥子`, `爱音`, `ともり`, `Tomori`, ...).
+  const aliasCounts = new Map<string, number>();
+  const aliasCandidates: Array<[string, CharacterProfile]> = [];
+  for (const profile of CHARACTER_PROFILES) {
+    const parts: string[] = [];
+    const cnParts = profile.name.cn.trim().split(/\s+/);
+    if (cnParts.length >= 2 && cnParts[cnParts.length - 1])
+      parts.push(cnParts[cnParts.length - 1]!);
+    const jpParts = profile.name.jp.trim().split(/[\s\u3000]+/);
+    if (jpParts.length >= 2 && jpParts[jpParts.length - 1])
+      parts.push(jpParts[jpParts.length - 1]!);
+    const enPlain = profile.name.en.replace(/\s*\([^)]*\)\s*/g, '').trim();
+    const enParts = enPlain.split(/\s+/);
+    if (enParts.length >= 2 && enParts[0]) parts.push(enParts[0]);
+    const seenForProfile = new Set<string>();
+    for (const part of parts) {
+      const key = normalizeNameKey(part);
+      if (key.length === 0 || map.has(key) || seenForProfile.has(key)) continue;
+      seenForProfile.add(key);
+      aliasCandidates.push([key, profile]);
+      aliasCounts.set(key, (aliasCounts.get(key) ?? 0) + 1);
+    }
+  }
+  for (const [key, profile] of aliasCandidates) {
+    if (aliasCounts.get(key) === 1 && !map.has(key)) {
+      map.set(key, profile);
+    }
+  }
+  return map;
+})();
 
 /** All valid character ids in canonical order. */
 export const ALL_CHARACTER_IDS: readonly number[] = CHARACTER_PROFILES.map((profile) => profile.id);

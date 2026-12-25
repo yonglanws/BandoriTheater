@@ -571,6 +571,19 @@ export class BestdoriClient {
     return this.fetchText(this.resolveAssetUrl(region, bundlePath, fileName), options);
   }
 
+  /** Fetch `/api/explorer/{region}/assets/_info.json` (complete bundle index). */
+  async fetchAssetInfo(
+    region: RegionTag,
+    options: BestdoriRequestOptions = {},
+  ): Promise<Record<string, unknown>> {
+    const url = this.resolveExplorerInfoUrl(region);
+    const value = await this.fetchJson<unknown>(url, options);
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      throw new BestdoriJsonError(url, new Error('expected a JSON object from _info.json'));
+    }
+    return value as Record<string, unknown>;
+  }
+
   /** Fetch a per-bundle explorer listing (`string[]` of exact file names). */
   async fetchExplorerList(
     region: RegionTag,
@@ -704,7 +717,7 @@ export class BestdoriClient {
         if (response.status === 429 || response.status >= 500) {
           return { kind: 'retry', error, retryAfterMs, breaker: true };
         }
-        return { kind: 'fatal', error, breaker: response.status === 403 };
+        return { kind: 'fatal', error, breaker: false };
       }
 
       assertNotSpaFallback(url, contentType, bytes);

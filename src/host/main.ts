@@ -56,6 +56,7 @@ import {
   buildCatalog,
   createAssetCache,
   loadCatalog,
+  loadDefaultCatalogSemantics,
   readJsonFile,
   type AssetCache,
 } from './assets/index.js';
@@ -70,6 +71,7 @@ import { Sq8VectorIndex } from './rag/index.js';
 import { TtsClient } from './tts/index.js';
 import {
   createLlmClient,
+  generateLongBandoriStory,
   generateStagedStory,
   lintStoryScript,
   repairStoryScriptDeterministically,
@@ -243,7 +245,7 @@ function groupOutfitsByCharacter(
   return grouped;
 }
 
-/** Narrow the catalog service into the Stage 2 asset choice lists. */
+/** Narrow the catalog service into the Stage 2 asset choice lists (with cached model manifests keyed by `bundleKey`). */
 async function buildStagedCatalog(catalog: CatalogService): Promise<StagedAssetCatalog> {
   const [backgrounds, bgm, se, outfits, characters] = await Promise.all([
     catalog.backgrounds(),
@@ -256,6 +258,26 @@ async function buildStagedCatalog(catalog: CatalogService): Promise<StagedAssetC
   for (const character of characters) {
     displayNames[character.id] = character.name.displayCn || character.name.jp;
   }
+  const models: Record<
+    string,
+    { motions: string[]; expressions: string[]; idleExpressionName?: string }
+  > = {};
+  await Promise.all(
+    outfits.slice(0, 120).map(async (outfit) => {
+      try {
+        const manifest = await catalog.model(outfit.bundleKey);
+        if (manifest) {
+          models[outfit.bundleKey] = {
+            motions: manifest.motions,
+            expressions: manifest.expressions,
+            idleExpressionName: manifest.idleExpressionName,
+          };
+        }
+      } catch {
+        // Uncached manifest is optional at Stage 2.
+      }
+    }),
+  );
   return {
     backgrounds: backgrounds.map((entry) => ({
       bgId: entry.bgId,
@@ -270,6 +292,7 @@ async function buildStagedCatalog(catalog: CatalogService): Promise<StagedAssetC
     })),
     se: se.map((entry) => entry.id),
     outfits: groupOutfitsByCharacter(outfits),
+    models,
     displayNames,
   };
 }
@@ -287,7 +310,9 @@ async function buildLintOptions(catalog: CatalogService): Promise<BandoriLinterO
     return {
       ...(backgrounds.length > 0 ? { validBgIds: backgrounds.map((entry) => entry.bgId) } : {}),
       ...(bgm.length > 0 ? { validBgmIds: bgm.map((entry) => entry.id) } : {}),
-      ...(se.length > 0 ? { validSe: se.map((entry) => entry.id) } : {}),
+      ...(se.length > 0
+        ? { validSe: [...new Set(se.flatMap((entry) => [entry.id, entry.seName]))] }
+        : {}),
       ...(Object.keys(validCostumes).length > 0 ? { validCostumes } : {}),
     };
   } catch {
@@ -299,6 +324,7 @@ function buildStoryService(
   catalog: CatalogService,
   llm: LlmClient,
   ragIndex: Sq8VectorIndex | null,
+  assetCache?: AssetCache,
 ): StoryService {
   return {
     async generate(request) {
@@ -308,6 +334,44 @@ function buildStoryService(
           'missing_sdk',
           'LLM is not configured (set BANDORI_LLM_BASE_URL and BANDORI_LLM_MODEL)',
         );
+      }
+      const [backgrounds, bgm, se, outfits] = await Promise.all([
+        catalog.backgrounds(),
+        catalog.bgm(),
+        catalog.se(),
+        catalog.outfits(),
+      ]);
+      const useLongHarness = backgrounds.length > 0 && outfits.length > 0;
+      if (useLongHarness) {
+        const targetLines =
+          request.targetDurationSec === undefined
+            ? undefined
+            : Math.max(16, Math.min(130, Math.round(request.targetDurationSec / 3.8)));
+        const longRes = await generateLongBandoriStory({
+          prompt: request.prompt,
+          llm,
+          catalog: { backgrounds, bgm, se, outfits },
+          ...(request.bandIds === undefined ? {} : { bandIds: request.bandIds }),
+          ...(request.language === undefined ? {} : { language: request.language }),
+          ...(targetLines === undefined ? {} : { targetLines }),
+          ...(ragIndex === null ? {} : { exemplarSource: ragIndex }),
+          ...(assetCache === undefined
+            ? {}
+            : {
+                ensureModelManifest: (bundleKey: string) =>
+                  assetCache.ensureModelManifest(bundleKey),
+              }),
+        });
+        return {
+          story: longRes.story,
+          diagnostics: lintToDiagnostics(longRes.lint),
+          ragHits: longRes.exemplars.map((exemplar) => ({
+            id: exemplar.id,
+            score: exemplar.score,
+            ...(exemplar.scenarioId === '' ? {} : { source: exemplar.scenarioId }),
+            text: exemplar.text,
+          })),
+        };
       }
       const result = await generateStagedStory({
         prompt: request.prompt,
@@ -401,10 +465,11 @@ export async function createHostRuntime(options: HostRuntimeOptions = {}): Promi
 
   const catalog = createCatalogService({
     load: () => loadCatalog(catalogDir),
-    refresh: () =>
+    refresh: async () =>
       buildCatalog(assetCache.client, {
         catalogDir,
         regions: config.assets.regionFallback,
+        semantics: await loadDefaultCatalogSemantics(),
       }),
     loadModel: (bundleKey) => loadModelManifest(catalogDir, bundleKey),
   });
@@ -415,7 +480,7 @@ export async function createHostRuntime(options: HostRuntimeOptions = {}): Promi
   // ---- AI + TTS ------------------------------------------------------------
   const llm = createLlmClient(config.ai);
   const tts = new TtsClient({ config: config.tts, cacheDir: cacheRoot });
-  const story = buildStoryService(catalog, llm, ragIndex);
+  const story = buildStoryService(catalog, llm, ragIndex, assetCache);
 
   // ---- Render pool + optional export bridge --------------------------------
   const bridgeToken = generateBridgeToken();

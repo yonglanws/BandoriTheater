@@ -75,6 +75,8 @@ export interface LlmResponse {
   /** Total HTTP/mock attempts consumed across the model chain. */
   readonly attempts: number;
   readonly jsonMode: boolean;
+  /** Provider finish reason (e.g. `'stop'`, `'length'`, `'MAX_TOKENS'`). */
+  readonly finishReason?: string;
 }
 
 export interface LlmClientDeps {
@@ -263,11 +265,11 @@ export function geminiGenerateUrl(baseUrl: string, model: string): string {
 // Client
 // ---------------------------------------------------------------------------
 
-const DEFAULT_TIMEOUT_MS = 120_000;
+const DEFAULT_TIMEOUT_MS = 180_000;
 const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_RETRY_BASE_MS = 250;
 const DEFAULT_TEMPERATURE = 0.8;
-const DEFAULT_MAX_TOKENS = 4096;
+const DEFAULT_MAX_TOKENS = 16_384;
 
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => {
@@ -414,12 +416,36 @@ export class LlmClient {
     throw lastError instanceof Error ? lastError : new LlmError('All LLM models failed');
   }
 
-  /** Complete and parse a JSON payload (salvages truncated responses). */
+  /**
+   * Complete and parse a JSON payload.
+   *
+   * Rejects `finishReason: 'length' | 'MAX_TOKENS'` responses so truncated
+   * scripts cannot silently lose tail beats via bracket salvage, and retries
+   * once on `LlmJsonError` before failing.
+   */
   async completeJson<T = unknown>(
     request: LlmRequest,
   ): Promise<{ data: T; response: LlmResponse }> {
-    const response = await this.complete({ ...request, json: request.json ?? true });
-    return { data: parseJsonResponse<T>(response.content), response };
+    const req = { ...request, json: request.json ?? true };
+    let lastError: unknown;
+    for (let tryIndex = 0; tryIndex < 2; tryIndex += 1) {
+      const response = await this.complete(req);
+      if (response.finishReason === 'length' || response.finishReason === 'MAX_TOKENS') {
+        lastError = new LlmJsonError(
+          `LLM response truncated (finishReason=${response.finishReason})`,
+          response.content.slice(0, 200),
+        );
+        if (tryIndex === 0 && this.mock === undefined) continue;
+        throw lastError;
+      }
+      try {
+        return { data: parseJsonResponse<T>(response.content), response };
+      } catch (error) {
+        lastError = error;
+        if (this.mock !== undefined || tryIndex >= 1) throw error;
+      }
+    }
+    throw lastError instanceof Error ? lastError : new LlmJsonError('Invalid JSON response', '');
   }
 
   private jsonModeFor(request: LlmRequest): boolean {
@@ -451,7 +477,11 @@ export class LlmClient {
   ): Promise<Omit<LlmResponse, 'attempts'>> {
     const provider = detectProvider(this.config.baseUrl, this.config.provider);
     const controller = this.linkAbort(request.signal);
-    const timeout = setTimeout(() => controller.abort(), this.config.timeoutMs);
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.config.timeoutMs);
     try {
       this.throwIfAborted(controller, request.signal);
       const fetchImpl = this.fetchImpl ?? globalThis.fetch;
@@ -468,6 +498,10 @@ export class LlmClient {
       try {
         response = await fetchImpl(url, { ...init, signal: controller.signal });
       } catch (error) {
+        if (request.signal?.aborted === true) throw new LlmAbortError();
+        if (timedOut) {
+          throw new LlmTransportError(`LLM request timed out after ${this.config.timeoutMs}ms`);
+        }
         if (controller.signal.aborted) throw new LlmAbortError();
         throw new LlmTransportError(`LLM transport failure: ${(error as Error).message}`);
       }
@@ -591,6 +625,8 @@ function parseOpenAiResponse(
   const usage = readRecord(root['usage']) ?? {};
   const promptTokens = readNumber(usage['prompt_tokens']);
   const completionTokens = readNumber(usage['completion_tokens']);
+  const finishReason =
+    typeof first['finish_reason'] === 'string' ? (first['finish_reason'] as string) : undefined;
   return {
     content,
     model: typeof root['model'] === 'string' ? (root['model'] as string) : model,
@@ -601,6 +637,7 @@ function parseOpenAiResponse(
       totalTokens: readNumber(usage['total_tokens'], promptTokens + completionTokens),
     },
     jsonMode,
+    ...(finishReason === undefined ? {} : { finishReason }),
   };
 }
 
@@ -617,6 +654,8 @@ function parseGeminiResponse(
   const usage = readRecord(root['usageMetadata']) ?? {};
   const promptTokens = readNumber(usage['promptTokenCount']);
   const completionTokens = readNumber(usage['candidatesTokenCount']);
+  const finishReason =
+    typeof first['finishReason'] === 'string' ? (first['finishReason'] as string) : undefined;
   return {
     content: text,
     model,
@@ -627,6 +666,7 @@ function parseGeminiResponse(
       totalTokens: readNumber(usage['totalTokenCount'], promptTokens + completionTokens),
     },
     jsonMode,
+    ...(finishReason === undefined ? {} : { finishReason }),
   };
 }
 
@@ -642,6 +682,9 @@ export function createLlmClient(ai: AiConfig, deps: LlmClientDeps = {}): LlmClie
       apiKey: ai.apiKey,
       model: ai.model,
       fallbackModels: ai.fallbackModels,
+      maxTokens: ai.maxTokens,
+      timeoutMs: ai.timeoutMs,
+      maxRetries: ai.maxRetries,
     },
     deps,
   );

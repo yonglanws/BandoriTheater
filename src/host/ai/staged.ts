@@ -131,7 +131,8 @@ export interface StagedAssetCatalog {
   readonly backgrounds?: readonly BackgroundChoice[];
   readonly bgm?: readonly BgmChoice[];
   readonly se?: readonly string[];
-  readonly models?: Readonly<Record<number, ModelAssetChoice>>;
+  /** Keyed by `costumeType` (`bundleKey`, preferred) or legacy numeric `characterId`. */
+  readonly models?: Readonly<Record<string | number, ModelAssetChoice>>;
   /** Per-character outfit bundle keys (`036_casual-2023`, …). */
   readonly outfits?: Readonly<Record<number, readonly string[]>>;
   readonly displayNames?: Readonly<Record<number, string>>;
@@ -190,17 +191,17 @@ export interface ExplicitOutfitRule {
   readonly match: RegExp;
 }
 
-/** Regex-locked outfit classes (doc 02 §4.1, `staged.js:452-460`). */
+/** Regex-locked outfit classes (matches both `live_*` and real `001_live_*` bundle keys). */
 export const EXPLICIT_OUTFIT_RULES: readonly ExplicitOutfitRule[] = [
   {
     outfitClass: 'live',
     request: /演出服|打歌服|live服|舞台服|队服|隊服/i,
-    match: /^live_/i,
+    match: /(?:^|_)live_/i,
   },
   {
     outfitClass: 'school',
     request: /校服|制服|水手服|学园服|學園服/,
-    match: /^school_/i,
+    match: /(?:^|_)school_/i,
   },
   {
     outfitClass: 'practice',
@@ -210,7 +211,7 @@ export const EXPLICIT_OUTFIT_RULES: readonly ExplicitOutfitRule[] = [
   {
     outfitClass: 'casual',
     request: /私服|便服|日常服/,
-    match: /^casual_/i,
+    match: /(?:^|_)casual(?:[_-]|$)/i,
   },
 ];
 
@@ -752,11 +753,12 @@ export function resolvePlanAssets(
   const allowedExpressions: Record<number, readonly string[]> = {};
   for (const member of plan.cast) {
     const availableOutfits = catalog.outfits?.[member.characterId];
-    costumes[member.characterId] =
+    const resolvedCostume =
       availableOutfits !== undefined && availableOutfits.includes(member.costumeType)
         ? member.costumeType
         : (availableOutfits?.[0] ?? member.costumeType);
-    const model = catalog.models?.[member.characterId];
+    costumes[member.characterId] = resolvedCostume;
+    const model = catalog.models?.[resolvedCostume] ?? catalog.models?.[member.characterId];
     if (model !== undefined) {
       allowedMotions[member.characterId] = model.motions;
       allowedExpressions[member.characterId] = model.expressions;
@@ -1149,6 +1151,7 @@ export function assembleStoryScript(input: AssembleStoryInput): StoryScript {
   const onstage = new Set<number>();
   const usedBgIds = new Set<string>();
   let currentBgm: string | null = null;
+  let currentBgId = '';
   let firstBgId = '';
   let firstBgBundle = '';
   let firstBgm: string | null = null;
@@ -1160,19 +1163,25 @@ export function assembleStoryScript(input: AssembleStoryInput): StoryScript {
 
   draftScenes.forEach((draftScene, sceneIndex) => {
     const planScene = input.plan.scenes[sceneIndex] ?? input.plan.scenes[0];
-    const bgId = draftScene.bgId ?? planScene?.bgId ?? 'bg00001';
-    const bgBundle =
-      input.assets.bgBundles[bgId] ??
-      planScene?.bgBundle ??
-      input.assets.bgBundles[bgId] ??
-      'bg/scenario0';
-    const bgm = draftScene.bgm === undefined ? (planScene?.bgm ?? null) : draftScene.bgm;
+    const requestedBg = draftScene.bgId ?? planScene?.bgId ?? 'bg00001';
+    const bgId =
+      input.assets.backgroundIds.length === 0 || input.assets.backgroundIds.includes(requestedBg)
+        ? requestedBg
+        : (planScene?.bgId ?? input.assets.backgroundIds[0] ?? requestedBg);
+    const bgBundle = input.assets.bgBundles[bgId] ?? planScene?.bgBundle ?? 'bg/scenario0';
+    const bgm = input.plan.noBgm
+      ? null
+      : draftScene.bgm === undefined
+        ? (planScene?.bgm ?? null)
+        : draftScene.bgm;
 
     if (sceneIndex === 0) {
       firstBgId = bgId;
       firstBgBundle = bgBundle;
       firstBgm = bgm;
-    } else if (bgId !== firstBgId) {
+      currentBgId = bgId;
+      currentBgm = bgm;
+    } else if (bgId !== currentBgId) {
       beats.push({
         kind: 'effect',
         id: nextId('fx'),
@@ -1183,10 +1192,16 @@ export function assembleStoryScript(input: AssembleStoryInput): StoryScript {
         durationSec: 0,
         blocking: false,
       });
+      beats.push({
+        kind: 'wait',
+        id: nextId('wait'),
+        durationSec: 0.6,
+      });
+      currentBgId = bgId;
       usedBgIds.add(bgId);
     }
 
-    if (bgm !== currentBgm) {
+    if (bgm !== currentBgm && sceneIndex > 0) {
       beats.push({
         kind: 'sound',
         id: nextId('snd'),
@@ -1209,10 +1224,29 @@ export function assembleStoryScript(input: AssembleStoryInput): StoryScript {
       });
     }
 
-    // Stage the scene's characters (max 3; ev346 ±95 px offsets for trios).
+    // Stage the scene's characters (emit exits for leaving actors so cast never piles up).
     const sceneCast = (planScene?.characterIds ?? castIds)
       .filter((id) => castIds.includes(id))
       .slice(0, DEFAULT_MAX_ON_STAGE);
+    for (const activeId of [...onstage]) {
+      if (sceneCast.includes(activeId)) continue;
+      beats.push({
+        kind: 'layout',
+        id: nextId('lay'),
+        layoutType: 3,
+        characterId: activeId,
+        costumeType: input.assets.costumes[activeId] ?? '036_casual-2023',
+        sideFrom: 4,
+        sideTo: 4,
+        sideFromOffsetX: 0,
+        sideToOffsetX: 0,
+        depthType: 0,
+        moveSpeedType: 0,
+        delaySec: 0,
+        blocking: false,
+      });
+      onstage.delete(activeId);
+    }
     const entering = sceneCast.filter((id) => !onstage.has(id));
     entering.forEach((characterId, index) => {
       const member = input.plan.cast.find((candidate) => candidate.characterId === characterId);
@@ -1632,14 +1666,23 @@ export async function generateStagedStory(
 
     const repaired = normalizeRepairBeats(rawBeats, story.beats);
     if (repaired === null) break;
-    story = { ...story, beats: repaired };
-    lint = lintStoryScript(story, lintOptions);
-    repairs.push({
-      iteration,
-      kind: 'llm',
-      applied: [`llm-repair:${errors.length}`],
-      errorCount: lint.errorCount,
-    });
+    // Refuse lossy truncation (> 25% beat loss) and non-improving repairs.
+    if (repaired.length < Math.floor(story.beats.length * 0.75)) break;
+    const candidateStory = { ...story, beats: repaired };
+    const afterDeterministic = repairStoryScriptDeterministically(candidateStory, lintOptions);
+    const candidateLint = lintStoryScript(afterDeterministic.story, lintOptions);
+    if (candidateLint.errorCount <= lint.errorCount) {
+      story = afterDeterministic.story;
+      lint = candidateLint;
+      repairs.push({
+        iteration,
+        kind: 'llm',
+        applied: [`llm-repair:${errors.length}`, ...afterDeterministic.applied],
+        errorCount: lint.errorCount,
+      });
+    } else {
+      break;
+    }
   }
 
   return {

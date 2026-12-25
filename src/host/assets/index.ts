@@ -16,3 +16,4 @@ export * from './bestdoriClient.js';
 export * from './catalogBuilder.js';
 export * from './live2dResolver.js';
 export * from './pathSafety.js';
+export * from './semanticsLoader.js';

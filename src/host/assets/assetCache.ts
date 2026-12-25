@@ -34,6 +34,12 @@ import {
 } from './bestdoriClient.js';
 import {
   LIVE2D_CHARA_ROOT,
+  characterIdFromBundleKey,
+  deriveGeneralBundleKeys,
+  expressionNameFromFile,
+  motionNameFromFile,
+  parseBuildDataAsset,
+  resolveIdleExpressionName,
   resolveLive2dBundle,
   validateMocBytes,
   type Live2dBundleSource,
@@ -129,6 +135,8 @@ function assertJsonObjectBytes(bytes: Uint8Array, localPath: string): void {
 export interface AssetCacheOptions {
   /** Cache root; defaults to `cache/assets`. Relative to `process.cwd()`. */
   cacheDir?: string;
+  /** Optional catalog root (`cache/catalog`) that receives `models/{bundleKey}.json`. */
+  catalogDir?: string;
   /** Shared polite client; one is created when omitted. */
   client?: BestdoriClient;
   /** Client options used when `client` is omitted. */
@@ -233,6 +241,8 @@ export class AssetCache {
   readonly cacheDir: string;
   /** Absolute cache root. */
   readonly absoluteCacheDir: string;
+  /** Absolute catalog directory where `models/{bundleKey}.json` is mirrored, or `null`. */
+  readonly absoluteCatalogDir: string | null;
   /** Shared Bestdori client (also used for region fallback). */
   readonly client: BestdoriClient;
 
@@ -241,6 +251,16 @@ export class AssetCache {
   constructor(options: AssetCacheOptions = {}) {
     this.cacheDir = normalizePosixPath(options.cacheDir ?? DEFAULT_ASSETS_CACHE_DIR, 'cacheDir');
     this.absoluteCacheDir = path.resolve(process.cwd(), ...this.cacheDir.split('/'));
+    if (options.catalogDir) {
+      this.absoluteCatalogDir = path.resolve(
+        process.cwd(),
+        ...normalizePosixPath(options.catalogDir, 'catalogDir').split('/'),
+      );
+    } else if (path.basename(this.absoluteCacheDir) === 'assets') {
+      this.absoluteCatalogDir = path.resolve(this.absoluteCacheDir, '..', 'catalog');
+    } else {
+      this.absoluteCatalogDir = null;
+    }
     this.client = options.client ?? new BestdoriClient(options.clientOptions);
   }
 
@@ -407,8 +427,7 @@ export class AssetCache {
     const key = assertSafePathSegment(request.key, 'bgm key');
     const bundlePath = normalizePosixPath(request.bundlePath, 'bgm bundlePath');
     const fileName = assertSafePathSegment(request.fileName, 'bgm fileName');
-    const isSong =
-      bundlePath === SONG_BGM_BUNDLE_ROOT || bundlePath.startsWith(`${SONG_BGM_BUNDLE_ROOT}/`);
+    const isSong = /^sound\/bgm\d*(?:\/|$)/.test(bundlePath);
     const localPath = isSong
       ? posixJoin('sound', 'bgm', fileName)
       : posixJoin('sound', 'scenario_bgm', key, fileName);
@@ -421,6 +440,34 @@ export class AssetCache {
       regions,
       requestOptions,
     });
+  }
+
+  /**
+   * Resolve the exact, case-sensitive `.mp3` filename inside a BGM bundle via
+   * Bestdori's explorer listing (e.g. `04_nobiri` → `04_Nobiri.mp3`).
+   */
+  async resolveBgmFileName(
+    key: string,
+    bundlePath: string,
+    options: RegionRequestOptions = {},
+  ): Promise<{ fileName: string; region: RegionTag }> {
+    const safeKey = assertSafePathSegment(key, 'bgm key');
+    const safeBundle = normalizePosixPath(bundlePath, 'bgm bundlePath');
+    const { regions, requestOptions } = stripRegions(options);
+    const { region, value: fileName } = await this.client.withRegionFallback(
+      async (candidate) => {
+        const files = await this.client.fetchExplorerList(candidate, safeBundle, requestOptions);
+        const mp3s = files.filter((file) => /\.mp3$/i.test(file));
+        const exact = mp3s.find((file) => file.toLowerCase() === `${safeKey.toLowerCase()}.mp3`);
+        const pick = exact ?? mp3s[0];
+        if (!pick) {
+          throw new InvalidAssetBytesError(safeBundle, `no .mp3 found in explorer listing`);
+        }
+        return pick;
+      },
+      { regions, signal: requestOptions.signal },
+    );
+    return { fileName, region };
   }
 
   /** Ensure a sound-effect MP3 is cached under `sound/se/{bundle}/{file}`. */
@@ -503,6 +550,7 @@ export class AssetCache {
       const markerPath = posixJoin(LIVE2D_CHARA_ROOT, safeBundleKey, LIVE2D_COMPLETE_MARKER);
       const cached = await this.readCompleteMarker(markerPath);
       if (cached && (await this.markerFilesPresent(cached))) {
+        await this.mirrorModelManifest(cached.bundleKey, cached.manifest);
         return this.toCachedBundle(cached);
       }
 
@@ -535,8 +583,121 @@ export class AssetCache {
         verifiedAt: new Date().toISOString(),
       };
       await atomicWriteJson(this.absolutePathFor(markerPath), marker);
+      await this.mirrorModelManifest(safeBundleKey, resolved.manifest);
       return this.toCachedBundle(marker);
     });
+  }
+
+  /**
+   * Lightweight manifest-only fetch: pulls `buildData.asset` (+ optional
+   * explorer listing for costume-local `.mtn` overrides) WITHOUT downloading
+   * textures or `.moc` bytes, then mirrors `{catalogDir}/models/{bundleKey}.json`.
+   */
+  async ensureModelManifest(
+    bundleKey: string,
+    options: Live2dBundleRequestOptions = {},
+  ): Promise<ModelManifest> {
+    const safeBundleKey = assertSafeId(bundleKey, 'bundleKey');
+    return this.flight.run(`manifest:${safeBundleKey}`, async () => {
+      const existing = await this.readMirroredManifest(safeBundleKey);
+      if (existing) return existing;
+
+      const markerPath = posixJoin(LIVE2D_CHARA_ROOT, safeBundleKey, LIVE2D_COMPLETE_MARKER);
+      const marker = await this.readCompleteMarker(markerPath);
+      if (marker) {
+        await this.mirrorModelManifest(safeBundleKey, marker.manifest);
+        return marker.manifest;
+      }
+
+      const costumeBundleName = posixJoin(LIVE2D_CHARA_ROOT, safeBundleKey);
+      const generalKeys = new Set(deriveGeneralBundleKeys(safeBundleKey));
+      const { region, value } = await this.client.withRegionFallback(
+        async (candidate) => {
+          const buildDataBytes = await this.fetchFromRegion(
+            candidate,
+            costumeBundleName,
+            'buildData.asset',
+            options,
+          );
+          const text = new TextDecoder('utf-8', { fatal: false }).decode(buildDataBytes);
+          const buildData = parseBuildDataAsset(text);
+          let costumeListing: Set<string> | null = null;
+          try {
+            const list = await this.client.fetchExplorerList(candidate, costumeBundleName, options);
+            costumeListing = new Set(list);
+          } catch {
+            costumeListing = null;
+          }
+          const characterId = options.characterId ?? characterIdFromBundleKey(safeBundleKey) ?? 1;
+          const motions: string[] = [];
+          const motionOverrides: string[] = [];
+          const seenMotions = new Set<string>();
+          for (const ref of buildData.motions) {
+            const name = motionNameFromFile(ref.fileName);
+            if (seenMotions.has(name)) continue;
+            seenMotions.add(name);
+            motions.push(name);
+            const inCostume =
+              ref.bundleName === costumeBundleName ||
+              (!generalKeys.has(path.posix.basename(ref.bundleName)) &&
+                costumeListing?.has(ref.fileName));
+            if (inCostume) motionOverrides.push(name);
+          }
+          const expressions: string[] = [];
+          const seenExpr = new Set<string>();
+          for (const ref of buildData.expressions) {
+            const name = expressionNameFromFile(ref.fileName);
+            if (seenExpr.has(name)) continue;
+            seenExpr.add(name);
+            expressions.push(name);
+          }
+          const textures = buildData.textures.map((ref) => ({
+            bundleName: ref.bundleName,
+            fileName: ref.fileName,
+            localPath: posixJoin(ref.bundleName, ref.fileName),
+          }));
+          const manifest: ModelManifest = ModelManifestEntrySchema.parse({
+            bundleKey: safeBundleKey,
+            characterId,
+            region: candidate,
+            runtime: 'cubism2',
+            mocFile: buildData.model.fileName,
+            physicsFile: buildData.physics?.fileName,
+            textures,
+            motions,
+            motionOverrides,
+            expressions,
+            idleExpressionName: resolveIdleExpressionName(expressions),
+            synthesizedModelJsonPath: posixJoin(costumeBundleName, 'model.synthesized.json'),
+          });
+          return manifest;
+        },
+        { signal: options.signal },
+      );
+
+      const finalManifest = region === value.region ? value : { ...value, region };
+      await this.mirrorModelManifest(safeBundleKey, finalManifest);
+      return finalManifest;
+    });
+  }
+
+  private async readMirroredManifest(bundleKey: string): Promise<ModelManifest | null> {
+    if (!this.absoluteCatalogDir) return null;
+    try {
+      const target = path.join(this.absoluteCatalogDir, 'models', `${bundleKey}.json`);
+      const raw = await readJsonFile<unknown>(target);
+      if (raw === null) return null;
+      const parsed = ModelManifestEntrySchema.safeParse(raw);
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async mirrorModelManifest(bundleKey: string, manifest: ModelManifest): Promise<void> {
+    if (!this.absoluteCatalogDir) return;
+    const target = path.join(this.absoluteCatalogDir, 'models', `${bundleKey}.json`);
+    await atomicWriteJson(target, manifest);
   }
 
   private async readCompleteMarker(markerPath: string): Promise<Live2dCompleteMarker | null> {
@@ -553,7 +714,11 @@ export class AssetCache {
   private async markerFilesPresent(marker: Live2dCompleteMarker): Promise<boolean> {
     const paths = [...marker.files, marker.modelJsonPath];
     for (const localPath of paths) {
-      if ((await this.readCached(localPath)) === null) return false;
+      const bytes = await this.readCached(localPath);
+      if (bytes === null || bytes.length === 0) return false;
+      if (/\.png$/i.test(localPath) && !isPngBytes(bytes)) return false;
+      if (/\.moc3?$/i.test(localPath) && !validateMocBytes(bytes)) return false;
+      if (/\.json$/i.test(localPath) && !isJsonObjectBytes(bytes)) return false;
     }
     return true;
   }
@@ -591,9 +756,21 @@ export class AssetCache {
           try {
             return await this.fetchFromRegion(candidate, bundleName, fileName, options);
           } catch (error) {
-            if (isNotFoundLikeError(error)) return null;
-            throw error;
+            if (!isNotFoundLikeError(error)) throw error;
           }
+          // Per-file fallback for shared `{id}_general` bundles when a CN/collab
+          // costume references a general file that only exists in another region.
+          if (bundleName !== costumeBundleName) {
+            for (const fallbackRegion of this.client.regionFallback) {
+              if (fallbackRegion === candidate) continue;
+              try {
+                return await this.fetchFromRegion(fallbackRegion, bundleName, fileName, options);
+              } catch (fallbackError) {
+                if (!isNotFoundLikeError(fallbackError)) throw fallbackError;
+              }
+            }
+          }
+          return null;
         },
         listBundle: async (bundleName) => {
           try {

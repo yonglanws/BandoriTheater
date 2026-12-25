@@ -181,8 +181,10 @@ function normalizeBuildDataRef(
   if (options.defaultExtension && !/\.[A-Za-z0-9]+$/.test(fileName)) {
     fileName += options.defaultExtension;
   }
+  const rawBundle = normalizePosixPath(ref.bundleName.trim(), 'buildData bundleName');
+  const bundleName = rawBundle.includes('/') ? rawBundle : posixJoin(LIVE2D_CHARA_ROOT, rawBundle);
   return {
-    bundleName: normalizePosixPath(ref.bundleName.trim(), 'buildData bundleName'),
+    bundleName,
     fileName: assertSafePathSegment(fileName, 'buildData fileName'),
   };
 }

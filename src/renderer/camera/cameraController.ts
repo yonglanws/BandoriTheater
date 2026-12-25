@@ -491,7 +491,7 @@ export class CameraController {
     let distance: CameraDistance = input.distance ?? from.distance;
     let zoomMul = input.zoomMul ?? from.zoomMul;
     let x = from.x;
-    const y = from.y;
+    let y = from.y;
 
     if (input.targetSlot !== undefined) {
       x = slotToWorldX(input.targetSlot);
@@ -517,6 +517,17 @@ export class CameraController {
         zoomMul = from.zoomMul * (1 + (input.dollyStrength ?? 0.2));
         break;
       case 'Focus':
+        if (
+          distance === 0 &&
+          input.targetSlot === undefined &&
+          input.targetCharacterId === undefined &&
+          input.panX === undefined
+        ) {
+          x = 0;
+          y = 0;
+          zoomMul = input.zoomMul ?? 1;
+        }
+        break;
       default:
         break;
     }

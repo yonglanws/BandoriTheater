@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <title>BandoriTheater</title>
+    <style>
+      /* Inline critical boot shell so the stage never flashes white. */
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #0b0b10;
+        color: #ffffff;
+        -webkit-font-smoothing: antialiased;
+        font-family:
+          'JiangChengYuanTi 500W', 'Resource Han Rounded CN', 'Source Han Serif CN', serif;
+      }
+      #stage-root {
+        position: relative;
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+      }
+      #pixi-canvas-host {
+        position: absolute;
+        inset: 0;
+      }
+      #pixi-canvas-host canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      #ui-overlay-root {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+      }
+      #boot-status {
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        transform: translate(-50%, -50%);
+        font-size: 14px;
+        letter-spacing: 0.08em;
+        opacity: 0.7;
+        pointer-events: none;
+        transition: opacity 240ms ease;
+      }
+      #boot-status[data-hidden='true'] {
+        opacity: 0;
+      }
+    </style>
+    <!--
+      Clean-room note: the proprietary Live2D Cubism 2.1 SDK (`live2d.min.js`) is
+      NEVER committed or bundled. `main.ts` injects it at runtime from the path
+      the host passes in `BridgeInitOptions.cubism2SdkUrl`. The renderer must
+      keep working (clean placeholder portraits) when the SDK is absent, so no
+      top-level script tag with an `&&` dependency chain exists here.
+    -->
+    <script>
+      // Optional Cubism 2.1 SDK load from the host-injected runtime path.
+      // Absence / load failure is recorded and never thrown — no `&&` gating.
+      (function () {
+        var boot = (window.__BANDORI_BOOT__ = window.__BANDORI_BOOT__ || {});
+        var params = new URLSearchParams(window.location.search);
+        var url = boot.cubism2SdkUrl || params.get('cubism2SdkUrl') || params.get('sdk') || '';
+        if (!url) {
+          boot.cubism2Status = 'missing';
+          return;
+        }
+        boot.cubism2SdkUrl = url;
+        if (window.Live2D) {
+          boot.cubism2Status = 'loaded';
+          return;
+        }
+        boot.cubism2Status = 'pending';
+        try {
+          var script = document.createElement('script');
+          script.async = true;
+          script.src = url;
+          script.dataset.bandoriSdk = 'live2d-cubism2';
+          script.addEventListener('load', function () {
+            boot.cubism2Status = window.Live2D ? 'loaded' : 'missing';
+          });
+          script.addEventListener('error', function () {
+            script.dataset.bandoriFailed = 'true';
+            boot.cubism2Status = 'missing';
+          });
+          document.head.appendChild(script);
+        } catch (error) {
+          boot.cubism2Status = 'missing';
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="stage-root">
+      <div id="pixi-canvas-host"></div>
+      <div id="ui-overlay-root"></div>
+      <div id="boot-status">BandoriTheater</div>
+    </div>
+    <script type="module" src="/src/renderer/main.ts"></script>
+  </body>
+</html>

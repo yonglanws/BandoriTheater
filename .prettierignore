@@ -10,3 +10,5 @@ docs/
 native/
 package-lock.json
 *.tsbuildinfo
+# Prettier has no Dockerfile parser — keep `prettier --check .` green.
+Dockerfile

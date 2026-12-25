@@ -1,0 +1,59 @@
+# BandoriTheater — single-service compose file.
+#
+#   cp config.example.yaml config.yaml   # the bind mount below needs the FILE to exist
+#   docker compose up -d --build
+#
+# Notes
+#   * The API listens on 9882 (loopback-only by default; compose publishes it).
+#   * `config.yaml` is mounted read-only as a SINGLE FILE. Create it first:
+#     a missing source file makes Docker create a directory instead.
+#   * `shm_size: 2gb` keeps /dev/shm well above the single 256 MiB threshold, so
+#     Chromium does NOT need --disable-dev-shm-usage.
+#   * Intel VAAPI/QSV: uncomment the `/dev/dri` device + `video`/`render` groups
+#     (and optionally LIBVA_DRIVER_NAME=iHD) in the `optional GPU` block below.
+#     NVIDIA needs the nvidia-container-toolkit and `deploy.resources.reservations`.
+services:
+  bandori-theater:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: bandori-theater:0.1.0
+    container_name: bandori-theater
+    init: true
+    restart: unless-stopped
+    ports:
+      - '9882:9882'
+    environment:
+      BANDORI_HOST: 0.0.0.0
+      BANDORI_PORT: '9882'
+      BANDORI_CONFIG_PATH: /app/config/config.yaml
+      BANDORI_CACHE_DIR: /app/cache
+      BANDORI_OUTPUT_DIR: /app/output
+      MALLOC_ARENA_MAX: '2'
+      # BANDORI_API_KEY: change-me            # set to require Bearer auth
+      # BANDORI_GPU_PROFILE: auto             # auto | nvidia | intel | amd | cpu
+      # BANDORI_MEMORY_PROFILE: balanced      # low | balanced | high
+    volumes:
+      - ./cache:/app/cache
+      - ./output:/app/output
+      # Read-only single-file mount — `cp config.example.yaml config.yaml` first.
+      - ./config.yaml:/app/config/config.yaml:ro
+    # --- optional GPU (Intel VAAPI / QSV) -----------------------------------
+    # devices:
+    #   - /dev/dri:/dev/dri
+    # group_add:
+    #   - video
+    #   - render
+    # environment:
+    #   LIBVA_DRIVER_NAME: iHD
+    # ------------------------------------------------------------------------
+    shm_size: 2gb
+    stop_grace_period: 150s
+    mem_limit: 8g
+    memswap_limit: 8g
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1:9882/api/v1/health']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

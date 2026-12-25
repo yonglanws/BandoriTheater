@@ -1,0 +1,12 @@
+[package]
+name = "bandori-core"
+description = "Shared BandoriTheater export types, BT.709 colour filters, segment planner and StoryPlan static spans"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

@@ -486,6 +486,5 @@ export interface BandoriTheaterBridge {
 }
 
 declare global {
-  // eslint-disable-next-line no-var
   var __BANDORI_THEATER__: BandoriTheaterBridge | undefined;
 }

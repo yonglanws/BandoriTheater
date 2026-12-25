@@ -1,0 +1,515 @@
+/*
+ * BandoriTheater — clean-room "MyGO Theme v3.2.1" 16:9 story overlay stylesheet.
+ *
+ * All geometry comes from CSS custom properties set by
+ * `src/renderer/theme/tokens.ts` (`stageCssVars()` / `accentCssVars()`), so the
+ * exact same stylesheet works at 1920x1080 and 1280x720. The defaults below are
+ * the MyGO!!!!! accent pair (#FF3B72 / #FF5081) and the 1920x1080 token set.
+ *
+ * Fonts: only SIL OFL 1.1 faces (JiangChengYuanTi_500W, ResourceHanRoundedCN,
+ * SourceHanSerifCN) + system fallbacks. OPPOSans-R is deliberately absent.
+ */
+
+:root {
+  /* Dynamic 9-band accent variables (overwritten by applyBandAccent()). */
+  --bt-accent-primary: #ff3b72;
+  --bt-accent-highlight: #ff5081;
+  --bt-accent-text-stroke: #ff3b72;
+  --bt-accent-star: #ffee55;
+  --bt-on-accent: #ffffff;
+  --bt-choice-outer-bg: rgba(255, 59, 114, 0.9);
+
+  /* Core MyGO palette (doc 03 §5.1). */
+  --bt-box-surface: rgba(255, 255, 255, 0.8);
+  --bt-box-surface-tinted: rgba(255, 255, 255, 0.86);
+  --bt-box-border: rgba(190, 190, 190, 0.8);
+  --bt-box-shadow: rgba(190, 190, 190, 0.8);
+  --bt-dialogue-text: #505050;
+  --bt-dialogue-text-read: #c0c0c0;
+  --bt-nameplate-text: #ffffff;
+  --bt-choice-inner-bg: rgba(255, 255, 255, 0.95);
+  --bt-choice-inner-shadow: rgba(0, 0, 0, 0.2);
+  --bt-choice-outer-shadow: rgba(0, 0, 0, 0.3);
+  --bt-hud-surface: rgba(255, 255, 255, 0.8);
+  --bt-hud-tile: #f2f2f2;
+  --bt-hud-text: #444444;
+
+  /* 1920x1080 defaults (overwritten by stageCssVars()). */
+  --bt-stage-w: 1920px;
+  --bt-stage-h: 1080px;
+  --bt-stage-scale: 1;
+  --bt-box-w: 1566px;
+  --bt-box-h: 223px;
+  --bt-box-x: 177px;
+  --bt-box-bottom: 57px;
+  --bt-box-radius: 32px;
+  --bt-box-pad-y: 38px;
+  --bt-box-pad-x: 43px;
+  --bt-box-border: 1.5px;
+  --bt-box-shadow-y: 4px;
+  --bt-box-font-size: 41px;
+  --bt-box-line-height: 51px;
+  --bt-nameplate-h: 71px;
+  --bt-nameplate-min-w: 475px;
+  --bt-nameplate-max-w: 760px;
+  --bt-nameplate-offset-x: -5px;
+  --bt-nameplate-offset-top: -62px;
+  --bt-nameplate-border: 3.5px;
+  --bt-nameplate-pad-left: 32px;
+  --bt-nameplate-pad-right: 81px;
+  --bt-nameplate-font-size: 48px;
+  --bt-nameplate-text-stroke: 4px;
+  --bt-choice-outer-h: 102px;
+  --bt-choice-inner-h: 75px;
+  --bt-choice-pad-x: 54px;
+  --bt-choice-font-size: 38px;
+  --bt-choice-enter-slide: 225px;
+  --bt-choice-row-gap: 38px;
+  --bt-choice-rotate: -1deg;
+  --bt-choice-counter-rotate: 1deg;
+
+  /* SIL OFL 1.1 font stack (no OPPOSans-R). */
+  --bt-font-stack:
+    'JiangChengYuanTi 500W', 'JiangChengYuanTi', 'Resource Han Rounded CN', 'ResourceHanRoundedCN',
+    'Source Han Serif CN', 'SourceHanSerifCN', 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei',
+    'Hiragino Sans', sans-serif;
+
+  /* Clean-room SVG motifs (halftone dots + meteor star + shooting-star cursor). */
+  --bt-motif-halftone: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='44' viewBox='0 0 60 44'%3E%3Cg fill='%23BEBEBE'%3E%3Ccircle cx='15' cy='11' r='7.5'/%3E%3Ccircle cx='45' cy='33' r='7.5'/%3E%3C/g%3E%3C/svg%3E");
+  --bt-motif-meteor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 210 200'%3E%3Cg fill='none' stroke='%23ffffff' stroke-width='12' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M68 78 L86 112 L124 118 L97 145 L103 182 L68 165 L33 182 L39 145 L12 118 L50 112 Z'/%3E%3Cpath d='M126 116 L196 40'/%3E%3Cpath d='M132 142 L190 82'/%3E%3Cpath d='M144 170 L198 120'/%3E%3Cpath d='M158 190 L206 152'/%3E%3C/g%3E%3C/svg%3E");
+  --bt-motif-star: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M42 8 L28 26 L20 22 L23 32 L16 38 L26 38 L24 50 L34 42 L44 46 L39 36 L48 30 L36 29 Z' fill='%23FF3B72'/%3E%3Cpath d='M20 44 L25 49 L20 54 L15 49 Z' fill='%23FFEE55'/%3E%3Cpath d='M14 40 L17 43 L14 46 L11 43 Z' fill='%23FFEE55'/%3E%3Cpath d='M46 18 L49 21 L46 24 L43 21 Z' fill='%23FFEE55'/%3E%3C/svg%3E");
+}
+
+.bt-overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  font-family: var(--bt-font-stack);
+  color: var(--bt-dialogue-text);
+  line-height: 1;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Clean-video mode: hide HUD buttons / chrome, keep story UI. */
+.bt-overlay[data-clean-video='true'] .bt-hud {
+  display: none !important;
+}
+
+.bt-hud {
+  position: absolute;
+  top: 40px;
+  right: 80px;
+  display: flex;
+  gap: 10px;
+  pointer-events: auto;
+  z-index: 9;
+}
+
+.bt-hud__button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 140px;
+  height: 70px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 20px 20px 30px 20px;
+  background: var(--bt-hud-tile);
+  box-shadow: 0 0 0 4px #ffffff;
+  color: var(--bt-hud-text);
+  font-family: var(--bt-font-stack);
+  font-size: 26px;
+  cursor: pointer;
+}
+
+.bt-hud__button[data-active='true'] {
+  color: var(--bt-accent-primary);
+}
+
+/* ------------------------------------------------------------------ */
+/* Dialogue box (translucent crisp white / tinted, halftone + meteor)  */
+/* ------------------------------------------------------------------ */
+
+.bt-dialogue {
+  position: absolute;
+  left: var(--bt-box-x);
+  bottom: var(--bt-box-bottom);
+  width: var(--bt-box-w);
+  height: var(--bt-box-h);
+  box-sizing: border-box;
+  padding: var(--bt-box-pad-y) var(--bt-box-pad-x);
+  border-radius: var(--bt-box-radius);
+  border: var(--bt-box-border) solid #ffffff;
+  background: linear-gradient(
+    150deg,
+    var(--bt-box-surface-tinted),
+    var(--bt-box-surface) 55%,
+    color-mix(in srgb, var(--bt-box-surface) 92%, var(--bt-accent-primary)) 100%
+  );
+  box-shadow: 0 var(--bt-box-shadow-y) 0 var(--bt-box-shadow);
+  overflow: visible;
+  z-index: 6;
+  transition: opacity 160ms linear;
+}
+
+.bt-dialogue[data-visible='false'] {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.bt-dialogue__halftone {
+  position: absolute;
+  right: 8px;
+  bottom: -5px;
+  width: 154px;
+  height: 154px;
+  background-image: var(--bt-motif-halftone);
+  background-size: 60px 44px;
+  background-repeat: repeat;
+  opacity: 0.4;
+  transform: rotate(4deg);
+  pointer-events: none;
+}
+
+.bt-dialogue__body {
+  position: relative;
+  margin: 0;
+  font-size: var(--bt-box-font-size);
+  line-height: var(--bt-box-line-height);
+  color: var(--bt-dialogue-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+  z-index: 3;
+}
+
+.bt-dialogue__body[data-lipsync-mode='2'] {
+  font-style: italic;
+  color: #6a6a6a;
+}
+
+.bt-dialogue__body .bt-char--read {
+  opacity: 0;
+}
+
+/* Continue indicator: animated shooting-star cursor (1 s deterministic cycle). */
+.bt-continue {
+  position: absolute;
+  right: 64px;
+  bottom: 30px;
+  width: var(--bt-box-font-size);
+  height: var(--bt-box-font-size);
+  background-image: var(--bt-motif-star);
+  background-size: contain;
+  background-repeat: no-repeat;
+  transform-origin: 70% 90%;
+  transform: scale(3.2, 3) translateY(0) rotate(0deg);
+  filter: drop-shadow(0 8px 1px rgba(120, 120, 120, 0.7));
+  animation: bt-continue-bounce 1s infinite;
+  opacity: 0;
+  z-index: 4;
+}
+
+.bt-continue[data-visible='true'] {
+  opacity: 1;
+}
+
+@keyframes bt-continue-bounce {
+  0% {
+    transform: scale(3.2, 3) translateY(0) rotate(0deg);
+  }
+  15% {
+    transform: scale(3.2, 3.2) translateY(-2px) rotate(0deg);
+  }
+  30% {
+    transform: scale(3.2, 3.2) translateY(-4px) rotate(-20deg);
+  }
+  50% {
+    transform: scale(3.2, 3.2) translateY(-6px) rotate(20deg);
+  }
+  60% {
+    transform: scale(3.2, 3.2) translateY(-5.5px) rotate(-10deg);
+  }
+  70% {
+    transform: scale(3.2, 3.2) translateY(-4px) rotate(0deg);
+  }
+  100% {
+    transform: scale(3.2, 2.4) translateY(0) rotate(0deg);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Nameplate: 135deg 20%/80% diagonal pill + meteor star               */
+/* ------------------------------------------------------------------ */
+
+.bt-nameplate {
+  position: absolute;
+  left: var(--bt-nameplate-offset-x);
+  top: var(--bt-nameplate-offset-top);
+  display: inline-flex;
+  align-items: center;
+  height: var(--bt-nameplate-h);
+  min-width: var(--bt-nameplate-min-w);
+  max-width: var(--bt-nameplate-max-w);
+  box-sizing: border-box;
+  padding: 0 var(--bt-nameplate-pad-right) 0 var(--bt-nameplate-pad-left);
+  border-radius: 9999px;
+  border: var(--bt-nameplate-border) solid #ffffff;
+  background: linear-gradient(135deg, var(--bt-accent-highlight) 20%, var(--bt-accent-primary) 20%);
+  box-shadow: none;
+  z-index: 4;
+}
+
+.bt-nameplate__text {
+  position: relative;
+  font-size: var(--bt-nameplate-font-size);
+  line-height: 1.05;
+  font-weight: 700;
+  color: var(--bt-nameplate-text);
+  -webkit-text-stroke: var(--bt-nameplate-text-stroke) var(--bt-accent-text-stroke);
+  paint-order: stroke fill;
+  white-space: nowrap;
+  z-index: 2;
+}
+
+.bt-nameplate__meteor {
+  position: absolute;
+  right: 22px;
+  bottom: 8px;
+  width: 46px;
+  height: 46px;
+  background-image: var(--bt-motif-meteor);
+  background-size: contain;
+  background-repeat: no-repeat;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Choice boxes: tilted ±1deg double-pill ribbons                      */
+/* ------------------------------------------------------------------ */
+
+.bt-choices {
+  position: absolute;
+  left: 50%;
+  top: 44%;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--bt-choice-row-gap);
+  transform: translate(-50%, -50%);
+  z-index: 8;
+}
+
+.bt-choices[data-visible='false'] {
+  display: none;
+}
+
+.bt-choice {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 62%;
+  min-width: 720px;
+  max-width: 1200px;
+  height: var(--bt-choice-outer-h);
+  box-sizing: border-box;
+  padding: 0 32px;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--bt-choice-outer-bg);
+  box-shadow: 0 10px 10px var(--bt-choice-outer-shadow);
+  transform: rotate(var(--bt-choice-rotate));
+  cursor: pointer;
+  font-family: var(--bt-font-stack);
+  overflow: visible;
+}
+
+.bt-choice[data-selected='true'] {
+  box-shadow:
+    0 10px 10px var(--bt-choice-outer-shadow),
+    0 0 0 6px #ffffff;
+}
+
+.bt-choice__inner {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: var(--bt-choice-inner-h);
+  margin: 0 auto;
+  box-sizing: border-box;
+  padding: 0 var(--bt-choice-pad-x);
+  border-radius: 9999px;
+  background: var(--bt-choice-inner-bg);
+  box-shadow: 0 6px 0 var(--bt-choice-inner-shadow);
+  color: var(--bt-dialogue-text);
+  font-size: var(--bt-choice-font-size);
+  transform: rotate(var(--bt-choice-counter-rotate));
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.bt-choice__halftone {
+  position: absolute;
+  right: -2px;
+  bottom: -8px;
+  width: 120px;
+  height: 120px;
+  background-image: var(--bt-motif-halftone);
+  background-size: 60px 44px;
+  opacity: 0.3;
+  transform: rotate(5deg);
+  pointer-events: none;
+}
+
+/* ------------------------------------------------------------------ */
+/* Episode title card                                                  */
+/* ------------------------------------------------------------------ */
+
+.bt-title-card {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 22px;
+  background: radial-gradient(circle at 50% 40%, #1b1b28 0%, #0b0b10 72%);
+  color: #ffffff;
+  text-align: center;
+  z-index: 11;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.bt-title-card[data-visible='true'] {
+  opacity: 1;
+}
+
+.bt-title-card__accent {
+  width: 140px;
+  height: 10px;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, var(--bt-accent-highlight), var(--bt-accent-primary));
+}
+
+.bt-title-card__title {
+  margin: 0;
+  padding: 0 8vw;
+  font-family: var(--bt-font-stack);
+  font-size: 78px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #ffffff;
+  text-shadow: 0 4px 0 rgba(0, 0, 0, 0.45);
+}
+
+.bt-title-card__subtitle {
+  margin: 0;
+  font-size: 34px;
+  letter-spacing: 0.22em;
+  color: #cfd8ff;
+}
+
+.bt-title-card--chapter {
+  background: linear-gradient(160deg, #12121c 0%, #1d1d30 60%, #0b0b10 100%);
+}
+
+.bt-title-card--black {
+  background: #000000;
+}
+
+.bt-title-card--chapter .bt-title-card__title {
+  font-family: 'Source Han Serif CN', 'SourceHanSerifCN', var(--bt-font-stack);
+}
+
+/* ------------------------------------------------------------------ */
+/* Location / time telop banner                                        */
+/* ------------------------------------------------------------------ */
+
+.bt-telop {
+  position: absolute;
+  top: 64px;
+  left: 0;
+  display: inline-flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 70%;
+  box-sizing: border-box;
+  padding: 16px 48px 16px 42px;
+  border: 3px solid #ffffff;
+  border-left: 0;
+  border-radius: 0 9999px 9999px 0;
+  background: var(--bt-choice-outer-bg);
+  color: #ffffff;
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.22);
+  z-index: 7;
+  opacity: 0;
+  transform: translateX(-60px);
+}
+
+.bt-telop[data-position='center'] {
+  left: 50%;
+  top: 84px;
+  transform: translateX(-50%);
+  border-left: 0;
+  border-radius: 9999px;
+  padding: 18px 54px;
+  text-align: center;
+}
+
+.bt-telop[data-visible='true'] {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.bt-telop[data-position='center'][data-visible='true'] {
+  transform: translateX(-50%);
+}
+
+.bt-telop__text {
+  font-size: 46px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #ffffff;
+  -webkit-text-stroke: 3px var(--bt-accent-text-stroke);
+  paint-order: stroke fill;
+}
+
+.bt-telop__subtext {
+  font-size: 24px;
+  letter-spacing: 0.16em;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+/* ------------------------------------------------------------------ */
+/* Emotion icon (deterministic pop/bob, driven by JS transforms)       */
+/* ------------------------------------------------------------------ */
+
+.bt-emotion-icon {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 92px;
+  height: 92px;
+  font-size: 62px;
+  font-weight: 700;
+  color: #ffffff;
+  -webkit-text-stroke: 6px var(--bt-accent-text-stroke);
+  paint-order: stroke fill;
+  transform-origin: 50% 90%;
+  z-index: 6;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bt-continue {
+    animation: none;
+  }
+}

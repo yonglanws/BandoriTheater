@@ -1,0 +1,28 @@
+[package]
+name = "bandori-napi"
+description = "NAPI-RS addon (bandori-export-napi.node) exposing the bandori-export-rs surface to Node"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+# The Node-API symbol table is only resolvable inside a Node process, so the
+# library target has no test binary (see `bandori-cli` for the tested surface).
+test = false
+
+[dependencies]
+bandori-audio.workspace = true
+bandori-bridge.workspace = true
+bandori-core.workspace = true
+bandori-media.workspace = true
+bandori-pipe.workspace = true
+napi.workspace = true
+napi-derive.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+napi-build.workspace = true

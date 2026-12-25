@@ -1,0 +1,13 @@
+[package]
+name = "bandori-audio"
+description = "WAV reader/writer, multi-track mixer, ACF ducking and the 60 Hz RMS lip-sync envelope"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bandori-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true

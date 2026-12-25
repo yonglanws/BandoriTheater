@@ -6,13 +6,13 @@ media.
 
 ## Runtime dependencies (npm)
 
-| Package | License | Role |
-| --- | --- | --- |
-| `pixi.js` `7.4.3` | MIT | WebGL stage renderer |
-| `pixi-live2d-display-lipsyncpatch` | MIT | Live2D Cubism 2.1 display plugin (`/cubism2` entry) |
-| `@pixi/unsafe-eval` | MIT | PixiJS v7 CSP helper |
-| `zod` | MIT | Runtime schema validation |
-| `express`, `ws`, `js-yaml`, `tslog`, `ffmpeg-static` | MIT | Host server, WebSocket hub, config, logging, FFmpeg fallback |
+| Package                                                 | License            | Role                                                              |
+| ------------------------------------------------------- | ------------------ | ----------------------------------------------------------------- |
+| `pixi.js` `7.4.3`                                       | MIT                | WebGL stage renderer                                              |
+| `pixi-live2d-display-lipsyncpatch`                      | MIT                | Live2D Cubism 2.1 display plugin (`/cubism2` entry)               |
+| `@pixi/unsafe-eval`                                     | MIT                | PixiJS v7 CSP helper                                              |
+| `zod`                                                   | MIT                | Runtime schema validation                                         |
+| `express`, `ws`, `js-yaml`, `tslog`, `ffmpeg-static`    | MIT                | Host server, WebSocket hub, config, logging, FFmpeg fallback      |
 | `@sinonjs/fake-timers`, `fontfaceobserver`, `mp4-muxer` | BSD-3-Clause / MIT | Deterministic 60 Hz clock, font warm-up, optional WebCodecs muxer |
 
 ## Operator-supplied assets (never committed)

@@ -4,9 +4,9 @@
 #             > config.yaml > .env > Zod defaults.
 
 server:
-  host: "127.0.0.1" # BANDORI_HOST
+  host: '127.0.0.1' # BANDORI_HOST
   port: 9882 # BANDORI_PORT
-  apiKey: "" # BANDORI_API_KEY (empty = open on loopback; warn on 0.0.0.0)
+  apiKey: '' # BANDORI_API_KEY (empty = open on loopback; warn on 0.0.0.0)
   corsOrigins: [] # BANDORI_CORS_ORIGINS (comma-separated)
   rateLimitMax: 10 # BANDORI_RATE_LIMIT_MAX (per 60s window)
 
@@ -15,11 +15,11 @@ video:
   height: 1080 # BANDORI_HEIGHT (1080 or 720; both % 4 === 0)
   fps: 30 # BANDORI_FPS (24 | 25 | 30 | 60; VirtualClock always 60 Hz)
   crf: 30 # BANDORI_CRF (single source of truth across host/bridge/NAPI/CLI)
-  codec: "h264" # BANDORI_CODEC ("h264" | "hevc")
-  encoder: "auto" # BANDORI_ENCODER ("auto"|"nvidia"|"intel"|"amd"|"videotoolbox"|"cpu")
+  codec: 'h264' # BANDORI_CODEC ("h264" | "hevc")
+  encoder: 'auto' # BANDORI_ENCODER ("auto"|"nvidia"|"intel"|"amd"|"videotoolbox"|"cpu")
   maxOutputMbps: 6.5 # BANDORI_MAX_OUTPUT_MBPS
-  ffmpegPath: "" # BANDORI_FFMPEG_PATH (empty -> ffmpeg-static -> PATH)
-  vaapiDevice: "/dev/dri/renderD128" # BANDORI_VAAPI_DEVICE
+  ffmpegPath: '' # BANDORI_FFMPEG_PATH (empty -> ffmpeg-static -> PATH)
+  vaapiDevice: '/dev/dri/renderD128' # BANDORI_VAAPI_DEVICE
   backgroundDisplayAspect: 1.7777778 # BANDORI_BG_ASPECT (16/9 default; calibrate vs bg00001/bg01000)
 
 render:
@@ -28,10 +28,10 @@ render:
   devShmMinMb: 256 # BANDORI_DEV_SHM_MIN_MB (single Linux threshold)
   directChromium: true # BANDORI_DIRECT_CHROMIUM (false -> Playwright fallback if installed)
   workerPipe: false # BANDORI_WORKER_PIPE (true -> 2x Worker kind=4 chunks)
-  chromePath: "" # BANDORI_CHROME_PATH
-  cubism2SdkPath: "cache/sdk/live2d.min.js" # BANDORI_CUBISM2_SDK_PATH
-  cubism4SdkPath: "" # BANDORI_CUBISM4_SDK_PATH (optional future .moc3)
-  fontPath: "cache/fonts/JiangChengYuanTi_500W.ttf" # BANDORI_FONT_PATH
+  chromePath: '' # BANDORI_CHROME_PATH
+  cubism2SdkPath: 'cache/sdk/live2d.min.js' # BANDORI_CUBISM2_SDK_PATH
+  cubism4SdkPath: '' # BANDORI_CUBISM4_SDK_PATH (optional future .moc3)
+  fontPath: 'cache/fonts/JiangChengYuanTi_500W.ttf' # BANDORI_FONT_PATH
   workerRecycleExports: 5 # BANDORI_WORKER_RECYCLE_EXPORTS
   browserRecycleExports: 30 # BANDORI_BROWSER_RECYCLE_EXPORTS
   minFreeMemoryMb: 0 # BANDORI_MIN_FREE_MEMORY_MB (0 = disabled)
@@ -39,15 +39,15 @@ render:
 export:
   useRustExporter: true # BANDORI_USE_RUST_EXPORTER
   useRustNapi: true # BANDORI_USE_RUST_NAPI
-  rustNapiPath: "" # BANDORI_RUST_NAPI_PATH
-  rustCliPath: "" # BANDORI_RUST_CLI_PATH
+  rustNapiPath: '' # BANDORI_RUST_NAPI_PATH
+  rustCliPath: '' # BANDORI_RUST_CLI_PATH
   exportJobs: 1 # BANDORI_EXPORT_JOBS (>1 enables parallel segments if >=1800 fr)
-  outputDir: "output" # BANDORI_OUTPUT_DIR
+  outputDir: 'output' # BANDORI_OUTPUT_DIR
   fileRetentionHours: 24 # BANDORI_FILE_RETENTION_HOURS
 
 assets:
-  cacheDir: "cache" # BANDORI_CACHE_DIR
-  regionFallback: ["cn", "jp", "en", "tw", "kr"] # BANDORI_REGION_FALLBACK
+  cacheDir: 'cache' # BANDORI_CACHE_DIR
+  regionFallback: ['cn', 'jp', 'en', 'tw', 'kr'] # BANDORI_REGION_FALLBACK
   maxConcurrent: 3 # BANDORI_ASSETS_MAX_CONCURRENT
   minIntervalMs: 200 # BANDORI_ASSETS_MIN_INTERVAL_MS
   maxRetries: 4 # BANDORI_ASSETS_MAX_RETRIES
@@ -56,26 +56,26 @@ assets:
   manifestTtlHours: 24 # BANDORI_ASSETS_MANIFEST_TTL_HOURS
 
 ai:
-  baseUrl: "" # BANDORI_LLM_BASE_URL
-  apiKey: "" # BANDORI_LLM_API_KEY
-  model: "" # BANDORI_LLM_MODEL
+  baseUrl: '' # BANDORI_LLM_BASE_URL
+  apiKey: '' # BANDORI_LLM_API_KEY
+  model: '' # BANDORI_LLM_MODEL
   fallbackModels: [] # BANDORI_LLM_FALLBACK_MODELS
-  pipeline: "staged" # BANDORI_AI_PIPELINE ("staged" | "agent" | "single")
-  personaDir: "personas/bandori" # BANDORI_PERSONA_DIR
+  pipeline: 'staged' # BANDORI_AI_PIPELINE ("staged" | "agent" | "single")
+  personaDir: 'personas/bandori' # BANDORI_PERSONA_DIR
 
 rag:
   enabled: true # BANDORI_RAG_ENABLED
-  magic: "BDTH" # fixed domain magic (never 'PJSK' or 'ONV1')
-  embeddingBaseUrl: "" # BANDORI_EMBEDDING_BASE_URL
-  embeddingModel: "qwen3-embedding-8b" # BANDORI_EMBEDDING_MODEL
-  rerankBaseUrl: "" # BANDORI_RERANK_BASE_URL
-  rerankModel: "qwen3-reranker-8b" # BANDORI_RERANK_MODEL
+  magic: 'BDTH' # fixed domain magic (never 'PJSK' or 'ONV1')
+  embeddingBaseUrl: '' # BANDORI_EMBEDDING_BASE_URL
+  embeddingModel: 'qwen3-embedding-8b' # BANDORI_EMBEDDING_MODEL
+  rerankBaseUrl: '' # BANDORI_RERANK_BASE_URL
+  rerankModel: 'qwen3-reranker-8b' # BANDORI_RERANK_MODEL
   candidatePool: 32 # BANDORI_RAG_CANDIDATE_POOL
 
 tts:
-  provider: "none" # BANDORI_TTS_PROVIDER ("none" | "gpt-sovits" | "irodori")
-  baseUrl: "" # BANDORI_TTS_BASE_URL
-  apiKey: "" # BANDORI_TTS_API_KEY
+  provider: 'none' # BANDORI_TTS_PROVIDER ("none" | "gpt-sovits" | "irodori")
+  baseUrl: '' # BANDORI_TTS_BASE_URL
+  apiKey: '' # BANDORI_TTS_API_KEY
   concurrency: 4 # BANDORI_TTS_CONCURRENCY (capped to 2 for gpt-sovits weight switch)
   lookahead: 4 # BANDORI_TTS_LOOKAHEAD
-  timbreLockMode: "normal" # BANDORI_TTS_TIMBRE_LOCK ("normal" | "off")
+  timbreLockMode: 'normal' # BANDORI_TTS_TIMBRE_LOCK ("normal" | "off")

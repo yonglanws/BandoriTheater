@@ -1025,7 +1025,7 @@ describe('theme tokens — official GBP CN', () => {
     expect(STAGE_ASPECT).toBeCloseTo(16 / 9, 10);
     expect(COLOR_TOKENS.brandPinkPrimary).toBe('#FF457C');
     expect(COLOR_TOKENS.brandPinkHighlight).toBe('#FF6B96');
-    expect(COLOR_TOKENS.dialogueText).toBe('#4D4D52');
+    expect(COLOR_TOKENS.dialogueText).toBe('#4A4A4F');
     expect(COLOR_TOKENS.halftoneDot).toBe('#D8D8DE');
     expect(DEFAULT_ACCENT.primary).toBe('#FF457C');
     expect(DEFAULT_ACCENT.highlight).toBe('#FF6B96');
@@ -1035,13 +1035,13 @@ describe('theme tokens — official GBP CN', () => {
       h: 184,
       x: 170,
       bottom: 42,
-      radius: 24,
+      radius: 22,
       padTop: 22,
       padRight: 44,
       padBottom: 18,
       padLeft: 38,
       shadowY: 3,
-      fontSize: 36,
+      fontSize: 38,
       lineHeight: 52,
     });
     expect(DIALOGUE_BOX_720).toMatchObject({
@@ -1049,8 +1049,8 @@ describe('theme tokens — official GBP CN', () => {
       h: 123,
       x: 113,
       bottom: 28,
-      radius: 16,
-      fontSize: 24,
+      radius: 15,
+      fontSize: 25,
       lineHeight: 35,
     });
     expect(DIALOGUE_BOX_720.w / DIALOGUE_BOX_1080.w).toBeCloseTo(2 / 3, 2);
@@ -1061,30 +1061,30 @@ describe('theme tokens — official GBP CN', () => {
       h: 62,
       minW: 416,
       maxW: 680,
-      offsetX: 4,
-      offsetTop: -61,
-      border: 3,
-      padLeft: 42,
-      padRight: 76,
-      fontSize: 36,
+      offsetX: 0,
+      offsetTop: -60,
+      border: 3.5,
+      padLeft: 36,
+      padRight: 74,
+      fontSize: 39,
     });
     expect(NAMEPLATE_720.h).toBe(41);
     expect(NAMEPLATE_720.minW).toBe(277);
 
     expect(TELOP_1080).toMatchObject({
-      w: 960,
-      h: 96,
-      innerH: 64,
-      rimX: 44,
-      fontSize: 36,
+      w: 980,
+      h: 100,
+      innerH: 68,
+      rimX: 38,
+      fontSize: 38,
       tiltDeg: -1,
     });
     expect(TELOP_720).toMatchObject({
-      w: 640,
-      h: 64,
-      innerH: 43,
-      rimX: 29,
-      fontSize: 24,
+      w: 653,
+      h: 67,
+      innerH: 45,
+      rimX: 25,
+      fontSize: 25,
       tiltDeg: -1,
     });
     expect(LETTERBOX_HEIGHT_1080).toBe(74);
@@ -1127,7 +1127,7 @@ describe('theme tokens — official GBP CN', () => {
     expect(vars1080['--bt-box-w']).toBe('1580px');
     expect(vars1080['--bt-box-h']).toBe('184px');
     expect(vars1080['--bt-nameplate-h']).toBe('62px');
-    expect(vars1080['--bt-telop-h']).toBe('96px');
+    expect(vars1080['--bt-telop-h']).toBe('100px');
     expect(vars1080['--bt-letterbox-h']).toBe('74px');
     const vars720 = stageCssVars(at720);
     expect(vars720['--bt-box-w']).toBe('1053px');

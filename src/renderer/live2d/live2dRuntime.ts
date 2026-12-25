@@ -360,6 +360,30 @@ const BLINK_PARAM_RIGHT_C2 = 'PARAM_EYE_R_OPEN';
 const MOUTH_PARAM_C2 = 'PARAM_MOUTH_OPEN_Y';
 const BREATH_PARAM_C2 = 'PARAM_BREATH';
 
+/** Fixed 60 Hz substep duration (ms) for deterministic Live2D motion/physics. */
+const FIXED_STEP_MS = 1000 / 60;
+
+/**
+ * Shared virtual clock read by Cubism 2.1's `UtSystem.getUserTimeMSec()`.
+ *
+ * `pixi-live2d-display`'s `MotionQueueManager` ignores its `now` parameter and
+ * calls `UtSystem.getUserTimeMSec()` (wall-clock `Date.now()`). During headless
+ * SwiftShader capture (~250 ms/frame), wall clock jumps blast right past the
+ * end of 3.7 s `.mtn` clips in < 0.7 s of video time, causing violent snaps.
+ */
+let live2dVirtualNowMs = 0;
+let utSystemPatched = false;
+
+function setLive2dVirtualClock(nowMs: number): void {
+  live2dVirtualNowMs = Math.max(0, nowMs);
+  if (utSystemPatched) return;
+  const g = globalThis as { UtSystem?: { getUserTimeMSec?: () => number } };
+  if (g.UtSystem !== undefined && typeof g.UtSystem.getUserTimeMSec === 'function') {
+    g.UtSystem.getUserTimeMSec = () => Math.round(live2dVirtualNowMs);
+    utSystemPatched = true;
+  }
+}
+
 function setCoreParam(model: StageModelNode, id: string, value: number): void {
   const coreModel = model.internalModel?.coreModel;
   if (coreModel !== undefined && typeof coreModel.setParamFloat === 'function') {
@@ -456,37 +480,77 @@ export class Live2dStageRuntime {
       const FilterCtor = await ensureColorMatrixFilterCtor();
       if (FilterCtor !== null) dimFilter = new FilterCtor();
     }
-    // Attach deterministic parameter hook inside pixi-live2d-display's
-    // `beforeModelUpdate` event so mouth lip-sync & blinks apply AFTER motion /
-    // expression evaluation and right BEFORE `coreModel.update()`.
+    // Lock Cubism 2.1's internal wall-clock time source onto the virtual clock
+    // and neutralize built-in random eyeBlink / sine-wave natural movements so
+    // nothing fights GBP `.mtn` clips or our deterministic blink/lip-sync hook.
+    setLive2dVirtualClock(this.lastFrameMs ?? 0);
     let hookAttached = false;
     const internalModel = (
       result.model as unknown as {
-        internalModel?: { on?: (event: string, fn: () => void) => void };
+        internalModel?: {
+          on?: (event: string, fn: () => void) => void;
+          eyeBlink?: unknown;
+          updateNaturalMovements?: () => void;
+          motionManager?: {
+            groups?: { idle?: string };
+            definitions?: Record<string, unknown>;
+            queueManager?: { startMotion?: (motion: unknown) => unknown };
+            _startMotion?: (motion: unknown, onFinish?: () => void) => unknown;
+          };
+        };
       }
     ).internalModel;
-    if (
-      !result.placeholder &&
-      internalModel !== undefined &&
-      typeof internalModel.on === 'function'
-    ) {
-      hookAttached = true;
-      internalModel.on('beforeModelUpdate', () => {
-        const live = this.actors.get(asset.characterId);
-        if (live === undefined || !live.model.visible) return;
-        const isC2 = live.runtime === 'cubism2';
-        const nowMs = this.lastFrameMs ?? 0;
-        const blink = sampleBlink(nowMs, live.seed);
-        const breathing = sampleBreathing(nowMs, live.seed);
-        const mouth = mouthOpenValue(live.lipSyncMode, live.rms);
-        if (blink.isBlinking) {
-          const eyeOpen = 1 - blink.amount;
-          setCoreParam(live.model, isC2 ? BLINK_PARAM_LEFT_C2 : BLINK_PARAM_LEFT_C4, eyeOpen);
-          setCoreParam(live.model, isC2 ? BLINK_PARAM_RIGHT_C2 : BLINK_PARAM_RIGHT_C4, eyeOpen);
+    if (!result.placeholder && internalModel !== undefined) {
+      // Stop built-in random blink & sine-wave bobbing from fighting `.mtn`.
+      internalModel.eyeBlink = undefined;
+      if (typeof internalModel.updateNaturalMovements === 'function') {
+        internalModel.updateNaturalMovements = () => undefined;
+      }
+      // GBP names idle clips `idle01` (not `idle`); bind it so finished
+      // gestures ease into natural breathing instead of snapping to T-pose.
+      const mm = internalModel.motionManager;
+      if (mm !== undefined) {
+        if (mm.groups !== undefined && mm.definitions !== undefined && 'idle01' in mm.definitions) {
+          mm.groups.idle = 'idle01';
         }
-        setCoreParam(live.model, isC2 ? MOUTH_PARAM_C2 : MOUTH_PARAM_C4, mouth);
-        setCoreParam(live.model, isC2 ? BREATH_PARAM_C2 : BREATH_PARAM_C4, breathing.paramBreath);
-      });
+        // Smooth crossfade: let MotionQueueManager blend previous -> next
+        // over fadeOut/fadeIn instead of abruptly calling stopAllMotions().
+        if (mm.queueManager !== undefined && typeof mm.queueManager.startMotion === 'function') {
+          const queueManager = mm.queueManager;
+          mm._startMotion = (motion: unknown, onFinish?: () => void) => {
+            if (motion !== null && typeof motion === 'object') {
+              const m = motion as {
+                onFinishHandler?: () => void;
+                setFadeIn?: (ms: number) => void;
+                setFadeOut?: (ms: number) => void;
+              };
+              m.onFinishHandler = onFinish;
+              m.setFadeIn?.(350);
+              m.setFadeOut?.(350);
+            }
+            return queueManager.startMotion?.(motion);
+          };
+        }
+      }
+      if (typeof internalModel.on === 'function') {
+        hookAttached = true;
+        internalModel.on('beforeModelUpdate', () => {
+          const live = this.actors.get(asset.characterId);
+          if (live === undefined || !live.model.visible) return;
+          const isC2 = live.runtime === 'cubism2';
+          const nowMs = live2dVirtualNowMs;
+          const blink = sampleBlink(nowMs, live.seed);
+          const breathing = sampleBreathing(nowMs, live.seed);
+          const mouth = mouthOpenValue(live.lipSyncMode, live.rms);
+          if (blink.isBlinking) {
+            const eyeOpen = 1 - blink.amount;
+            setCoreParam(live.model, isC2 ? BLINK_PARAM_LEFT_C2 : BLINK_PARAM_LEFT_C4, eyeOpen);
+            setCoreParam(live.model, isC2 ? BLINK_PARAM_RIGHT_C2 : BLINK_PARAM_RIGHT_C4, eyeOpen);
+          }
+          setCoreParam(live.model, isC2 ? MOUTH_PARAM_C2 : MOUTH_PARAM_C4, mouth);
+          setCoreParam(live.model, isC2 ? BREATH_PARAM_C2 : BREATH_PARAM_C4, breathing.paramBreath);
+        });
+      }
     }
     const actor: Live2dActorState = {
       characterId: asset.characterId,
@@ -591,11 +655,74 @@ export class Live2dStageRuntime {
     actor.rms = rms;
   }
 
-  /** Drive deterministic blink / breathing / mouth parameters for one frame. */
+  /**
+   * Preload referenced `.mtn` motions and `.exp.json` expressions before frame 0
+   * so gestures never fetch late and snap mid-sentence during capture.
+   */
+  async preloadClips(
+    characterId: number,
+    motionGroups: readonly string[],
+    expressionNames: readonly string[],
+  ): Promise<void> {
+    const actor = this.actors.get(characterId);
+    if (actor === undefined || actor.placeholder) return;
+    const mm = (
+      actor.model as unknown as {
+        internalModel?: {
+          motionManager?: {
+            loadMotion?: (group: string, index: number) => Promise<unknown>;
+            expressionManager?: {
+              definitions?: Array<{ name?: string; Name?: string }>;
+              loadExpression?: (index: number) => Promise<unknown>;
+            };
+          };
+        };
+      }
+    ).internalModel?.motionManager;
+    if (mm === undefined) return;
+    const tasks: Array<Promise<unknown>> = [];
+    for (const group of new Set(motionGroups)) {
+      if (group.length > 0 && typeof mm.loadMotion === 'function') {
+        tasks.push(mm.loadMotion(group, 0).catch(() => undefined));
+      }
+    }
+    const em = mm.expressionManager;
+    if (em !== undefined && typeof em.loadExpression === 'function' && em.definitions) {
+      for (const name of new Set(expressionNames)) {
+        const idx = em.definitions.findIndex((d) => (d.name ?? d.Name) === name);
+        if (idx >= 0) tasks.push(em.loadExpression(idx).catch(() => undefined));
+      }
+    }
+    await Promise.all(tasks);
+  }
+
+  /** Drive deterministic blink / breathing / mouth parameters with 60 Hz substeps. */
   updateFrame(nowMs: number): void {
-    const dtMs =
-      this.lastFrameMs === null ? 16.6667 : Math.max(0, Math.min(100, nowMs - this.lastFrameMs));
+    const startMs = this.lastFrameMs === null ? nowMs - FIXED_STEP_MS : this.lastFrameMs;
+    const totalDelta = Math.max(0, Math.min(200, nowMs - startMs));
     this.lastFrameMs = nowMs;
+
+    // Substep Live2D in fixed 16.67 ms ticks so physics & motions never jitter
+    // when capture advances multiple 60 Hz story frames at once.
+    const substeps = Math.max(1, Math.round(totalDelta / FIXED_STEP_MS));
+    const stepDt = totalDelta > 0 ? totalDelta / substeps : FIXED_STEP_MS;
+    const hasVisibleRealActor = [...this.actors.values()].some(
+      (actor) => actor.model.visible && !actor.placeholder,
+    );
+
+    if (hasVisibleRealActor) {
+      for (let s = 1; s <= substeps; s += 1) {
+        const substepNow = startMs + stepDt * s;
+        setLive2dVirtualClock(substepNow);
+        for (const actor of this.actors.values()) {
+          if (!actor.model.visible || actor.placeholder) continue;
+          const updatable = actor.model as unknown as { update?: (deltaMs: number) => void };
+          updatable.update?.(stepDt);
+        }
+      }
+    }
+
+    setLive2dVirtualClock(nowMs);
     for (const actor of this.actors.values()) {
       if (!actor.model.visible) continue;
       const breathing = sampleBreathing(nowMs, actor.seed);
@@ -609,11 +736,7 @@ export class Live2dStageRuntime {
         setCoreParam(actor.model, isC2 ? MOUTH_PARAM_C2 : MOUTH_PARAM_C4, mouth);
         setCoreParam(actor.model, isC2 ? BREATH_PARAM_C2 : BREATH_PARAM_C4, breathing.paramBreath);
       }
-      if (!actor.placeholder) {
-        const updatable = actor.model as unknown as { update?: (deltaMs: number) => void };
-        updatable.update?.(dtMs);
-      } else {
-        // Subtle deterministic vertical breathing for placeholder silhouettes.
+      if (actor.placeholder) {
         actor.model.y = actor.baseY + breathing.headOffsetY;
       }
     }

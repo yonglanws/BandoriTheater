@@ -9,9 +9,9 @@
 :root {
   --bt-pink: #ff457c;
   --bt-pink-dot: #ff6b96;
-  --bt-box-surface: rgba(255, 255, 255, 0.91);
+  --bt-box-surface: rgba(255, 255, 255, 0.93);
   --bt-box-shadow: rgba(0, 0, 0, 0.14);
-  --bt-dialogue-text: #4d4d52;
+  --bt-dialogue-text: #4a4a4f;
   --bt-telop-text: #444448;
   --bt-nameplate-text: #ffffff;
 
@@ -54,7 +54,7 @@
     'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Hiragino Sans', sans-serif;
 
   --bt-motif-halftone: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='48' viewBox='0 0 56 48'%3E%3Ccircle cx='14' cy='12' r='5' fill='%23D8D8DE'/%3E%3Ccircle cx='42' cy='36' r='5' fill='%23D8D8DE'/%3E%3C/svg%3E");
-  --bt-motif-nameplate-dots: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='36' viewBox='0 0 44 36'%3E%3Ccircle cx='11' cy='9' r='4.2' fill='rgba(255,255,255,0.16)'/%3E%3Ccircle cx='33' cy='27' r='4.2' fill='rgba(255,255,255,0.16)'/%3E%3C/svg%3E");
+  --bt-motif-nameplate-dots: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='36' viewBox='0 0 44 36'%3E%3Ccircle cx='11' cy='9' r='4.8' fill='rgba(255,255,255,0.22)'/%3E%3Ccircle cx='33' cy='27' r='4.8' fill='rgba(255,255,255,0.22)'/%3E%3C/svg%3E");
   --bt-motif-meteor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 110'%3E%3Cg stroke='%23FFFFFF' stroke-width='5.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cline x1='34' y1='68' x2='96' y2='8'/%3E%3Cline x1='48' y1='78' x2='108' y2='18'/%3E%3Cline x1='58' y1='90' x2='114' y2='34'/%3E%3Cpath d='M36 58 L43 74 L60 76 L47 87 L51 104 L36 95 L21 104 L25 87 L12 76 L29 74 Z' fill='%23FF457C'/%3E%3C/g%3E%3C/svg%3E");
 }
 
@@ -152,7 +152,7 @@
   margin: 0;
   font-size: var(--bt-box-font-size);
   line-height: var(--bt-box-line-height);
-  font-weight: 400;
+  font-weight: 500;
   color: var(--bt-dialogue-text);
   white-space: pre-wrap;
   word-break: break-word;
@@ -197,10 +197,10 @@
   border-radius: 9999px;
   overflow: hidden;
   background-image: var(--bt-motif-nameplate-dots);
-  background-size: 28px 24px;
+  background-size: 26px 22px;
   background-repeat: repeat;
-  -webkit-mask-image: linear-gradient(100deg, rgba(0, 0, 0, 0.85) 0%, transparent 72%);
-  mask-image: linear-gradient(100deg, rgba(0, 0, 0, 0.85) 0%, transparent 72%);
+  -webkit-mask-image: linear-gradient(100deg, rgba(0, 0, 0, 0.92) 0%, transparent 74%);
+  mask-image: linear-gradient(100deg, rgba(0, 0, 0, 0.92) 0%, transparent 74%);
   pointer-events: none;
   z-index: 1;
 }
@@ -209,7 +209,7 @@
   position: relative;
   font-size: var(--bt-nameplate-font-size);
   line-height: 1;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--bt-nameplate-text);
   white-space: nowrap;
   z-index: 2;
@@ -217,8 +217,8 @@
 
 .bt-nameplate__meteor {
   position: absolute;
-  right: 4px;
-  bottom: -2px;
+  right: 6px;
+  bottom: -3px;
   width: var(--bt-nameplate-meteor);
   height: var(--bt-nameplate-meteor);
   background-image: var(--bt-motif-meteor);
@@ -226,6 +226,22 @@
   background-repeat: no-repeat;
   pointer-events: none;
   z-index: 3;
+}
+
+/* Iconic GBP CN top-right `▸AUTO` indicator (crop_box_right.png). */
+.bt-auto-badge {
+  position: absolute;
+  right: 46px;
+  top: -16px;
+  font-size: calc(var(--bt-box-font-size) * 0.72);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--bt-pink);
+  -webkit-text-stroke: 6px #ffffff;
+  paint-order: stroke fill;
+  line-height: 1;
+  z-index: 5;
+  pointer-events: none;
 }
 
 /* ------------------------------------------------------------------ */

@@ -56,6 +56,11 @@ export interface TtsVoiceProfile {
   /** Default emotion caption for this voice. */
   readonly caption?: string;
   readonly speakerKvScale?: number;
+  /** Optional Irodori one-shot (`main120_cap7`) generation parameters. */
+  readonly numSteps?: number;
+  readonly cfgScaleSpeaker?: number;
+  readonly cfgScaleCaption?: number;
+  readonly cfgScaleText?: number;
 }
 
 export interface TtsSynthesisRequest {
@@ -328,6 +333,16 @@ export function buildTtsRequestPayload(
       caption,
       speaker_kv_scale: request.voice?.speakerKvScale ?? IRODORI_SPEAKER_KV_SCALE,
       speaker_kv_min_t: IRODORI_SPEAKER_KV_MIN_T,
+      ...(request.voice?.numSteps !== undefined ? { num_steps: request.voice.numSteps } : {}),
+      ...(request.voice?.cfgScaleSpeaker !== undefined
+        ? { cfg_scale_speaker: request.voice.cfgScaleSpeaker }
+        : {}),
+      ...(request.voice?.cfgScaleCaption !== undefined
+        ? { cfg_scale_caption: request.voice.cfgScaleCaption }
+        : {}),
+      ...(request.voice?.cfgScaleText !== undefined
+        ? { cfg_scale_text: request.voice.cfgScaleText }
+        : {}),
       special_scene: request.specialScene === true,
       timbre_lock: config.timbreLockMode,
     },

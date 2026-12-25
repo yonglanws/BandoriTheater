@@ -8,3 +8,4 @@
  */
 export * from './ttsClient.js';
 export * from './ttsPipeline.js';
+export * from './bangOneshotRegistry.js';

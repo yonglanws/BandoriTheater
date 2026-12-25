@@ -113,6 +113,7 @@ export function estimateBeatFrames(beat: StoryBeat): number {
     case 'say':
       return sayDurationFrames(beat);
     case 'layout':
+      if (!beat.blocking && (beat.delaySec ?? 0) === 0) return 0;
       return framesForSeconds(LAYOUT_SETTLE_SEC + (beat.delaySec ?? 0));
     case 'wait':
       return framesForSeconds(beat.durationSec);
@@ -147,10 +148,13 @@ export function estimateStoryFrames(story: StoryScript): number {
   return Math.max(1, total);
 }
 
-/** Deterministic pseudo voice-RMS envelope for lip-sync mode 1. */
+/** Deterministic gentle syllable-like voice-RMS envelope for lip-sync mode 1. */
 export function pseudoLipSyncRms(nowMs: number, seed = 1): number {
-  const wave = Math.sin(nowMs * 0.021 + (seed % 17) * 0.7);
-  return Math.max(0, Math.min(1, 0.5 + 0.5 * wave));
+  const phase = (seed % 17) * 0.7;
+  const syllable = 0.5 + 0.5 * Math.sin(nowMs * 0.0145 + phase);
+  const cadence = 0.55 + 0.45 * Math.sin(nowMs * 0.0042 + phase * 1.3);
+  const pause = Math.sin(nowMs * 0.0021 + phase * 0.5) > -0.78 ? 1 : 0.1;
+  return Math.max(0, Math.min(0.88, syllable * cadence * pause));
 }
 
 /** Collect every character id referenced anywhere in the script. */
@@ -545,10 +549,32 @@ export class StoryPlayer implements RenderDriver {
       }),
     );
 
-    // Preload / place all referenced characters.
+    // Preload / place all referenced characters and all referenced motions/expressions.
+    const motionMap = new Map<number, string[]>();
+    const exprMap = new Map<number, string[]>();
+    const pushClip = (map: Map<number, string[]>, id: number, name: string | undefined) => {
+      if (!name) return;
+      const list = map.get(id) ?? [];
+      list.push(name);
+      map.set(id, list);
+    };
+    for (const beat of story.beats) {
+      if (beat.kind === 'layout') {
+        pushClip(motionMap, beat.characterId, beat.motionName);
+        pushClip(exprMap, beat.characterId, beat.expressionName);
+      } else if (beat.kind === 'say') {
+        for (const m of beat.motions) {
+          pushClip(motionMap, m.characterId, m.motionName);
+          pushClip(exprMap, m.characterId, m.expressionName);
+        }
+      }
+    }
     await Promise.all(
       collectCharacterIds(story).map(async (characterId) => {
         await this.ensureActor(characterId);
+        const motions = [...(motionMap.get(characterId) ?? []), 'idle01'];
+        const exprs = [...(exprMap.get(characterId) ?? []), 'default'];
+        await this.live2d.preloadClips(characterId, motions, exprs);
       }),
     );
 
@@ -826,6 +852,10 @@ export class StoryPlayer implements RenderDriver {
         break;
       case 3: // hide
         this.cast.delete(beat.characterId);
+        if (beat.characterId === this.currentSpeakerId && this.dialogueVisible) {
+          this.dialogueVisible = false;
+          this.overlay.hideDialogue();
+        }
         break;
       default:
         break;

@@ -73,6 +73,8 @@ import {
   type TtsVoiceProfile,
 } from '../../src/host/tts/ttsClient.js';
 
+import { createBangOneshotRegistry } from '../../src/host/tts/bangOneshotRegistry.js';
+
 import {
   TtsPipeline,
   formatTtsTelemetryLine,
@@ -949,5 +951,90 @@ describe('ttsPipeline lookahead + skips', () => {
     expect(pipeline.cancellationReason).toBe('user cancelled');
     const snapshot = pipeline.snapshot();
     expect(snapshot.every((entry) => entry.status === 'cancelled')).toBe(true);
+  });
+});
+
+describe('bangOneshotRegistry (35-char main120_cap7)', () => {
+  it('maps Chinese / alias persona names to canonical IDs and attaches emotion captions', () => {
+    const reg = createBangOneshotRegistry(
+      {
+        recipe: 'main120_cap7',
+        server_ref_root: '/vol2/1000/Irodori-TTS/models/OneShot/Bang',
+        recommended_params: {
+          num_steps: 24,
+          cfg_scale_speaker: 7,
+          cfg_scale_caption: 3,
+          cfg_scale_text: 3,
+        },
+        persona_storage: [
+          {
+            persona_id: '户山香澄',
+            ref_audio_path:
+              '/vol2/1000/Irodori-TTS/models/OneShot/Bang/户山香澄/emotion_refs/main.wav',
+            num_steps: 24,
+          },
+          {
+            persona_id: 'CHU²（珠手知由）',
+            ref_audio_path: '/vol2/1000/Irodori-TTS/models/OneShot/Bang/CHU²/emotion_refs/main.wav',
+            num_steps: 24,
+          },
+        ],
+        emotion_storage: [
+          {
+            persona_id: '户山香澄',
+            emotion: '平静',
+            caption: '落ち着いた声。',
+          },
+          {
+            persona_id: '户山香澄',
+            emotion: '开心',
+            caption: '明るく楽しそうに話している。',
+          },
+        ],
+      },
+      'D:\\tts',
+    );
+
+    expect(reg.recipe).toBe('main120_cap7');
+    expect(reg.byCharacterId.size).toBe(2);
+    expect(reg.resolveVoice(1, '开心')).toEqual({
+      characterId: 1,
+      refWav: '/vol2/1000/Irodori-TTS/models/OneShot/Bang/户山香澄/emotion_refs/main.wav',
+      caption: '明るく楽しそうに話している。',
+      numSteps: 24,
+      cfgScaleSpeaker: 7,
+      cfgScaleCaption: 3,
+      cfgScaleText: 3,
+    });
+    expect(reg.resolveVoice(1, 'unknown')?.caption).toBe('落ち着いた声。');
+    expect(reg.resolveVoice(35)?.refWav).toContain('CHU²');
+    expect(reg.byCharacterId.get(1)?.localRefWav).toContain('kasumi');
+  });
+
+  it('forwards optional main120_cap7 params into Irodori request payload', () => {
+    const payload = buildTtsRequestPayload(
+      {
+        text: 'キラキラドキドキ！',
+        lineId: 's1',
+        characterId: 1,
+        voice: {
+          characterId: 1,
+          refWav: '/ref/main.wav',
+          caption: '明るく話している。',
+          numSteps: 24,
+          cfgScaleSpeaker: 7,
+          cfgScaleCaption: 3,
+          cfgScaleText: 3,
+        },
+      },
+      { ...DEFAULT_CONFIG.tts, provider: 'irodori', baseUrl: 'http://127.0.0.1:9999' },
+    );
+    expect(payload?.body).toMatchObject({
+      ref_wav: '/ref/main.wav',
+      num_steps: 24,
+      cfg_scale_speaker: 7,
+      cfg_scale_caption: 3,
+      cfg_scale_text: 3,
+    });
   });
 });

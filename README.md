@@ -2,130 +2,193 @@
 
 # BandoriTheater
 
-**Clean-room headless BanG Dream! / MyGO!!!!! / Ave Mujica 16:9 story video generator**
+**无头纯 API 的 BanG Dream! / MyGO!!!!! / Ave Mujica 风格 Live2D 剧情视频渲染服务**
+
+_Headless HTTP API server for BanG Dream! / MyGO!!!!! / Ave Mujica 16:9 Live2D story video rendering & AI scriptwriting_
 
 [![Node](https://img.shields.io/badge/Node-22%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org)
 [![Rust](https://img.shields.io/badge/Rust-1.98-000000?logo=rust&logoColor=white)](https://www.rust-lang.org)
-[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![WebGL2](https://img.shields.io/badge/WebGL2-BT.709%20I420%2FNV12-orange)](https://www.khronos.org/webgl/)
 [![Live2D](https://img.shields.io/badge/Live2D-Cubism%202.1-ff3b72)](https://www.live2d.com/)
 
+<a href="#它能做什么">它能做什么</a> ·
+<a href="#docker-部署">Docker 部署</a> ·
+<a href="#三分钟上手">三分钟上手</a> ·
+<a href="#常用接口">常用接口</a> ·
+<a href="#常用命令">常用命令</a> ·
+<a href="#文档导航">文档导航</a> ·
+<a href="#english-summary">English</a> ·
+<a href="#相关项目与协议">相关项目与协议</a>
+
 </div>
 
----
+> [!IMPORTANT]
+> **GPL-3.0 协议与资源边界**：本项目采用 **[GNU GPL v3.0 (`GPL-3.0-only`)](LICENSE)** 开源，架构参考并吸收了 [SekaiTheater](https://github.com/yonglanws/SekaiTheater) 与 [NotesTheater](https://github.com/yonglanws/NotesTheater) 的渲染、导出与 AI Harness 经验。仓库遵循清洁室原则，**不包含**专有 Live2D SDK、专有字体或任何受版权保护的 BanG Dream! 游戏媒体；运行时需由部署者自行提供 `cache/sdk/live2d.min.js` 与 SIL OFL 字体，素材按需从 Bestdori 获取。
 
-## 中文文档
+## 它能做什么
 
-**BandoriTheater** 是一个以清洁室（clean-room）方式实现的 BanG Dream! / MyGO!!!!! / Ave Mujica 16:9 无头剧情视频生成工具。架构吸收了 `SekaiTheater` 与 `NotesTheater` 的渲染/导出/并发优化，界面令牌参考公开规范 `webgal-mygo`（MyGO Theme v3.2.1，未复制 MPL 源码）。
+给它一句场景描述，或导入一份官方 Bestdori GBP 剧本（`{ Base: {...} }`），它就能结合真实 Bestdori 素材目录与官方语义字典，自动完成 **策划与人物关系契约 → 纯台词写作 → 按行 ID 编排分镜 → 19 条官方规则 Linter 与确定性修复 → 日语配音文案与情绪导演**，输出符合 `bandori.story-script/1` 规范的剧本 JSON；搭配独立渲染管道可输出贴合国服《BanG Dream! 少女乐团派对！》实机观感的 16:9 Live2D MP4 视频。
 
-### 核心特性
+核心特点：
 
-- **Cubism 2.1 Live2D 舞台运行时**：动态加载用户自备的 `live2d.min.js`（可选 Cubism 4 Core），支持 `beforeModelUpdate` 驱动的确定性口型同步（`lipSyncMode: 0/1/2`）、3–6 s 自动眨眼、呼吸、动作/表情触发以及 `ColorMatrixFilter` 监听角色压暗（无 alpha 透底重影）。
-- **5 槽位舞台与 `ev346` 三人位加宽**：支持单人 `(4)`、双人 `(3, 7)`、三人 `(3, 4, 7)` ±95 px 偏移以及 9 槽扩展坐标。
-- **9 乐队动态主题 UI**：基于 CSS 变量动态切换 9 支乐队配色（含 MyGO!!!!! `#3388BB` / `#FF5081` 与 Ave Mujica `#881144`），内置纯净 SVG 半色调网点、流星铭牌与弹跳流星继续指示器，无 `OPPOSans-R` 依赖。
-- **Bestdori 资源解析与 Ave Mujica 覆盖层**：按需下载并 magic-byte 校验 PNG / MP3 / `.moc` / `.asset` JSON，自动解析 `*_general/texture_00.png` 跨包引用，叠加 **Ave Mujica (`bandId: 46`, `337..341`)** 覆盖层。
-- **19 键 GBP 导入器与 16 种特效**：完整解析官方 Bestdori 剧本 `{ Base: {...} }`（54 部官方剧本实测 `54/54` 导入成功、`0` 失败），映射全部 16 种 `specialEffectData`（含 `effectType: 7` 背景切换、`effectType: 8` 地点字幕条、`00_Muon` 静音哨兵、`900000` 双人联合台词）。
-- **平滑运镜与 60 Hz 确定性时钟**：`VirtualClock` + `CameraController`（Focus / Zoom / Pan / Track / Shake / Dolly，显式 `durationSec: 0` 硬切）。
-- **WebGL2 BT.709 YUV PBO 导出与 Rust 工作区**：`native/bandori-export-rs` 7-crate Rust 2024 工作区（`bandori-core`、`bandori-media`、`bandori-pipe`、`bandori-audio`、`bandori-bridge`、`bandori-cli`、`bandori-napi`）与 FFmpeg BT.709 限幅编码封装。
-- **SQ8 BDV1 RAG + 3 阶段 AI Harness + 19 规则 Linter**：`Sq8VectorIndex`（带 BM25/CJK 回退）、三阶段隔离生成（规划 → 资产锁定 → 剧本写作与确定性修复），以及 `BandoriOfficialLinter`（19 条规则）。
-- **REST + SSE API & 可插拔 TTS**：默认绑定 `127.0.0.1:9882`，支持 SHA-256 + `timingSafeEqual` Bearer 鉴权、滑动窗口限流、strict CORS 与可插拔 TTS（`none` / `gpt-sovits` / `irodori`）。
+- **Bestdori 按需抓取与跨包 Live2D 解析**：支持 `cn → jp → en → tw → kr` 区域回退、礼貌令牌桶限速（默认 `200 ms` 间隔 / `3` 并发）、SPA HTML 兜底拦截与 magic-byte 校验；自动解析跨包 `*_general/texture_00.png` 与 `.mtn`/`.exp.json`，内置 **Ave Mujica（`bandId: 46`，`337..341`）** 非破坏性覆盖层（补齐 5 套 `_general` + 21 套服装）。已实测构建目录：**46** 角色条目、**2,809** 服装、**1,252** 背景、**1,235** BGM（含歌曲）、**1,072** SE。
+- **官方语义挖掘与 `'BDTH'` SQ8 向量检索**：仓库内置从 **144** 部官方 Bestdori 剧本（138 CN + 6 JP，`8,186` 条 CN 台词）挖掘的非版权语义字典（`mined-backgrounds.json`、`mined-bgm.json`、`mined-se.json`、`mined-motions.json`、`official-targets.json`）及 19 键官方 GBP 导入器（映射全部 16 种 `specialEffectData`、`00_Muon` 静音哨兵与 `900000` 双人台词）；`cache/rag/corpus.sq8.bin` 使用 `'BDTH'` SQ8 连续内存索引并支持确定性 BM25 + CJK bigram 词法回退。
+- **多场长剧本 Harness（默认双人同屏 / 固定全幅镜头）**：内置 4 阶段长剧本管线（`longStory.ts`）：① 规划 + 理解契约 → ② 纯台词写作（`l1..lN`）→ ③ 行 ID 分镜与真实服装清单绑定 → ④ 19 规则 Linter 审查、确定性修复与日文 TTS 翻译导演。AI 默认限制**最多同时在场 2 人**（单人槽位 `4`、双人槽位 `3/7`），并默认**禁用镜头切换节拍**（固定 `1.0×` 全幅舞台；渲染器保留 `CameraController` 以兼容 GBP 导入与手工剧本）。
+- **贴合国服实机的 Cubism 2.1 舞台运行时**：锁定 `UtSystem` 至 60 Hz `VirtualClock`、`0.72×` 慢速播放并保持 `.mtn` 终帧姿势、`beforeModelUpdate` 驱动口型（含 `lipSyncMode: 2` 内心独白闭嘴）与 3–6 s 确定性眨眼、Cubism 2 表达式 `mult`/`set`/`add` 混合模式，以及实测 1080p 对话框、斜角粉色名牌（`#FF3B76`）与地点字幕条（`effectType: 8`）。
+- **WebGL2 BT.709 PBO 采集与 7-crate Rust 导出工作区**：内置同上下文 WebGL2 打包着色器（I420 / NV12，BT.709 限幅范围，2–4 槽异步 PBO 环）与 4 层 BT.709 防护；`native/bandori-export-rs` 采用 Rust 2024 7-crate 工作区（`bandori-core` / `-media` / `-pipe` / `-audio` / `-bridge` / `-cli` / `-napi`），支持 NAPI → CLI → JS FFmpeg 逐级回退及硬件编码（NVENC / QSV / VAAPI / AMF / VideoToolbox / CPU）。
+- **可插拔 TTS 与日文配音校对**：支持 `none`、`gpt-sovits` 与 `irodori`（兼容 OpenAI `/v1/audio/speech` + 嵌套 `irodori` 载荷与 `main120_cap7` 配方），支持 `BANDORI_TTS_ONESHOT_CONFIG` 自动加载 `bangOneshotRegistry.ts`（ID `1..35` 映射）、Bearer 鉴权、`timbreLockMode` 语速锁与前瞻滑动窗口预合成，并已接入宿主导出混流。
+- **开箱即用的全链路导出 API**：`src/host/export/adapter.ts` 已完整打通 `POST /api/v1/export` → Bestdori 资产物化 → Irodori / GPT-SoVITS 配音与 RMS 口型对齐 → Direct Chromium 渲染（完整 WebGL Live2D + CSS/SVG 对话框 UI）→ FFmpeg 4 层 BT.709 编码与 BGM/SE/TTS 混流 → SSE 实时进度与 HTTP `Range` 断点下载。已实测通过 `1,259` 帧（`41.97s`）`1920×1080` `30fps` `yuv420p(tv, bt709)` + `48 kHz` 双声道 AAC 端到端出片。
 
-### 当前已知限制（详见审查报告）
+## Docker 部署
 
-- `src/host/export/adapter.ts`（`createExportBridgeAdapter`）尚未实现：`src/host/main.ts` 动态加载失败时 `POST /api/v1/export` 会返回 `503 missing_sdk`。渲染器画面与 MP4 编码可独立运行验证。
-- 无头导出的 BGM / SE / TTS 音轨自动混流（`mixWav` 与 `TtsPipeline` 模块已存在）尚未接入主导出流程。
-- 详见 [01-official-story-parity-audit.md](docs/review/01-official-story-parity-audit.md) 与 [02-code-and-feature-review.md](docs/review/02-code-and-feature-review.md)。
-
-### 快速开始
-
-#### 1. 环境要求
-
-- **Node.js** `>= 22`（推荐 24）
-- **Rust** `1.98+`（Edition 2024，用于编译 `native/bandori-export-rs`）
-- **Chrome / Chromium**（Direct Chromium 启动，无需 Playwright 运行时）
-
-#### 2. 准备用户自备运行时与字体（不会提交到 Git）
-
-仓库遵循 clean-room 规范，不包含任何 Live2D SDK、字体或游戏素材，请自行放入已忽略的 `cache/` 目录：
-
-- **Live2D Cubism 2.1 SDK**（必需，用于 GBP `.moc` 模型）：`cache/sdk/live2d.min.js`
-- **Live2D Cubism 4 Core**（可选，仅 `.moc3` 模型使用）：`cache/sdk/live2dcubismcore.min.js`
-- **UI 字体（SIL OFL 1.1）**：`cache/fonts/JiangChengYuanTi_500W.ttf`（可选回退：`ResourceHanRoundedCN-Regular.ttf`、`SourceHanSerifCN-Regular.ttf`；禁止使用专有字体 `OPPOSans-R.ttf`）
-
-#### 3. 安装、构建与测试
+仓库提供多阶段 `Dockerfile`（Node 24 构建 + Rust 1.98 原生工作区编译 + Ubuntu 24.04 运行时与 `tini`、FFmpeg、VAAPI 驱动、`fonts-noto-cjk`）与单服务 `docker-compose.yml`：
 
 ```bash
-npm ci
-npm run build:web
-npm run build:host
-cargo build --release --manifest-path native/bandori-export-rs/Cargo.toml
+git clone https://github.com/yonglanws/BandoriTheater.git
+cd BandoriTheater
 
-# 运行完整验证门禁
-npm run typecheck
-npm run lint
-npm run format:check
-npm test
-npm run test:rust
-```
-
-#### 4. 启动服务
-
-```bash
+# Compose 以单文件只读挂载 config.yaml，必须先创建文件（否则 Docker 会建出目录）
 cp config.example.yaml config.yaml
-npm start
-# 默认监听 http://127.0.0.1:9882
+cp .env.example .env
+
+# 启动（默认 shm_size: 2gb，高于 Chromium 256 MiB 阈值）
+docker compose up -d --build
 ```
 
-### API 路由一览（`/api/v1`，默认 `127.0.0.1:9882`）
+> [!WARNING]
+> **部署安全提示**：`Dockerfile` 已改为安装完整版 Playwright Chromium（`/ms-playwright`，避免 Ubuntu 24.04 snap 过渡壳）。`docker-compose.yml` 支持通过 `.env` 注入 `BANDORI_HOST`、`BANDORI_PORT` 与 `BANDORI_API_KEY`；公网或局域网部署务必配置强 Bearer 密钥并套反向代理（禁止暴露 `/bridge/*`），详见 [部署指南](docs/deployment.md#安全提示)。
 
-定义见 [src/common/apiSchema.ts](src/common/apiSchema.ts)：
+## 三分钟上手
 
-| 分类       | 路径                                                                                                                                    |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| 健康检查   | `GET /api/v1/health`                                                                                                                    |
-| 资源目录   | `GET /api/v1/catalog/{summary,bands,characters,outfits,backgrounds,bgm,se,models/:bundleKey}`、`POST /api/v1/catalog/refresh`           |
-| 剧本与 GBP | `POST /api/v1/story/{generate,revise,validate,import-gbp,export-gbp}`、`GET /api/v1/story/:id`                                          |
-| 导出与任务 | `POST /api/v1/export`、`GET /api/v1/jobs`、`GET /api/v1/jobs/:id`、`GET /api/v1/jobs/:id/events`（SSE）、`POST /api/v1/jobs/:id/cancel` |
-| 文件与清理 | `GET /api/v1/files`、`GET /api/v1/download/:filename`、`POST /api/v1/cleanup`、`GET /api/v1/cleanup/stats`                              |
+宿主机直接运行需要 **Node.js ≥ 22**（推荐 24）、**Rust 1.98+**（编译原生导出器，可选）以及本机 Chrome / Edge / Chromium。
 
-### 常用 `BANDORI_*` 环境变量
+### 1. 准备用户自备运行时与字体（已 gitignore）
 
-全部环境变量定义见 [src/common/configSchema.ts](src/common/configSchema.ts) 与 [src/host/config/loader.ts](src/host/config/loader.ts)（优先级：细粒度环境变量 > 预设 > `config.yaml` > `.env` > Zod 默认值）：
+```text
+cache/
+├── sdk/
+│   ├── live2d.min.js              # 必需：Live2D Cubism 2.1 SDK（GBP .moc 模型）
+│   └── live2dcubismcore.min.js    # 可选：Cubism 4 Core（仅将来 .moc3 用）
+└── fonts/
+    └── JiangChengYuanTi_500W.ttf  # 推荐：SIL OFL 1.1 中日文圆体（禁止 OPPOSans-R）
+```
 
-| 变量                                                                                                                                                      | 说明                                                               |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `BANDORI_HOST` / `BANDORI_PORT` / `BANDORI_API_KEY`                                                                                                       | 监听地址（默认 `127.0.0.1`）、端口（默认 `9882`）、Bearer 鉴权密钥 |
-| `BANDORI_CORS_ORIGINS` / `BANDORI_RATE_LIMIT_MAX`                                                                                                         | 允许的 CORS 来源、每 60 s 写操作限流上限                           |
-| `BANDORI_CONFIG_PATH` / `BANDORI_ENV_FILE` / `BANDORI_CACHE_DIR` / `BANDORI_OUTPUT_DIR`                                                                   | 配置文件、`.env`、缓存目录、输出目录                               |
-| `BANDORI_CUBISM2_SDK_PATH` / `BANDORI_CUBISM4_SDK_PATH` / `BANDORI_FONT_PATH`                                                                             | 自备 Live2D SDK 与字体路径                                         |
-| `BANDORI_CHROME_PATH` / `BANDORI_DIRECT_CHROMIUM` / `BANDORI_DEV_SHM_MIN_MB`                                                                              | Chromium 可执行文件、启动模式与 `/dev/shm` 阈值（默认 256 MiB）    |
-| `BANDORI_WIDTH` / `BANDORI_HEIGHT` / `BANDORI_FPS` / `BANDORI_CODEC` / `BANDORI_CRF` / `BANDORI_ENCODER`                                                  | 视频输出分辨率、帧率、编码器与画质                                 |
-| `BANDORI_GPU_PROFILE` / `BANDORI_MEMORY_PROFILE` / `BANDORI_PBO_RING_SIZE` / `BANDORI_RENDER_CONCURRENCY`                                                 | GPU / 内存预设、PBO 槽位数（2–4）与并发度                          |
-| `BANDORI_USE_RUST_EXPORTER` / `BANDORI_USE_RUST_NAPI` / `BANDORI_RUST_CLI_PATH` / `BANDORI_RUST_NAPI_PATH` / `BANDORI_FFMPEG_PATH`                        | Rust 导出器与 FFmpeg 路径配置                                      |
-| `BANDORI_LLM_BASE_URL` / `BANDORI_LLM_API_KEY` / `BANDORI_LLM_MODEL` / `BANDORI_LLM_FALLBACK_MODELS` / `BANDORI_AI_PIPELINE`                              | LLM 服务与 AI 管线（`staged` / `agent` / `single`）                |
-| `BANDORI_RAG_ENABLED` / `BANDORI_EMBEDDING_BASE_URL` / `BANDORI_EMBEDDING_MODEL` / `BANDORI_RERANK_BASE_URL` / `BANDORI_RERANK_MODEL`                     | SQ8 向量检索与重排                                                 |
-| `BANDORI_TTS_PROVIDER` / `BANDORI_TTS_BASE_URL` / `BANDORI_TTS_API_KEY` / `BANDORI_TTS_CONCURRENCY` / `BANDORI_TTS_LOOKAHEAD` / `BANDORI_TTS_TIMBRE_LOCK` | 可插拔 TTS 配置                                                    |
-| `BANDORI_REGION_FALLBACK` / `BANDORI_ASSETS_MIN_INTERVAL_MS` / `BANDORI_ASSETS_MAX_CONCURRENT` / `BANDORI_FILE_RETENTION_HOURS`                           | Bestdori 请求礼貌限速、区域回退与产物清理                          |
+### 2. 安装、构建与启动
 
-### Bestdori 资源说明
+以下命令在仓库根目录执行（Windows PowerShell 请使用 `npm.cmd` / `;`）：
 
-- **背景变形还原**：官方背景 `bg00001..bg03910` 为 `1024×1024` 变形压缩（anamorphic）PNG-8，渲染器会自动还原至 `1920×1080`（16:9）消除拉伸。
-- **剧情 BGM 路径**：官方剧情 BGM 位于 `sound/scenario/bgm/{lowercase}_rip/{File}.mp3`（如 `sound/scenario/bgm/04_nobiri` → `04_Nobiri.mp3`），调用 `AssetCache.ensureBgm({ key, bundlePath, fileName })` 获取。
-- **Ave Mujica 覆盖层**：Bestdori `characters/all.5.json` 与 `costumes/all.5.json` 未包含 Ave Mujica（`bandId: 46`），由 `src/host/assets/aveMujicaOverlay.ts` 补齐 `337..341`（初华、睦、海铃、若麦、祥子）。
+```bash
+git clone https://github.com/yonglanws/BandoriTheater.git
+cd BandoriTheater
+npm ci
 
-### 许可与清洁室声明
+# 一键构建前端渲染器、Node 宿主与原生 Rust 工作区
+npm run build
+npm run verify:contracts
 
-本项目采用 **MIT License**，详见 [LICENSE](LICENSE) 与 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。仓库**不分发**任何专有 SDK、字体或受版权保护的游戏素材；`docs/research/` 仅记录行为规范分析，未复制任何 GPL/AGPL/MPL 源码。
+# 准备配置
+cp config.example.yaml config.yaml
+cp .env.example .env   # 按需填入 BANDORI_LLM_BASE_URL / BANDORI_LLM_API_KEY / BANDORI_LLM_MODEL
 
----
+# （可选）同步 Bestdori 资源目录到 cache/catalog/
+node scripts/assets/cli.mjs catalog --resolve-bgm
+
+# 启动宿主（默认监听 http://127.0.0.1:9882）
+npm start
+```
+
+> [!TIP]
+> 也可以分开执行 `npm run build:web`、`npm run build:host`、`npm run build:rust`（`--debug` / `--no-napi` 可选）。
+
+## 常用接口
+
+默认监听 `http://127.0.0.1:9882`（刻意避开 SekaiTheater / NotesTheater 的 `9881`）：
+
+```bash
+# 健康检查
+curl http://127.0.0.1:9882/api/v1/health
+
+# 导入官方 Bestdori GBP 剧本并转换至 bandori.story-script/1
+curl -sS -X POST http://127.0.0.1:9882/api/v1/story/import-gbp \
+  -H "Content-Type: application/json" \
+  -d '{"gbpJson": {"Base": {"scenarioSceneId": "demo", "firstBackground": "bg00001", "firstBackgroundBundleName": "bg/scenario0", "firstBgm": "03_Normal", "snippets": []}}}'
+
+# 校验并尝试确定性修复剧本 JSON
+curl -sS -X POST http://127.0.0.1:9882/api/v1/story/validate \
+  -H "Content-Type: application/json" \
+  -d @./validate-request.json
+
+# AI 生成多场剧本（需先配置 BANDORI_LLM_BASE_URL / BANDORI_LLM_MODEL / BANDORI_LLM_API_KEY）
+curl -sS -X POST http://127.0.0.1:9882/api/v1/story/generate \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "放学后的 CiRCLE 排练室，Poppin'\''Party 聊起下次演出", "bandIds": [1]}'
+# 提交视频导出任务（异步 202 + SSE 实时进度 + BGM/SE/TTS 混流）
+curl -sS -X POST http://127.0.0.1:9882/api/v1/export \
+  -H "Content-Type: application/json" \
+  -d '{"story": { ... }, "video": {"width": 1920, "height": 1080, "fps": 30, "crf": 30}}'
+```
+
+完整路由（含 `revise`、`export-gbp`、`files`、`cleanup` 与 `Range` 断点下载）见 [API 参考](docs/api.md)。
+
+## 常用命令
+
+| 命令                                                         | 作用                                                                      |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| `npm run build`                                              | 一键构建渲染器、Node 宿主与原生 Rust 工作区（CLI + NAPI）                 |
+| `npm run build:web` / `build:host` / `build:rust`            | 分别构建 Vite 渲染器 / Node 宿主 / Rust 7-crate 工作区                    |
+| `npm run verify:contracts`                                   | 校验 GPL-3.0-only 许可、9 乐队、45 角色、19 规则、`BDTH`、7 crates 与文档 |
+| `npm start`                                                  | 启动宿主 HTTP 服务（`node out-host/host/main.js`）                        |
+| `npm run typecheck` / `npm run typecheck:test`               | 宿主 + 渲染器 / 测试代码 TypeScript 类型检查                              |
+| `npm run lint` / `npm run format:check`                      | ESLint（`--max-warnings=0`）与 Prettier 格式检查                          |
+| `npm test` / `npm run test:rust` / `npm run test:all`        | Vitest 单元测试 / Cargo workspace 测试 / 全量测试                         |
+| `node scripts/assets/cli.mjs catalog --resolve-bgm`          | 同步 Bestdori 资源目录并解析 BGM 精确大小写文件名                         |
+| `node scripts/assets/cli.mjs fetch-model <bundleKey>`        | 预拉取单套 Live2D 模型及跨包 `_general` 依赖                              |
+| `node scripts/assets/cli.mjs fetch-bg <bgId>`                | 预拉取单张背景图片                                                        |
+| `node scripts/assets/cli.mjs fetch-audio bgm <key>`          | 预拉取剧情或歌曲 BGM                                                      |
+| `node scripts/assets/cli.mjs fetch-audio se <bundle>:<se>`   | 预拉取单条音效（SE）                                                      |
+| `node scripts/assets/cli.mjs fetch-story <region> <pathKey>` | 拉取官方 GBP `.asset` 剧本到 `cache/assets/scenario/`                     |
+| `node scripts/assets/build-rag.mjs`                          | 由已缓存 `.asset` 剧本构建 `cache/rag/corpus.sq8.bin`（`BDTH`）           |
+
+## 文档导航
+
+| 文档                                                                                              | 讲什么                                                                          |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| [文档总览](docs/README.md)                                                                        | 按你的目的（部署、AI 编剧、素材抓取、渲染导出、排障）推荐阅读顺序               |
+| [系统架构指南](docs/architecture.md)                                                              | 整体数据流 Mermaid 图、模块边界、典型请求时序与当前接线状态                     |
+| [API 参考](docs/api.md)                                                                           | 全部 `/api/v1` 接口、已注册与未注册清单、鉴权/限流/CORS、SSE 与 `/bridge/*`     |
+| [AI 剧本生成与长剧本 Harness](docs/ai-script.md)                                                  | LLM/RAG 配置、`BDTH` 索引、双人上限与禁用镜头、日文 TTS 翻译、19 规则 Linter    |
+| [Bestdori 资源获取与缓存](docs/assets.md)                                                         | 礼貌抓取、区域回退、跨包 `_general` 解析、Ave Mujica 覆盖层、语义字典与 TTS     |
+| [故事文件格式与 GBP 导入](docs/story-format.md)                                                   | `bandori.story-script/1` 示例、10 种 `StoryBeat`、19 键 GBP 导入与 16 种特效    |
+| [导出管线与 Live2D 渲染](docs/export-modes.md)                                                    | 60 Hz 确定性时钟、Cubism 2.1 驱动细节、WebGL2 BT.709 PBO、Rust 工作区与编码调优 |
+| [部署指南](docs/deployment.md)                                                                    | 自备 SDK/字体、Docker 部署、全量 `BANDORI_*` 环境变量表、预设与安全加固         |
+| [故障排除](docs/troubleshooting.md)                                                               | 导出与构建、Bestdori 限速/403、Chromium、TTS 与 Linter 排障                     |
+| [开发与验证](docs/development.md)                                                                 | 源码结构、构建/测试/CI 门禁、已知待办清单与 GPLv3/清洁室规范                    |
+| [第三方声明](THIRD_PARTY_NOTICES.md)                                                              | 运行时依赖许可、部署者自备组件与只读研究参考说明                                |
+| [调研归档](docs/research/00-blueprint.md) · [审查报告](docs/review/02-code-and-feature-review.md) | 历史架构蓝图与官方剧本/工程审查记录                                             |
 
 ## English Summary
 
-**BandoriTheater** is a clean-room, MIT-licensed headless BanG Dream! / MyGO!!!!! / Ave Mujica 16:9 story video generator.
+**BandoriTheater** is a headless, API-only BanG Dream! / MyGO!!!!! / Ave Mujica 16:9 Live2D story video rendering and AI scriptwriting server licensed under **GNU GPL v3.0 (`GPL-3.0-only`)**.
 
-- **Runtime**: Cubism 2.1 Live2D (`pixi.js@7.4.3` + `pixi-live2d-display-lipsyncpatch/cubism2`) with `beforeModelUpdate` lip-sync, 3–6 s auto-blink, breathing, `ColorMatrixFilter` listener dimming, smooth camera, 16 GBP effects, and 9-band MyGO Theme v3.2.1 UI tokens.
-- **Assets & IR**: Bestdori fetcher with SPA-fallback rejection, magic-byte validation, cross-bundle `*_general/texture_00.png` resolution, Ave Mujica (`337..341`) overlay, `1024×1024` anamorphic background un-squeeze, and a 19-key GBP scenario importer (`54/54` official episodes imported with `0` failures).
-- **AI & Quality**: SQ8 BDV1 RAG index, 3-stage isolated AI harness with deterministic locks, and 19-rule `BandoriOfficialLinter`.
-- **Export**: Deterministic 60 Hz `VirtualClock`, WebGL2 BT.709 I420/NV12 PBO pipeline, and 7-crate Rust 2024 `native/bandori-export-rs` workspace.
-- **Known Gaps**: `src/host/export/adapter.ts` is not yet wired into `main.ts` (`POST /api/v1/export` returns `503 missing_sdk`), and headless BGM/SE/TTS audio muxing is not yet integrated into the main export loop. See [docs/review/](docs/review/02-code-and-feature-review.md).
-- **Clean-room**: No Live2D SDKs, fonts (`OPPOSans-R` excluded), or game assets are committed. Supply `cache/sdk/live2d.min.js` and SIL OFL fonts (`cache/fonts/JiangChengYuanTi_500W.ttf`) locally.
+- **Bestdori asset pipeline & Ave Mujica overlay**: Polite rate-limited fetching with `cn → jp → en → tw → kr` fallback, SPA-fallback rejection, magic-byte checks, cross-bundle `*_general/texture_00.png` resolution, `.moc3` guard, and non-destructive Ave Mujica (`bandId: 46`, IDs `337..341`) overlay (**46** character entries, **2,809** outfits, **1,252** backgrounds, **1,235** BGM tracks, **1,072** SE cues synced locally).
+- **Official GBP parity & `'BDTH'` RAG**: 19-key GBP scenario importer (`00_Muon`, `900000` duo sentinel, 16 `specialEffectData` types), mined non-copyrighted semantics from **144** official episodes (138 CN + 6 JP, `8,186` CN lines), and a contiguous `'BDTH'` SQ8 vector index with deterministic BM25 + CJK-bigram lexical fallback.
+- **Long-story AI harness**: 4-pass line-ID authoring (`longStory.ts`), 19-rule `BandoriOfficialLinter` + deterministic repair, JP `ttsText` translation & server-54 Irodori emotion captions, default **max 2 simultaneous onstage actors**, and **camera beats disabled** during AI generation (`CameraController` stays available for GBP imports and manual scripts).
+- **Cubism 2.1 stage & Rust export workspace**: 60 Hz `VirtualClock`, `UtSystem` lock, `0.72×` pose-hold playback, `beforeModelUpdate` lip-sync/blink, measured GBP CN overlay tokens (`#FF3B76`), WebGL2 BT.709 I420/NV12 PBO capture, and a 7-crate Rust 2024 workspace (`native/bandori-export-rs`).
+- **Verified end-to-end export API**: `src/host/export/adapter.ts` wires `POST /api/v1/export` → Bestdori asset materialization → Irodori / GPT-SoVITS TTS + RMS lip-sync alignment → Direct Chromium full-UI Live2D rendering → FFmpeg 4-layer BT.709 encoding + BGM/SE/TTS audio muxing → SSE progress & HTTP `Range` downloads (`job-my36m2vg-1`: `1,259` frames, `41.97s`, `1080p 30fps yuv420p(tv, bt709)`, `48 kHz` stereo AAC `-18.1 dB mean / -1.9 dB max`, zero warnings).
+- **Complete API & CI**: Covers `story/{generate,revise,validate,import-gbp,export-gbp,:id}`, `export`, `jobs/*` (SSE), `files`, `cleanup`, `download/:filename`, SPA fallback isolated cleanly after `/api/v1/*`, `Dockerfile` using full Playwright Chromium (`/ms-playwright`), and `npm run build` / `verify:contracts` / `typecheck:test` all green.
+- **License & assets**: **GPL-3.0-only** ([LICENSE](LICENSE)). No proprietary Live2D SDKs, proprietary fonts (`OPPOSans-R` excluded), or copyrighted game media are distributed. Supply `cache/sdk/live2d.min.js` and SIL OFL fonts locally.
+
+## 相关项目与协议
+
+- 开源协议：**[GNU GPL v3.0 (`GPL-3.0-only`)](LICENSE)**（详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
+- 姐妹项目：[SekaiTheater](https://github.com/yonglanws/SekaiTheater) · [NotesTheater](https://github.com/yonglanws/NotesTheater)
+
+## 致谢
+
+[Bestdori](https://bestdori.com/) ·
+[A-kirami/bestdori-live2d-downloader](https://github.com/A-kirami/bestdori-live2d-downloader) ·
+[boomwwww/webgal-mygo](https://github.com/boomwwww/webgal-mygo) ·
+[guansss/pixi-live2d-display](https://github.com/guansss/pixi-live2d-display) ·
+[SekaiTheater](https://github.com/yonglanws/SekaiTheater) ·
+[NotesTheater](https://github.com/yonglanws/NotesTheater)

@@ -227,7 +227,7 @@ function resolveConfigPath(
  * Load the full configuration with the locked precedence chain.
  *
  * ```text
- * fine-grained BANDORI_* env > GPU/memory presets > config.yaml > .env > Zod defaults
+ * fine-grained BANDORI_* env (process env, then .env) > GPU/memory presets > config.yaml > Zod defaults
  * ```
  */
 export function loadBandoriConfig(options: LoadConfigOptions = {}): LoadedBandoriConfig {

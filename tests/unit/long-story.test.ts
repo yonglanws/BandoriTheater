@@ -347,7 +347,7 @@ describe('bestdoriClient 403 circuit-breaker fix + catalogBuilder _info.json', (
   it('discovers real costumes, songs, scenario100 BGs and dedups 00_muon via _info.json', async () => {
     const tempDir = await fs.mkdtemp(path.join(tmpdir(), 'bt-info-cat-'));
     try {
-      const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const fetchImpl = vi.fn(async (input: string | URL | Request) => {
         const url = String(input);
         if (url.includes('/_info.json')) {
           return new Response(

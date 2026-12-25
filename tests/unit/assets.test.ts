@@ -248,7 +248,7 @@ describe('bestdoriClient — region fallback', () => {
   });
 
   it('walks the real fetch path: cn 404 -> jp SPA html -> en success', async () => {
-    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/assets/cn/')) return textResponse(404, 'missing', 'text/plain');
       if (url.includes('/assets/jp/')) return textResponse(200, SPA_HTML, 'text/html');
@@ -768,7 +768,7 @@ describe('catalogBuilder — atomic build & loadCatalog round-trip', () => {
     };
 
     // The shared mocked fetch: route by URL substring, no live network.
-    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/bands/all.1.json')) return textResponse(200, JSON.stringify(apiBands));
       if (url.includes('/api/characters/all.5.json')) {

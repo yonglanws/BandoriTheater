@@ -37,22 +37,30 @@ import {
   API_BASE_PATH,
   API_ERROR_CODES,
   API_ROUTES,
+  CleanupRequestSchema,
   ExportRequestSchema,
+  StoryExportGbpRequestSchema,
   StoryGenerateRequestSchema,
   StoryImportGbpRequestSchema,
   StoryReviseRequestSchema,
   StoryValidateRequestSchema,
   type ApiError,
   type ApiErrorCode,
+  type CleanupResponse,
+  type CleanupStats,
   type Diagnostic,
   type ExportAcceptedResponse,
   type ExportRequest,
+  type FilesListResponse,
   type HealthResponse,
   type JobCancelResponse,
   type JobListResponse,
   type JobStatus,
   type JobStatusDto,
+  type OutputFile,
   type SseEventName,
+  type StoryExportGbpRequest,
+  type StoryExportGbpResponse,
   type StoryGenerateRequest,
   type StoryGenerateResponse,
   type StoryImportGbpRequest,
@@ -297,12 +305,13 @@ export interface CatalogService {
   refresh(): Promise<{ started: boolean; lastSyncedAt: string | null }>;
 }
 
-/** Story endpoints (`generate` / `revise` / `validate` / `import-gbp`). */
+/** Story endpoints (`generate` / `revise` / `validate` / `import-gbp` / `export-gbp`). */
 export interface StoryService {
   generate?(request: StoryGenerateRequest): Promise<StoryGenerateResponse>;
   revise?(request: StoryReviseRequest): Promise<StoryReviseResponse>;
   validate?(request: StoryValidateRequest): Promise<StoryValidateResponse>;
   importGbp?(request: StoryImportGbpRequest): Promise<StoryImportGbpResponse>;
+  exportGbp?(request: StoryExportGbpRequest): Promise<StoryExportGbpResponse>;
   get?(id: string): Promise<StoryScript | null>;
 }
 
@@ -1266,7 +1275,7 @@ export function createHostApiServer(options: HostApiServerOptions): HostApiServe
         return;
       }
       const rawPath = req.path;
-      if (rawPath !== prefix && !rawPath.startsWith(`${prefix}/`)) {
+      if (prefix !== '/' && rawPath !== prefix && !rawPath.startsWith(`${prefix}/`)) {
         next();
         return;
       }
@@ -1287,13 +1296,13 @@ export function createHostApiServer(options: HostApiServerOptions): HostApiServe
         }
         const resolved = await resolveContainedFile(rootDir, relative);
         if (resolved !== null) {
-          res.sendFile(resolved);
+          res.sendFile(resolved, { dotfiles: 'allow' });
           return;
         }
         if (spaFallback && path.posix.extname(relative) === '') {
           const fallback = await resolveContainedFile(rootDir, 'index.html');
           if (fallback !== null) {
-            res.sendFile(fallback);
+            res.sendFile(fallback, { dotfiles: 'allow' });
             return;
           }
         }
@@ -1303,7 +1312,6 @@ export function createHostApiServer(options: HostApiServerOptions): HostApiServe
   };
 
   safeStatic('/cache/assets', assetsCacheDir, false);
-  safeStatic('/', rendererDir, true);
 
   // ---- Auth + rate limit middleware ---------------------------------------
   const optionalAuth: RequestHandler = (req, res, next) => {
@@ -1538,6 +1546,24 @@ export function createHostApiServer(options: HostApiServerOptions): HostApiServe
     }),
   );
 
+  app.post(
+    API_ROUTES.storyExportGbp,
+    requireAuth,
+    route(async (req, res) => {
+      const parsed = StoryExportGbpRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendValidationError(res, parsed.error);
+        return;
+      }
+      const handler = services.story?.exportGbp;
+      if (handler === undefined) {
+        sendError(res, 503, 'missing_sdk', 'GBP export is not configured');
+        return;
+      }
+      res.json(await handler(parsed.data));
+    }),
+  );
+
   app.get(
     API_ROUTES.story,
     requireAuth,
@@ -1566,6 +1592,16 @@ export function createHostApiServer(options: HostApiServerOptions): HostApiServe
       const parsed = ExportRequestSchema.safeParse(req.body);
       if (!parsed.success) {
         sendValidationError(res, parsed.error);
+        return;
+      }
+      const patchWidth = parsed.data.video?.width;
+      if (patchWidth !== undefined && patchWidth % 4 !== 0) {
+        sendError(res, 400, 'invalid_request', 'video.width must be divisible by 4');
+        return;
+      }
+      const patchHeight = parsed.data.video?.height;
+      if (patchHeight !== undefined && patchHeight % 4 !== 0) {
+        sendError(res, 400, 'invalid_request', 'video.height must be divisible by 4');
         return;
       }
       assertNotDraining();
@@ -1675,7 +1711,11 @@ export function createHostApiServer(options: HostApiServerOptions): HostApiServe
   app.get(API_ROUTES.download, requireAuth, (req, res, next) => {
     void (async () => {
       const filename = paramString(req, 'filename');
-      if (filename.includes('/') || !isSafeRelativePosixPath(filename)) {
+      if (
+        filename.includes('/') ||
+        filename.startsWith('.') ||
+        !isSafeRelativePosixPath(filename)
+      ) {
         sendError(res, 400, 'invalid_request', 'Invalid filename');
         return;
       }
@@ -1688,16 +1728,156 @@ export function createHostApiServer(options: HostApiServerOptions): HostApiServe
         sendError(res, 404, 'not_found', `Unknown output file: ${filename}`);
         return;
       }
-      res.sendFile(resolved);
+      // `outputDir` itself may live under a dot-prefixed directory (e.g. `~/.cache`, `.gemini`).
+      res.sendFile(resolved, { dotfiles: 'allow' });
     })().catch(next);
   });
 
-  // ---- 404 -----------------------------------------------------------------
-  app.use((req, res) => {
+  // ---- Output file listing + retention cleanup -----------------------------
+  const classifyOutputKind = (name: string): NonNullable<OutputFile['kind']> => {
+    const ext = path.extname(name).toLowerCase();
+    if (ext === '.mp4') return 'mp4';
+    if (ext === '.json') return 'json';
+    if (ext === '.log') return 'log';
+    if (ext === '.txt') return 'txt';
+    return 'other';
+  };
+
+  const scanOutputFiles = async (): Promise<
+    Array<{ file: OutputFile; absPath: string; mtimeMs: number }>
+  > => {
+    if (outputDir === null) return [];
+    let entries;
+    try {
+      entries = await fs.readdir(outputDir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const items: Array<{ file: OutputFile; absPath: string; mtimeMs: number }> = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.name.startsWith('.')) continue;
+      if (entry.name.includes('/') || !isSafeRelativePosixPath(entry.name)) continue;
+      const absPath = await resolveContainedFile(outputDir, entry.name);
+      if (absPath === null) continue;
+      const stats = await fs.stat(absPath);
+      items.push({
+        absPath,
+        mtimeMs: stats.mtimeMs,
+        file: {
+          name: entry.name,
+          size: stats.size,
+          mtime: stats.mtime.toISOString(),
+          url: `${API_ROUTES.download.replace(':filename', '')}${encodeURIComponent(entry.name)}`,
+          kind: classifyOutputKind(entry.name),
+        },
+      });
+    }
+    items.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    return items;
+  };
+
+  const buildCleanupStats = (
+    items: ReadonlyArray<{ file: OutputFile; mtimeMs: number }>,
+    retentionHours: number,
+  ): CleanupStats => {
+    let bytes = 0;
+    let oldestMs = Number.POSITIVE_INFINITY;
+    for (const item of items) {
+      bytes += item.file.size;
+      if (item.mtimeMs < oldestMs) oldestMs = item.mtimeMs;
+    }
+    return {
+      files: items.length,
+      bytes,
+      retentionHours,
+      ...(Number.isFinite(oldestMs) ? { oldestMtime: new Date(oldestMs).toISOString() } : {}),
+    };
+  };
+
+  app.get(
+    API_ROUTES.files,
+    requireAuth,
+    route(async (req, res) => {
+      const items = await scanOutputFiles();
+      const rawPage = req.query['page'];
+      const rawPageSize = req.query['pageSize'];
+      const page =
+        typeof rawPage === 'string' && /^\d+$/.test(rawPage) ? Number.parseInt(rawPage, 10) : 0;
+      const pageSize =
+        typeof rawPageSize === 'string' && /^\d+$/.test(rawPageSize)
+          ? Math.max(1, Math.min(200, Number.parseInt(rawPageSize, 10)))
+          : undefined;
+      const slice =
+        pageSize === undefined ? items : items.slice(page * pageSize, page * pageSize + pageSize);
+      const body: FilesListResponse = {
+        files: slice.map((item) => item.file),
+        total: items.length,
+        ...(pageSize === undefined ? {} : { page, pageSize }),
+      };
+      res.json(body);
+    }),
+  );
+
+  app.get(
+    API_ROUTES.cleanupStats,
+    requireAuth,
+    route(async (_req, res) => {
+      const items = await scanOutputFiles();
+      res.json(buildCleanupStats(items, config.export.fileRetentionHours));
+    }),
+  );
+
+  app.post(
+    API_ROUTES.cleanup,
+    requireAuth,
+    route(async (req, res) => {
+      const parsed = CleanupRequestSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        sendValidationError(res, parsed.error);
+        return;
+      }
+      const retentionHours = parsed.data.retentionHours ?? config.export.fileRetentionHours;
+      const cutoffMs = Date.now() - retentionHours * 3_600_000;
+      const items = await scanOutputFiles();
+      let removed = 0;
+      let bytesFreed = 0;
+      const kept: Array<{ file: OutputFile; absPath: string; mtimeMs: number }> = [];
+      for (const item of items) {
+        if (item.mtimeMs <= cutoffMs) {
+          try {
+            await fs.unlink(item.absPath);
+            removed += 1;
+            bytesFreed += item.file.size;
+            continue;
+          } catch {
+            // Keep entry in stats if unlink fails concurrently.
+          }
+        }
+        kept.push(item);
+      }
+      const body: CleanupResponse = {
+        removed,
+        bytesFreed,
+        stats: buildCleanupStats(kept, retentionHours),
+      };
+      res.json(body);
+    }),
+  );
+
+  // ---- API 404 (must run BEFORE SPA fallback so extensionless GETs never get HTML) ---
+  app.use((req, res, next) => {
     if (req.path === API_BASE_PATH || req.path.startsWith(`${API_BASE_PATH}/`)) {
       sendError(res, 404, 'not_found', `No route for ${req.method} ${req.path}`);
       return;
     }
+    next();
+  });
+
+  // ---- Renderer static files + SPA fallback (non-API routes only) ----------
+  safeStatic('/', rendererDir, true);
+
+  // ---- Non-API 404 ---------------------------------------------------------
+  app.use((_req, res) => {
     res.status(404).type('text/plain').send('Not found');
   });
 

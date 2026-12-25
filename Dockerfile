@@ -5,11 +5,12 @@
 #   node-builder : Node 24 — `npm ci`, host `tsc` build, Vite renderer build
 #   rust-builder : Rust 1.98 — native/bandori-export-rs workspace (release)
 #   runtime      : Ubuntu 24.04 — ffmpeg + VAAPI (libva, intel-media-va-driver)
-#                  + Chromium, unprivileged `bandori` user (uid 10001)
+#                  + Playwright full Chromium (/ms-playwright, never headless shell),
+#                  unprivileged `bandori` user (uid 10001)
 #
-# Chromium is spawned directly (HTTP-only DevTools, no Playwright runtime
-# dependency). `/dev/shm` is sized by compose (`shm_size: 2gb`) so the single
-# 256 MiB threshold in `src/host/pool/chromiumLauncher.ts` keeps
+# Chromium is spawned directly (no Playwright runtime dependency in Node).
+# `/dev/shm` is sized by compose (`shm_size: 2gb`) so the single 256 MiB
+# threshold in `src/host/pool/chromiumLauncher.ts` keeps
 # `--disable-dev-shm-usage` off in the default deployment.
 
 # ---------------------------------------------------------------------------
@@ -64,9 +65,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
     BANDORI_CACHE_DIR=/app/cache \
     BANDORI_OUTPUT_DIR=/app/output \
     BANDORI_CONFIG_PATH=/app/config/config.yaml \
-    # Ubuntu 24.04's `chromium` package is a snap transitional shim; point this
-    # at a full Chromium binary (never `chromium_headless_shell`) to override.
-    BANDORI_CHROME_PATH=/usr/bin/chromium \
+    # Full Playwright Chromium binary (auto-discovered by chromiumLauncher.ts,
+    # avoiding Ubuntu 24.04's snap transitional `chromium` apt shim).
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     BANDORI_RUST_CLI_PATH=/app/native-bin/bandori-export-rs
 
 RUN apt-get update \
@@ -103,12 +104,18 @@ RUN apt-get update \
       libxcb1 \
       libxext6 \
       fonts-noto-cjk \
-      chromium \
  && rm -rf /var/lib/apt/lists/* \
  && fc-cache -f
 
 # Node 24 runtime (Ubuntu 24.04's apt nodejs is too old).
 COPY --from=node-builder /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-builder /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && mkdir -p /ms-playwright \
+ && npx --yes playwright@1.63.0 install chromium \
+ && rm -rf /root/.npm /tmp/* \
+ && chmod -R a+rX /ms-playwright
 
 WORKDIR /app
 

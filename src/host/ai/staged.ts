@@ -618,6 +618,7 @@ export function applyDeterministicPlanLocks(
   plan: StagedPlan,
   prompt: string,
   mentions: PromptMentionResult = extractPromptMentionedModels(prompt),
+  maxOnStage: number = DEFAULT_MAX_ON_STAGE,
 ): StagedPlan {
   const locks: PlanLock[] = [...plan.locks];
   const noBgm = plan.noBgm || NO_BGM_REQUEST_RE.test(prompt) || mentions.noBgm;
@@ -639,8 +640,9 @@ export function applyDeterministicPlanLocks(
   const mentioned = mentions.characterIds.filter(knownCharacterId);
   const missing = mentioned.filter((id) => !cast.some((member) => member.characterId === id));
   if (missing.length > 0) {
+    const cap = Math.max(1, maxOnStage);
     for (const characterId of missing) {
-      if (cast.length >= DEFAULT_MAX_ON_STAGE) {
+      if (cast.length >= cap) {
         const removable = cast.find((member) => !mentioned.includes(member.characterId));
         if (removable === undefined) break;
         cast = cast.filter((member) => member.characterId !== removable.characterId);
@@ -852,6 +854,7 @@ export interface AssembleStoryInput {
   readonly draft: DraftScript;
   readonly prompt: string;
   readonly createdAt?: string;
+  readonly maxOnStage?: number;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -1203,9 +1206,10 @@ export function assembleStoryScript(input: AssembleStoryInput): StoryScript {
     }
 
     // Stage the scene's characters (emit exits for leaving actors so cast never piles up).
+    const maxOnStage = Math.max(1, input.maxOnStage ?? DEFAULT_MAX_ON_STAGE);
     const sceneCast = (planScene?.characterIds ?? castIds)
       .filter((id) => castIds.includes(id))
-      .slice(0, DEFAULT_MAX_ON_STAGE);
+      .slice(0, maxOnStage);
     for (const activeId of [...onstage]) {
       if (sceneCast.includes(activeId)) continue;
       beats.push({
@@ -1413,6 +1417,8 @@ function normalizeRepairBeats(
   for (const raw of rawBeats) {
     const record = asRecord(raw);
     if (record === null) continue;
+    // Keep camera beats disabled during AI self-repair (mirrors coerceDraftBeat).
+    if (record['kind'] === 'camera') continue;
     const candidate: Record<string, unknown> = { ...record };
     const rawId = asString(candidate['id']);
     if (rawId === undefined || rawId === '' || used.has(rawId)) candidate['id'] = nextId();
@@ -1496,7 +1502,7 @@ export async function generateStagedStory(
     mentions,
   };
   let plan = normalizeCastPlan(outline, context);
-  plan = applyDeterministicPlanLocks(plan, prompt, mentions);
+  plan = applyDeterministicPlanLocks(plan, prompt, mentions, maxOnStage);
   if (mentions.outfitClass !== undefined) {
     const upgraded = applyOutfitClassToCast(plan.cast, mentions.outfitClass, catalog);
     if (upgraded.upgraded.length > 0) plan = { ...plan, cast: upgraded.cast };
@@ -1569,6 +1575,7 @@ export async function generateStagedStory(
     assets,
     draft: { scenes: mergeDraftScenes(draft) },
     prompt,
+    maxOnStage,
     ...(options.createdAt === undefined ? {} : { createdAt: options.createdAt }),
   });
 

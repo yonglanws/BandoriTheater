@@ -10,6 +10,7 @@
  * - `segmentCoordinator` 3-phase parallel segments: single-pass prepare,
  *                        `plan-segments`, parallel render, `concat-mix`.
  */
+export * from './adapter.js';
 export * from './ffmpeg.js';
 export * from './rustExporter.js';
 export * from './segmentCoordinator.js';

@@ -561,7 +561,7 @@ describe('renderPool queue / cancel / guardrails', () => {
           signal.addEventListener('abort', () =>
             reject(signal.reason instanceof Error ? signal.reason : new Error('aborted')),
           );
-          void gate.promise.then(resolve);
+          void gate.promise.then(() => resolve());
         });
         return 'never';
       },

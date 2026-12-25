@@ -11,5 +11,6 @@ export * from './catalogSelection.js';
 export * from './llmClient.js';
 export * from './longStory.js';
 export * from './prompts.js';
+export * from './revise.js';
 export * from './staged.js';
 export * from './ttsText.js';

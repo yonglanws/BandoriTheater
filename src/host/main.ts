@@ -31,9 +31,9 @@ import {
 } from '../common/assetSchema.js';
 import type { Diagnostic, HealthResponse } from '../common/apiSchema.js';
 import type { BandoriConfig } from '../common/configSchema.js';
-import { importGbpScenario } from '../common/bandori/gbpImporter.js';
+import { exportGbpScenario, importGbpScenario } from '../common/bandori/gbpImporter.js';
 import { isSafeId, toPosixPath } from '../common/pathUtils.js';
-import { StoryScriptSchema } from '../common/storySchema.js';
+import { StoryScriptSchema, type StoryScript } from '../common/storySchema.js';
 
 import {
   ApiHttpError,
@@ -68,13 +68,19 @@ import {
 } from './config/index.js';
 import { RenderPool, type RenderWorkerFactory } from './pool/index.js';
 import { Sq8VectorIndex } from './rag/index.js';
-import { TtsClient } from './tts/index.js';
+import {
+  TtsClient,
+  loadBangOneshotRegistry,
+  type OneshotBangRegistry,
+  type TtsVoiceProfile,
+} from './tts/index.js';
 import {
   createLlmClient,
   generateLongBandoriStory,
   generateStagedStory,
   lintStoryScript,
   repairStoryScriptDeterministically,
+  reviseBandoriStory,
   type BandoriLinterOptions,
   type LlmClient,
   type LintReport,
@@ -99,6 +105,9 @@ export interface ExportAdapterContext {
   /** Per-boot bridge token guarding `/bridge/ws` and `/bridge/rs-stream`. */
   readonly bridgeToken: string;
   readonly logger: ApiLogger;
+  readonly assetCache?: AssetCache;
+  readonly tts?: TtsClient;
+  readonly oneshotRegistry?: OneshotBangRegistry | null;
 }
 
 /**
@@ -340,7 +349,33 @@ function buildStoryService(
   assetCache?: AssetCache,
   catalogDir?: string,
   logger: ApiLogger = consoleLogger,
+  storiesDir?: string,
 ): StoryService {
+  const memoryStories = new Map<string, StoryScript>();
+  const MAX_MEMORY_STORIES = 200;
+
+  const rememberStory = async (story: StoryScript): Promise<void> => {
+    memoryStories.delete(story.id);
+    memoryStories.set(story.id, story);
+    while (memoryStories.size > MAX_MEMORY_STORIES) {
+      const oldestKey = memoryStories.keys().next().value;
+      if (oldestKey === undefined) break;
+      memoryStories.delete(oldestKey);
+    }
+    if (storiesDir !== undefined && isSafeId(story.id)) {
+      try {
+        await fs.mkdir(storiesDir, { recursive: true });
+        await fs.writeFile(
+          path.join(storiesDir, `${story.id}.json`),
+          JSON.stringify(story, null, 2),
+          'utf8',
+        );
+      } catch (error) {
+        logger.warn(`[story] failed to persist ${story.id}: ${describeError(error)}`);
+      }
+    }
+  };
+
   return {
     async generate(request) {
       if (!llm.available) {
@@ -387,6 +422,7 @@ function buildStoryService(
             `[story] ${longRes.story.id} JP TTS untranslated (${longRes.ttsReport.failedBeatIds.length}): ${longRes.ttsReport.failedBeatIds.join(', ')}`,
           );
         }
+        await rememberStory(longRes.story);
         return {
           story: longRes.story,
           diagnostics: lintToDiagnostics(longRes.lint),
@@ -409,6 +445,7 @@ function buildStoryService(
           : { targetDurationSec: request.targetDurationSec }),
         ...(ragIndex === null ? {} : { exemplarSource: ragIndex }),
       });
+      await rememberStory(result.story);
       return {
         story: result.story,
         diagnostics: lintToDiagnostics(result.lint),
@@ -418,6 +455,28 @@ function buildStoryService(
           ...(exemplar.scenarioId === '' ? {} : { source: exemplar.scenarioId }),
           text: exemplar.text,
         })),
+      };
+    },
+
+    async revise(request) {
+      if (!llm.available) {
+        throw new ApiHttpError(
+          503,
+          'missing_sdk',
+          'LLM is not configured (set BANDORI_LLM_BASE_URL and BANDORI_LLM_MODEL)',
+        );
+      }
+      const lintOptions = await buildLintOptions(catalog);
+      const revised = await reviseBandoriStory({
+        story: request.story,
+        instruction: request.instruction,
+        llm,
+        lintOptions,
+      });
+      await rememberStory(revised.story);
+      return {
+        story: revised.story,
+        diagnostics: lintToDiagnostics(revised.lint),
       };
     },
 
@@ -438,7 +497,27 @@ function buildStoryService(
 
     async importGbp(request) {
       const result = importGbpScenario(request.gbpJson);
+      await rememberStory(result.story);
       return { story: result.story, warnings: result.warnings };
+    },
+
+    async exportGbp(request) {
+      return exportGbpScenario(request.story);
+    },
+
+    async get(id) {
+      const cached = memoryStories.get(id);
+      if (cached !== undefined) return cached;
+      if (storiesDir === undefined || !isSafeId(id)) return null;
+      const filePath = path.join(storiesDir, `${id}.json`);
+      try {
+        const parsed = StoryScriptSchema.safeParse(await readJsonFile<unknown>(filePath));
+        if (!parsed.success) return null;
+        memoryStories.set(id, parsed.data);
+        return parsed.data;
+      } catch {
+        return null;
+      }
     },
   };
 }
@@ -504,8 +583,37 @@ export async function createHostRuntime(options: HostRuntimeOptions = {}): Promi
 
   // ---- AI + TTS ------------------------------------------------------------
   const llm = createLlmClient(config.ai);
-  const tts = new TtsClient({ config: config.tts, cacheDir: cacheRoot });
-  const story = buildStoryService(catalog, llm, ragIndex, assetCache, catalogDir, logger);
+  let oneshotRegistry: OneshotBangRegistry | null = null;
+  const voices: Record<number, TtsVoiceProfile> = {};
+  const oneshotPath = config.tts.oneshotConfigPath.trim();
+  if (oneshotPath !== '') {
+    try {
+      const resolvedOneshot = path.resolve(cwd, oneshotPath);
+      oneshotRegistry = loadBangOneshotRegistry(resolvedOneshot);
+      for (const characterId of oneshotRegistry.byCharacterId.keys()) {
+        const profile = oneshotRegistry.resolveVoice(characterId);
+        if (profile !== undefined) voices[characterId] = profile;
+      }
+      logger.info(
+        `[tts] loaded oneshot registry (${oneshotRegistry.byCharacterId.size} voices, recipe=${oneshotRegistry.recipe})`,
+      );
+    } catch (error) {
+      logger.warn(
+        `[tts] failed to load oneshot registry "${oneshotPath}": ${describeError(error)}`,
+      );
+    }
+  }
+  const tts = new TtsClient({ config: config.tts, cacheDir: cacheRoot, voices });
+  const storiesDir = path.join(cacheRoot, 'stories');
+  const story = buildStoryService(
+    catalog,
+    llm,
+    ragIndex,
+    assetCache,
+    catalogDir,
+    logger,
+    storiesDir,
+  );
 
   // ---- Render pool + optional export bridge --------------------------------
   const bridgeToken = generateBridgeToken();
@@ -518,6 +626,9 @@ export async function createHostRuntime(options: HostRuntimeOptions = {}): Promi
           rendererDir,
           bridgeToken,
           logger,
+          assetCache,
+          tts,
+          oneshotRegistry,
         })
       : options.adapter;
 

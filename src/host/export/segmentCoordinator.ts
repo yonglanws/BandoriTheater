@@ -421,6 +421,7 @@ export class SegmentCoordinator {
         concat,
       };
     } finally {
+      this.prepareCache.delete(request.jobId);
       external?.removeEventListener('abort', onExternalAbort);
       if (tempDir !== null) {
         try {

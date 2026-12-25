@@ -281,6 +281,20 @@ export function buildTtsCacheKey(request: TtsSynthesisRequest, provider: TtsProv
   hash.update('\0');
   hash.update(request.voice?.refWav ?? '');
   hash.update('\0');
+  hash.update((request.voice?.refWavs ?? []).join(','));
+  hash.update('\0');
+  hash.update(request.voice?.loraAdapter ?? '');
+  hash.update('\0');
+  hash.update(
+    [
+      request.voice?.speakerKvScale ?? '',
+      request.voice?.numSteps ?? '',
+      request.voice?.cfgScaleSpeaker ?? '',
+      request.voice?.cfgScaleCaption ?? '',
+      request.voice?.cfgScaleText ?? '',
+    ].join(','),
+  );
+  hash.update('\0');
   hash.update(request.specialScene === true ? 'special' : 'normal');
   return hash.digest('hex').slice(0, 32);
 }
@@ -516,9 +530,12 @@ export class TtsClient {
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       const { controller, dispose } = createLinkedController(signal, this.timeoutMs);
       try {
+        const headers: Record<string, string> = { 'content-type': 'application/json' };
+        const apiKey = this.config.apiKey.trim();
+        if (apiKey.length > 0) headers['authorization'] = `Bearer ${apiKey}`;
         const response = await this.fetchImpl(payload.url, {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers,
           body: JSON.stringify(payload.body),
           signal: controller.signal,
         });

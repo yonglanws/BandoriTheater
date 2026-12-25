@@ -1,9 +1,9 @@
 /**
  * Config YAML + `BANDORI_*` env schema — Phase 0 locked contract (Zod v4).
  *
- * Precedence: fine-grained `BANDORI_*` env > presets (`BANDORI_GPU_PROFILE`,
- * `BANDORI_MEMORY_PROFILE`) > `config.yaml` (`BANDORI_CONFIG_PATH`) > `.env` >
- * Zod defaults (`DEFAULT_CONFIG`).
+ * Precedence: fine-grained `BANDORI_*` env (process env, then `.env`) >
+ * presets (`BANDORI_GPU_PROFILE`, `BANDORI_MEMORY_PROFILE`) >
+ * `config.yaml` (`BANDORI_CONFIG_PATH`) > Zod defaults (`DEFAULT_CONFIG`).
  */
 import { z } from 'zod';
 import { REGION_FALLBACK_ORDER, RegionTagSchema } from './assetSchema.js';
@@ -151,6 +151,8 @@ export const TtsConfigSchema = z.object({
   concurrency: z.number().int().min(1).default(4),
   lookahead: z.number().int().min(0).default(4),
   timbreLockMode: z.enum(['normal', 'off']).default('normal'),
+  /** Optional path to operator-supplied `plugin_config_oneshot_bang.json`. */
+  oneshotConfigPath: z.string().default(''),
 });
 export type TtsConfig = z.infer<typeof TtsConfigSchema>;
 
@@ -303,6 +305,7 @@ export const BANDORI_ENV_SPECS: readonly BandoriEnvSpec[] = [
   envSpec('BANDORI_TTS_CONCURRENCY', 'tts', 'concurrency', 'int'),
   envSpec('BANDORI_TTS_LOOKAHEAD', 'tts', 'lookahead', 'int'),
   envSpec('BANDORI_TTS_TIMBRE_LOCK', 'tts', 'timbreLockMode', 'string'),
+  envSpec('BANDORI_TTS_ONESHOT_CONFIG', 'tts', 'oneshotConfigPath', 'string'),
 ];
 
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);

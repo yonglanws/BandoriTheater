@@ -1,7 +1,7 @@
 # BandoriTheater configuration example.
 # Copy to `config.yaml` (gitignored) or point BANDORI_CONFIG_PATH at a custom file.
-# Precedence: BANDORI_* env > presets (BANDORI_GPU_PROFILE / BANDORI_MEMORY_PROFILE)
-#             > config.yaml > .env > Zod defaults.
+# Precedence: BANDORI_* env (process env, then .env) > presets
+#             (BANDORI_GPU_PROFILE / BANDORI_MEMORY_PROFILE) > config.yaml > Zod defaults.
 
 server:
   host: '127.0.0.1' # BANDORI_HOST
@@ -79,3 +79,4 @@ tts:
   concurrency: 4 # BANDORI_TTS_CONCURRENCY (capped to 2 for gpt-sovits weight switch)
   lookahead: 4 # BANDORI_TTS_LOOKAHEAD
   timbreLockMode: 'normal' # BANDORI_TTS_TIMBRE_LOCK ("normal" | "off")
+  oneshotConfigPath: '' # BANDORI_TTS_ONESHOT_CONFIG (optional plugin_config_oneshot_bang.json)

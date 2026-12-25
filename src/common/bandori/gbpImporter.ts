@@ -25,6 +25,7 @@ import {
   STORY_SCRIPT_FORMAT,
   StageSlotSchema,
   StoryScriptSchema,
+  SILENCE_BGM,
   gbpBgmToIr,
   type AppearCharacter,
   type GbpEffectType,
@@ -882,4 +883,240 @@ export function importGbpScenario(
   });
 
   return { story, warnings };
+}
+
+/**
+ * Reverse-export a `StoryScript` IR back into the 19-key GBP scenario `{ Base }`
+ * structure (maps `bgm: null` -> `"00_Muon"`, `say` -> `talkData`, `layout` ->
+ * `layoutData`, `effect`/`telop` -> `specialEffectData`, `sound` -> `soundData`).
+ */
+export function exportGbpScenario(story: StoryScript): { Base: Record<string, unknown> } {
+  const snippets: Array<Record<string, unknown>> = [];
+  const talkData: Array<Record<string, unknown>> = [];
+  const selectableData: Array<Record<string, unknown>> = [];
+  const layoutData: Array<Record<string, unknown>> = [];
+  const specialEffectData: Array<Record<string, unknown>> = [];
+  const soundData: Array<Record<string, unknown>> = [];
+  const needBundleSet = new Set<string>();
+  const soundBundleSet = new Set<string>();
+
+  if (story.initial.bgBundle.trim().length > 0) needBundleSet.add(story.initial.bgBundle.trim());
+  if (story.initial.bgm !== null && story.initial.bgm.trim().length > 0) {
+    soundBundleSet.add(`sound/scenario/bgm/${story.initial.bgm.trim().toLowerCase()}`);
+  }
+
+  for (const beat of story.beats) {
+    switch (beat.kind) {
+      case 'wait':
+        snippets.push({
+          actionType: 0,
+          progressType: 1,
+          referenceIndex: 0,
+          delay: beat.durationSec,
+          isWaitForSkipMode: 0,
+        });
+        break;
+      case 'say': {
+        let inlineSoundIdx = -1;
+        if (beat.inlineSound !== undefined) {
+          inlineSoundIdx = soundData.length;
+          soundBundleSet.add(beat.inlineSound.seBundleName);
+          soundData.push({
+            bgm: '',
+            seBundleName: beat.inlineSound.seBundleName,
+            se: beat.inlineSound.se,
+            volume: beat.inlineSound.volume,
+            duration: 0,
+          });
+        }
+        const talkCharacters =
+          beat.motions.length > 0
+            ? beat.motions.map((m) => ({ characterId: m.characterId }))
+            : beat.speakerId > 0 && beat.speakerId !== DUO_SPEAKER_ID
+              ? [{ characterId: beat.speakerId }]
+              : [];
+        const motions = beat.motions.map((m) => ({
+          characterId: m.characterId,
+          motionName: m.motionName,
+          expressionName: m.expressionName,
+          timingSyncValue: m.timingSyncValue,
+        }));
+        const voices =
+          beat.voice === undefined
+            ? []
+            : [
+                {
+                  characterId: beat.voice.characterId,
+                  voiceId: beat.voice.voiceId,
+                  volume: beat.voice.volume,
+                },
+              ];
+        const ref = talkData.length;
+        talkData.push({
+          talkCharacters,
+          windowDisplayName: beat.displayName,
+          body: beat.body,
+          lipSyncMode: beat.lipSyncMode,
+          motions,
+          voices,
+          whenFinishCloseWindow: beat.closeWindow ? 1 : 0,
+          whenStartHideWindow: beat.hideWindowOnStart ? 1 : 0,
+          requirePlaySound: inlineSoundIdx >= 0 ? 1 : 0,
+          requirePlayEffect: 0,
+          soundDataIndex: inlineSoundIdx >= 0 ? inlineSoundIdx : 0,
+        });
+        snippets.push({
+          actionType: 1,
+          progressType: 1,
+          referenceIndex: ref,
+          delay: 0,
+          isWaitForSkipMode: 0,
+        });
+        break;
+      }
+      case 'layout': {
+        const ref = layoutData.length;
+        layoutData.push({
+          type: beat.layoutType,
+          sideFrom: beat.sideFrom,
+          sideFromOffsetX: beat.sideFromOffsetX,
+          sideTo: beat.sideTo,
+          sideToOffsetX: beat.sideToOffsetX,
+          depthType: beat.depthType,
+          characterId: beat.characterId,
+          costumeType: beat.costumeType ?? '',
+          motionName: beat.motionName ?? '',
+          expressionName: beat.expressionName ?? '',
+          moveSpeedType: beat.moveSpeedType,
+        });
+        snippets.push({
+          actionType: beat.layoutType === 0 ? 4 : 2,
+          progressType: beat.blocking ? 1 : 0,
+          referenceIndex: ref,
+          delay: beat.delaySec,
+          isWaitForSkipMode: 0,
+        });
+        break;
+      }
+      case 'effect': {
+        const ref = specialEffectData.length;
+        if (beat.effectType === 7 && beat.stringVal.trim().length > 0) {
+          needBundleSet.add(beat.stringVal.trim());
+        }
+        specialEffectData.push({
+          effectType: beat.effectType,
+          stringVal: beat.stringVal,
+          stringValSub: beat.stringValSub,
+          duration: beat.durationSec,
+          animationTriggerName: beat.animationTriggerName,
+        });
+        snippets.push({
+          actionType: 6,
+          progressType: beat.blocking ? 1 : 0,
+          referenceIndex: ref,
+          delay: 0,
+          isWaitForSkipMode: 0,
+        });
+        break;
+      }
+      case 'telop': {
+        const ref = specialEffectData.length;
+        specialEffectData.push({
+          effectType: 8,
+          stringVal: beat.subtext ? `${beat.text}\n${beat.subtext}` : beat.text,
+          stringValSub: '',
+          duration: beat.durationSec,
+          animationTriggerName: '',
+        });
+        snippets.push({
+          actionType: 6,
+          progressType: 0,
+          referenceIndex: ref,
+          delay: 0,
+          isWaitForSkipMode: 0,
+        });
+        break;
+      }
+      case 'sound': {
+        const ref = soundData.length;
+        if (beat.channel === 'bgm') {
+          const bgmName = beat.bgm === null ? SILENCE_BGM : beat.bgm;
+          if (beat.bgm !== null && beat.bgm.trim().length > 0) {
+            soundBundleSet.add(`sound/scenario/bgm/${beat.bgm.trim().toLowerCase()}`);
+          }
+          soundData.push({
+            bgm: bgmName,
+            seBundleName: '',
+            se: '',
+            volume: beat.volume,
+            duration: beat.durationSec,
+          });
+        } else {
+          if (beat.seBundleName) soundBundleSet.add(beat.seBundleName);
+          soundData.push({
+            bgm: '',
+            seBundleName: beat.seBundleName ?? '',
+            se: beat.se ?? '',
+            volume: beat.volume,
+            duration: beat.durationSec,
+          });
+        }
+        snippets.push({
+          actionType: 7,
+          progressType: beat.blocking ? 1 : 0,
+          referenceIndex: ref,
+          delay: 0,
+          isWaitForSkipMode: 0,
+        });
+        break;
+      }
+      case 'choice': {
+        const ref = selectableData.length;
+        selectableData.push({
+          choices: beat.options.map((opt) => opt.label),
+          selectedIndex: beat.selectedIndex,
+        });
+        snippets.push({
+          actionType: 3,
+          progressType: 1,
+          referenceIndex: ref,
+          delay: 0,
+          isWaitForSkipMode: 0,
+        });
+        break;
+      }
+      case 'titleCard':
+      case 'emotionIcon':
+      case 'camera':
+        // No native GBP snippet equivalent — intentionally skipped during export.
+        break;
+    }
+  }
+
+  return {
+    Base: {
+      m_GameObject: { m_FileID: 0, m_PathID: 0 },
+      m_Enabled: 1,
+      m_Script: { m_FileID: 1, m_PathID: 0 },
+      m_Name: story.title,
+      scenarioSceneId: story.meta.scenarioSceneId ?? story.id,
+      storyType: story.meta.storyType,
+      appearCharacters: story.appearCharacters.map((c) => ({
+        characterId: c.characterId,
+        costumeType: c.costumeType,
+      })),
+      firstLayout: [],
+      firstBgm: story.initial.bgm === null ? SILENCE_BGM : story.initial.bgm,
+      firstBackground: story.initial.bgId,
+      firstBackgroundBundleName: story.initial.bgBundle,
+      snippets,
+      talkData,
+      selectableData,
+      layoutData,
+      specialEffectData,
+      soundData,
+      needBundleNames: [...needBundleSet],
+      includeSoundDataBundleNames: [...soundBundleSet],
+    },
+  };
 }

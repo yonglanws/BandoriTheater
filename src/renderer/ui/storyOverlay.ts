@@ -3,7 +3,7 @@
  *
  * Matches real GBP CN gameplay footage:
  *  - Crisp translucent white dialogue box with delicate bottom-right halftone dots
- *  - Unified GBP pink (#FF457C) nameplate capsule sitting flush on top
+ *  - Unified GBP pink (#FF3B76) nameplate capsule sitting flush on top
  *  - Centered pink-rimmed white location telop pill (`effectType === 8`)
  *  - Optional subtle flashback letterbox bars (`effectType === 5`)
  *  - Optional emotion icon

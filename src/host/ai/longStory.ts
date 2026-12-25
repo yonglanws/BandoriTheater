@@ -992,7 +992,6 @@ function mergeLongStory(input: {
       era: input.plan.era,
       source: 'ai',
       allowEnsembleWide: false,
-      maxOnStage: MAX_SIMULTANEOUS_ON_STAGE,
       prompt: input.prompt,
       createdAt: new Date().toISOString(),
     },

@@ -25,7 +25,7 @@ import {
 
 const USAGE = `BandoriTheater asset CLI
 
-  catalog [--catalog-dir <dir>]
+  catalog [--catalog-dir <dir>] [--resolve-bgm]
   fetch-model <bundleKey>
   fetch-bg <bgId>
   fetch-audio <bgm|se> <key>
@@ -34,6 +34,7 @@ const USAGE = `BandoriTheater asset CLI
 Options:
   --cache <dir>        asset cache root (default: cache/assets)
   --catalog-dir <dir>  catalog directory (default: cache/catalog)
+  --resolve-bgm        resolve exact-case scenario/song BGM filenames
   --help               show this help`;
 
 class UsageError extends Error {

@@ -24,13 +24,13 @@ services:
     ports:
       - '9882:9882'
     environment:
-      BANDORI_HOST: 0.0.0.0
-      BANDORI_PORT: '9882'
+      BANDORI_HOST: ${BANDORI_HOST:-0.0.0.0}
+      BANDORI_PORT: ${BANDORI_PORT:-9882}
+      BANDORI_API_KEY: ${BANDORI_API_KEY:-}
       BANDORI_CONFIG_PATH: /app/config/config.yaml
       BANDORI_CACHE_DIR: /app/cache
       BANDORI_OUTPUT_DIR: /app/output
       MALLOC_ARENA_MAX: '2'
-      # BANDORI_API_KEY: change-me            # set to require Bearer auth
       # BANDORI_GPU_PROFILE: auto             # auto | nvidia | intel | amd | cpu
       # BANDORI_MEMORY_PROFILE: balanced      # low | balanced | high
     volumes:

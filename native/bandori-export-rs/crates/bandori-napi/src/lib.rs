@@ -277,7 +277,7 @@ pub fn open_pipe_session(opts_json: String) -> napi::Result<u32> {
     Ok(handle)
 }
 
-struct WriteFrameTask {
+pub struct WriteFrameTask {
     entry: Arc<PipeEntry>,
     frame: Vec<u8>,
     repeat: u32,
@@ -328,7 +328,7 @@ pub fn write_pipe_frame_async(
     }))
 }
 
-struct RepeatFrameTask {
+pub struct RepeatFrameTask {
     entry: Arc<PipeEntry>,
     count: u32,
 }
@@ -376,7 +376,7 @@ pub fn repeat_pipe_frame_async(handle: u32, count: u32) -> napi::Result<AsyncTas
     Ok(AsyncTask::new(RepeatFrameTask { entry, count }))
 }
 
-struct FinishPipeTask {
+pub struct FinishPipeTask {
     entry: Arc<PipeEntry>,
 }
 
@@ -440,7 +440,7 @@ pub fn abort_pipe_session(handle: u32) -> bool {
 // async media / audio exports (one-line JSON reports)
 // ---------------------------------------------------------------------------
 
-struct JsonTask {
+pub struct JsonTask {
     work: Option<Box<dyn FnOnce() -> BandoriResult<String> + Send + 'static>>,
 }
 

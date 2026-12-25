@@ -41,11 +41,11 @@
   --bt-nameplate-pad-right: 36px;
   --bt-nameplate-font-size: 42px;
   --bt-nameplate-meteor: 66px;
-  --bt-telop-w: 980px;
-  --bt-telop-h: 100px;
-  --bt-telop-inner-h: 68px;
-  --bt-telop-rim-x: 38px;
-  --bt-telop-font-size: 40px;
+  --bt-telop-w: 660px;
+  --bt-telop-h: 64px;
+  --bt-telop-inner-h: 46px;
+  --bt-telop-rim-x: 29px;
+  --bt-telop-font-size: 30px;
   --bt-letterbox-h: 74px;
 
   /* SIL OFL 1.1 rounded CJK stack (OPPOSans-R deliberately absent). */
@@ -247,8 +247,8 @@
   justify-content: center;
   border-radius: 9999px;
   background: var(--bt-pink);
-  box-shadow: 0 5px 12px rgba(0, 0, 0, 0.22);
-  transform: translate(-50%, -50%) rotate(-1deg);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.22);
+  transform: translate(-50%, -50%) rotate(-1.4deg);
   opacity: 0;
   z-index: 7;
   pointer-events: none;
@@ -263,8 +263,9 @@
   justify-content: center;
   border-radius: 9999px;
   background: #ffffff;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.1);
   overflow: hidden;
-  transform: rotate(1deg);
+  transform: rotate(1.4deg) translateY(-1px);
 }
 
 .bt-telop__inner::after {
@@ -273,13 +274,13 @@
   right: 0;
   top: 0;
   bottom: 0;
-  width: 240px;
+  width: 170px;
   background-image: var(--bt-motif-halftone);
-  background-size: 32px 28px;
+  background-size: 20px 18px;
   background-repeat: repeat;
-  opacity: 0.45;
-  -webkit-mask-image: linear-gradient(125deg, transparent 36%, #000000 88%);
-  mask-image: linear-gradient(125deg, transparent 36%, #000000 88%);
+  opacity: 0.48;
+  -webkit-mask-image: linear-gradient(125deg, transparent 34%, #000000 86%);
+  mask-image: linear-gradient(125deg, transparent 34%, #000000 86%);
   pointer-events: none;
 }
 

@@ -143,21 +143,21 @@ export const NAMEPLATE_720: NameplateMetrics = {
 };
 
 export const TELOP_1080: TelopMetrics = {
-  w: 980,
-  h: 100,
-  innerH: 68,
-  rimX: 38,
-  fontSize: 40,
-  tiltDeg: -1,
+  w: 660,
+  h: 64,
+  innerH: 46,
+  rimX: 29,
+  fontSize: 30,
+  tiltDeg: -1.4,
 };
 
 export const TELOP_720: TelopMetrics = {
-  w: 653,
-  h: 67,
-  innerH: 45,
-  rimX: 25,
-  fontSize: 27,
-  tiltDeg: -1,
+  w: 440,
+  h: 43,
+  innerH: 31,
+  rimX: 19,
+  fontSize: 20,
+  tiltDeg: -1.4,
 };
 
 /** Flashback black letterbox height (measured from `full_045s.png` at 1080p). */

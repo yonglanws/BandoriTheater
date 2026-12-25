@@ -1072,20 +1072,20 @@ describe('theme tokens — official GBP CN', () => {
     expect(NAMEPLATE_720.minW).toBe(227);
 
     expect(TELOP_1080).toMatchObject({
-      w: 980,
-      h: 100,
-      innerH: 68,
-      rimX: 38,
-      fontSize: 40,
-      tiltDeg: -1,
+      w: 660,
+      h: 64,
+      innerH: 46,
+      rimX: 29,
+      fontSize: 30,
+      tiltDeg: -1.4,
     });
     expect(TELOP_720).toMatchObject({
-      w: 653,
-      h: 67,
-      innerH: 45,
-      rimX: 25,
-      fontSize: 27,
-      tiltDeg: -1,
+      w: 440,
+      h: 43,
+      innerH: 31,
+      rimX: 19,
+      fontSize: 20,
+      tiltDeg: -1.4,
     });
     expect(LETTERBOX_HEIGHT_1080).toBe(74);
     expect(LETTERBOX_HEIGHT_720).toBe(49);
@@ -1127,7 +1127,7 @@ describe('theme tokens — official GBP CN', () => {
     expect(vars1080['--bt-box-w']).toBe('1580px');
     expect(vars1080['--bt-box-h']).toBe('184px');
     expect(vars1080['--bt-nameplate-h']).toBe('64px');
-    expect(vars1080['--bt-telop-h']).toBe('100px');
+    expect(vars1080['--bt-telop-h']).toBe('64px');
     expect(vars1080['--bt-letterbox-h']).toBe('74px');
     const vars720 = stageCssVars(at720);
     expect(vars720['--bt-box-w']).toBe('1053px');

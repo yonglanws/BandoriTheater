@@ -365,9 +365,17 @@ interface MotionLike {
   updateParamExe?: (model: unknown, timeMSec: number, weight: number, entry: unknown) => void;
 }
 
+interface ExpressionParamLike {
+  id: string;
+  val: number;
+  calc?: string;
+}
+
 interface ExpressionLike {
   setFadeIn?: (ms: number) => void;
   setFadeOut?: (ms: number) => void;
+  params?: ExpressionParamLike[];
+  updateParamExe?: (coreModel: unknown, timeMSec: number, weight: number, entry: unknown) => void;
 }
 
 interface InternalMotionManagerLike {
@@ -613,7 +621,12 @@ export class Live2dStageRuntime {
         if (mm.state !== undefined) {
           mm.state.shouldRequestIdleMotion = () => false;
         }
-        // Soften expression blends (`default <-> kime01 <-> smile01`).
+        // Soften expression blends (`default <-> kime01 <-> smile01`) and fix
+        // upstream `pixi-live2d-display-lipsyncpatch` bug: Cubism 2
+        // `Live2DExpression.updateParamExe` ignores `calc` ("add"/"mult"/"set")
+        // and calls `setParamFloat(id, val * weight)`, which lets
+        // `default.exp.json` (`PARAM_EYE_L_OPEN=1 mult`) overwrite `.mtn` blinks
+        // and closed-eye acting (e.g. Rui `nf01`).
         const em = mm.expressionManager;
         if (em !== undefined && typeof em.createExpression === 'function') {
           const origCreateExpr = em.createExpression.bind(em);
@@ -621,6 +634,38 @@ export class Live2dStageRuntime {
             const expr = origCreateExpr(data, definition);
             expr.setFadeIn?.(650);
             expr.setFadeOut?.(650);
+            if (Array.isArray(expr.params)) {
+              const exprParams = expr.params;
+              expr.updateParamExe = (coreModel, _timeMSec, weight) => {
+                const cm = coreModel as {
+                  getParamFloat?: (id: string) => number;
+                  setParamFloat?: (id: string, value: number) => void;
+                  addToParamFloat?: (id: string, value: number) => void;
+                  multParamFloat?: (id: string, value: number) => void;
+                };
+                if (typeof cm.setParamFloat !== 'function') return;
+                for (const param of exprParams) {
+                  if (param.calc === 'mult') {
+                    const factor = 1 + (param.val - 1) * weight;
+                    if (typeof cm.multParamFloat === 'function') {
+                      cm.multParamFloat(param.id, factor);
+                    } else if (typeof cm.getParamFloat === 'function') {
+                      cm.setParamFloat(param.id, cm.getParamFloat(param.id) * factor);
+                    }
+                  } else if (param.calc === 'set') {
+                    const cur =
+                      typeof cm.getParamFloat === 'function'
+                        ? cm.getParamFloat(param.id)
+                        : param.val;
+                    cm.setParamFloat(param.id, cur + (param.val - cur) * weight);
+                  } else if (typeof cm.addToParamFloat === 'function') {
+                    cm.addToParamFloat(param.id, param.val * weight);
+                  } else if (typeof cm.getParamFloat === 'function') {
+                    cm.setParamFloat(param.id, cm.getParamFloat(param.id) + param.val * weight);
+                  }
+                }
+              };
+            }
             return expr;
           };
         }

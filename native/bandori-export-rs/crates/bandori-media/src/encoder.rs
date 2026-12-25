@@ -527,10 +527,15 @@ mod tests {
     #[test]
     fn fallback_chain_is_low_power_then_regular_then_software() {
         let chain = fallback_chain(EncoderBackend::Intel, true);
+        let expected_first = if cfg!(all(unix, not(target_os = "macos"))) {
+            EncoderFamily::Vaapi
+        } else {
+            EncoderFamily::Qsv
+        };
         assert!(chain.len() >= 3);
-        assert_eq!(chain[0].family, EncoderFamily::Qsv);
+        assert_eq!(chain[0].family, expected_first);
         assert!(chain[0].low_power);
-        assert_eq!(chain[1].family, EncoderFamily::Qsv);
+        assert_eq!(chain[1].family, expected_first);
         assert!(!chain[1].low_power);
         assert_eq!(chain.last().unwrap().family, EncoderFamily::Software);
         // Every chain terminates in software.

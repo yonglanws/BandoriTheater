@@ -150,7 +150,10 @@ export interface LongStoryOptions {
   readonly maxOnStage?: number;
   readonly exemplarSource?: ExemplarSource;
   readonly exemplarTopK?: number;
-  readonly ensureModelManifest?: (bundleKey: string) => Promise<ModelManifestEntry | null>;
+  readonly ensureModelManifest?: (
+    bundleKey: string,
+    signal?: AbortSignal,
+  ) => Promise<ModelManifestEntry | null>;
   readonly translateTts?: boolean;
   readonly storyId?: string;
   readonly signal?: AbortSignal;
@@ -551,6 +554,7 @@ function buildStoryboardMessages(input: {
     'GBP DIRECTING RULES:',
     '- Cover EVERY line id from `l1` to the final line in order.',
     '- NO camera movement — keep a fixed 1.0× full-stage frame throughout (do NOT emit any `camera` field).',
+    '- Max 2 actors are visible on stage at once — attach `motions` only to characters present in that scene (any swapped-out actor motion is dropped).',
     '- NEVER repeat the exact same non-idle motion back-to-back for the same character!',
     '- For Season 3 / MyGO!!!!! / Ave Mujica casts, prefer subdued `nnf01..05` / `sad01` / `serious01` over overly bouncy `smile02`/`kime01` (keep ≥25% `nnf*`/`sad*`/`serious*`).',
     '- Default expression is `"default"` (let `.mtn` drive the face); ONLY override with explicit expressions like `sad01`, `smile01`, `serious01`, `shame01`, `angry01`, `surprised01` on clear emotional shifts. Avoid `nf01` expression override (closed eyes).',
@@ -760,6 +764,16 @@ function mergeLongStory(input: {
 
     const cleanTelop = scene.telop.trim();
     if (cleanTelop !== '' && cleanTelop !== lastTelop) {
+      // Close the previous scene's dialogue box so the location telop never floats over stale text.
+      if (!isFirst) {
+        for (let i = beats.length - 1; i >= 0; i -= 1) {
+          const prev = beats[i]!;
+          if (prev.kind === 'say') {
+            if (!prev.closeWindow) beats[i] = { ...prev, closeWindow: true };
+            break;
+          }
+        }
+      }
       beats.push({
         kind: 'telop',
         id: nextId('telop'),
@@ -935,6 +949,13 @@ function mergeLongStory(input: {
     const wrappedBody = lipSyncMode === 2 && !isWrapped ? `（${rawTrimmed}）` : rawTrimmed;
     const body = balanceVisualRows(wrappedBody, 24);
 
+    // Mark offscreen inner monologues whose speaker is not currently on stage (preserves max 2 actors).
+    const isOffscreenMonologue =
+      lipSyncMode === 2 &&
+      line.speakerId > 0 &&
+      line.speakerId < DUO_SPEAKER_ID &&
+      !onstage.has(line.speakerId);
+
     beats.push({
       kind: 'say',
       id: line.id,
@@ -945,7 +966,7 @@ function mergeLongStory(input: {
       motions,
       closeWindow: cue?.closeWindow === true,
       hideWindowOnStart: false,
-      offscreen: false,
+      offscreen: isOffscreenMonologue,
     });
   }
 
@@ -1109,7 +1130,7 @@ export async function generateLongBandoriStory(
       characterId: cid,
       displayName: displayCnOf(cid),
       costumeType,
-      slot: slotForIndex(idx, Math.min(chosenIds.length, 3)),
+      slot: slotForIndex(idx, Math.min(chosenIds.length, MAX_SIMULTANEOUS_ON_STAGE)),
       bandId: p.bandId,
     };
   });
@@ -1196,7 +1217,7 @@ export async function generateLongBandoriStory(
     }
     if (options.ensureModelManifest) {
       try {
-        const fetched = await options.ensureModelManifest(m.costumeType);
+        const fetched = await options.ensureModelManifest(m.costumeType, options.signal);
         if (fetched) manifests[m.costumeType] = fetched;
       } catch (err) {
         warnings.push(

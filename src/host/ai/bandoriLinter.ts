@@ -906,13 +906,15 @@ export function lintStoryScript(
           slot: beat.sideTo,
           offsetX: beat.sideToOffsetX,
         });
-        state.pendingAction = {
-          beatId: beat.id,
-          requiredSec: Math.max(
-            ACTION_GAP_DEFAULT_SEC,
-            modernEra && (bandIds.includes(45) || bandIds.includes(46)) ? MYGO_ACTION_GAP_SEC : 0,
-          ),
-        };
+        if (beat.blocking !== false) {
+          state.pendingAction = {
+            beatId: beat.id,
+            requiredSec: Math.max(
+              ACTION_GAP_DEFAULT_SEC,
+              modernEra && (bandIds.includes(45) || bandIds.includes(46)) ? MYGO_ACTION_GAP_SEC : 0,
+            ),
+          };
+        }
       }
       lintMotionExprValidity(state, beat, index, options);
       lintCrowding(state, beat.id, index, { ...options, allowEnsembleWide });
@@ -1341,10 +1343,12 @@ export function repairStoryScriptDeterministically(
 
   for (const beat of story.beats) {
     if (isLayoutBeat(beat) && beat.layoutType === 1) {
-      pending = {
-        beatId: beat.id,
-        requiredSec: Math.max(ACTION_GAP_DEFAULT_SEC, modernEra ? MYGO_ACTION_GAP_SEC : 0),
-      };
+      if (beat.blocking !== false) {
+        pending = {
+          beatId: beat.id,
+          requiredSec: Math.max(ACTION_GAP_DEFAULT_SEC, modernEra ? MYGO_ACTION_GAP_SEC : 0),
+        };
+      }
       repaired.push(beat);
       continue;
     }

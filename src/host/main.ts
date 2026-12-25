@@ -246,7 +246,10 @@ function groupOutfitsByCharacter(
 }
 
 /** Narrow the catalog service into the Stage 2 asset choice lists (with cached model manifests keyed by `bundleKey`). */
-async function buildStagedCatalog(catalog: CatalogService): Promise<StagedAssetCatalog> {
+async function buildStagedCatalog(
+  catalog: CatalogService,
+  catalogDir?: string,
+): Promise<StagedAssetCatalog> {
   const [backgrounds, bgm, se, outfits, characters] = await Promise.all([
     catalog.backgrounds(),
     catalog.bgm(),
@@ -262,22 +265,32 @@ async function buildStagedCatalog(catalog: CatalogService): Promise<StagedAssetC
     string,
     { motions: string[]; expressions: string[]; idleExpressionName?: string }
   > = {};
-  await Promise.all(
-    outfits.slice(0, 120).map(async (outfit) => {
-      try {
-        const manifest = await catalog.model(outfit.bundleKey);
-        if (manifest) {
-          models[outfit.bundleKey] = {
-            motions: manifest.motions,
-            expressions: manifest.expressions,
-            idleExpressionName: manifest.idleExpressionName,
-          };
-        }
-      } catch {
-        // Uncached manifest is optional at Stage 2.
-      }
-    }),
-  );
+  if (catalogDir !== undefined) {
+    try {
+      const entries = await fs.readdir(path.join(catalogDir, CATALOG_FILES.modelsDir));
+      const bundleKeys = entries
+        .filter((name) => name.endsWith('.json'))
+        .map((name) => name.slice(0, -'.json'.length));
+      await Promise.all(
+        bundleKeys.map(async (bundleKey) => {
+          try {
+            const manifest = await catalog.model(bundleKey);
+            if (manifest) {
+              models[bundleKey] = {
+                motions: manifest.motions,
+                expressions: manifest.expressions,
+                idleExpressionName: manifest.idleExpressionName,
+              };
+            }
+          } catch {
+            // Skip unreadable manifest file.
+          }
+        }),
+      );
+    } catch {
+      // models dir not populated yet.
+    }
+  }
   return {
     backgrounds: backgrounds.map((entry) => ({
       bgId: entry.bgId,
@@ -325,6 +338,8 @@ function buildStoryService(
   llm: LlmClient,
   ragIndex: Sq8VectorIndex | null,
   assetCache?: AssetCache,
+  catalogDir?: string,
+  logger: ApiLogger = consoleLogger,
 ): StoryService {
   return {
     async generate(request) {
@@ -358,10 +373,20 @@ function buildStoryService(
           ...(assetCache === undefined
             ? {}
             : {
-                ensureModelManifest: (bundleKey: string) =>
-                  assetCache.ensureModelManifest(bundleKey),
+                ensureModelManifest: (bundleKey: string, signal?: AbortSignal) =>
+                  assetCache.ensureModelManifest(bundleKey, signal === undefined ? {} : { signal }),
               }),
         });
+        if (longRes.warnings.length > 0) {
+          logger.warn(
+            `[story] ${longRes.story.id} warnings (${longRes.warnings.length}): ${longRes.warnings.join('; ')}`,
+          );
+        }
+        if (longRes.ttsReport.failedBeatIds.length > 0) {
+          logger.warn(
+            `[story] ${longRes.story.id} JP TTS untranslated (${longRes.ttsReport.failedBeatIds.length}): ${longRes.ttsReport.failedBeatIds.join(', ')}`,
+          );
+        }
         return {
           story: longRes.story,
           diagnostics: lintToDiagnostics(longRes.lint),
@@ -376,7 +401,7 @@ function buildStoryService(
       const result = await generateStagedStory({
         prompt: request.prompt,
         llm,
-        catalog: await buildStagedCatalog(catalog),
+        catalog: await buildStagedCatalog(catalog, catalogDir),
         ...(request.bandIds === undefined ? {} : { bandIds: request.bandIds }),
         ...(request.language === undefined ? {} : { language: request.language }),
         ...(request.targetDurationSec === undefined
@@ -480,7 +505,7 @@ export async function createHostRuntime(options: HostRuntimeOptions = {}): Promi
   // ---- AI + TTS ------------------------------------------------------------
   const llm = createLlmClient(config.ai);
   const tts = new TtsClient({ config: config.tts, cacheDir: cacheRoot });
-  const story = buildStoryService(catalog, llm, ragIndex, assetCache);
+  const story = buildStoryService(catalog, llm, ragIndex, assetCache, catalogDir, logger);
 
   // ---- Render pool + optional export bridge --------------------------------
   const bridgeToken = generateBridgeToken();

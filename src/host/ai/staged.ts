@@ -18,7 +18,6 @@
  */
 import {
   EMOTION_ICONS,
-  EV346_SLOT_OFFSETS,
   STORY_SCRIPT_FORMAT,
   TELOP_DEFAULT_SEC,
   StoryBeatSchema,
@@ -1230,7 +1229,6 @@ export function assembleStoryScript(input: AssembleStoryInput): StoryScript {
     entering.forEach((characterId, index) => {
       const member = input.plan.cast.find((candidate) => candidate.characterId === characterId);
       const slot = member?.slot ?? slotForIndex(index, entering.length);
-      const offset = entering.length === 3 ? (EV346_SLOT_OFFSETS[slot as 3 | 4 | 7] ?? 0) : 0;
       beats.push({
         kind: 'layout',
         id: nextId('lay'),
@@ -1239,8 +1237,8 @@ export function assembleStoryScript(input: AssembleStoryInput): StoryScript {
         costumeType: input.assets.costumes[characterId] ?? member?.costumeType ?? '036_casual-2023',
         sideFrom: toStageSlot(slot),
         sideTo: toStageSlot(slot),
-        sideFromOffsetX: offset,
-        sideToOffsetX: offset,
+        sideFromOffsetX: 0,
+        sideToOffsetX: 0,
         depthType: 0,
         moveSpeedType: 0,
         delaySec: 0,
@@ -1587,6 +1585,7 @@ export async function generateStagedStory(
     ...(assets.backgroundIds.length > 0 ? { validBgIds: assets.backgroundIds } : {}),
     ...(assets.bgmIds.length > 0 ? { validBgmIds: assets.bgmIds } : {}),
     allowEnsembleWide: plan.allowEnsembleWide,
+    maxOnStage,
   };
 
   let lint = lintStoryScript(story, lintOptions);

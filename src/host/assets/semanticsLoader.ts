@@ -229,8 +229,11 @@ export async function loadDefaultCatalogSemantics(
 
   const bgm: Record<string, BgmSemanticMeta> = {};
   for (const [k, v] of Object.entries(minedBgm ?? {})) {
-    bgm[k] = v;
-    bgm[k.toLowerCase()] = { ...(bgm[k.toLowerCase()] ?? {}), ...v };
+    const inferredExact = v.exactFileName ?? (/[A-Z]/.test(k) ? `${k}.mp3` : undefined);
+    const enriched: BgmSemanticMeta =
+      inferredExact !== undefined ? { ...v, exactFileName: inferredExact } : v;
+    bgm[k] = enriched;
+    bgm[k.toLowerCase()] = { ...(bgm[k.toLowerCase()] ?? {}), ...enriched };
   }
   for (const [k, v] of Object.entries(CORE_BGM_SEMANTICS)) {
     const prev = bgm[k] ?? bgm[k.toLowerCase()];

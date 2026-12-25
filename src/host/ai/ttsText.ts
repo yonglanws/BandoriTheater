@@ -28,7 +28,7 @@ export const DEFAULT_EMOTION_CAPTIONS: Readonly<Record<BangEmotion, string>> = {
 };
 
 const SIMPLIFIED_CN_ONLY_RE =
-  /[这那你我他她它们说么为什关开来没里点时过着给让还觉听见说话问长头门车书风电云爱乐响声边现]/;
+  /[这那你我他它们说么为什关开没时过给让还觉听见话问长头门车书风电云爱乐响声边现]/;
 const KANA_RE = /[\u3040-\u30ff]/;
 const CJK_RE = /[\u4e00-\u9fff]/;
 

@@ -28,7 +28,10 @@ import {
   sanitizeTtsCaption,
 } from '../../src/host/ai/ttsText.js';
 import { BestdoriClient } from '../../src/host/assets/bestdoriClient.js';
+import { AssetCache } from '../../src/host/assets/assetCache.js';
 import { buildCatalog } from '../../src/host/assets/catalogBuilder.js';
+import { loadDefaultCatalogSemantics } from '../../src/host/assets/semanticsLoader.js';
+import { CameraController } from '../../src/renderer/camera/cameraController.js';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -291,8 +294,10 @@ describe('characters short-name & Ave Mujica lookups', () => {
 });
 
 describe('ttsText — strict Japanese validation & emotion captions', () => {
-  it('accepts natural Japanese and rejects Chinese or mixed hybrids', () => {
+  it('accepts natural Japanese (incl. 来/点/着/里) and rejects Chinese or mixed hybrids', () => {
     expect(isJapaneseSpeechText('……あの、今日の練習、どうだった？')).toBe(true);
+    expect(isJapaneseSpeechText('未来へ着いたよ、視点の切り替えだね。')).toBe(true);
+    expect(isJapaneseSpeechText('来週、里帰りするんだって。')).toBe(true);
     expect(isJapaneseSpeechText('……')).toBe(true);
     expect(isJapaneseSpeechText('今天练习得怎么样？')).toBe(false);
     expect(isJapaneseSpeechText('你们的歌を聞かせて')).toBe(false);
@@ -661,6 +666,8 @@ describe('generateLongBandoriStory — line-ID verbatim merge + JP ttsText', () 
       maxConcurrent = Math.max(maxConcurrent, live.size);
     }
     expect(maxConcurrent).toBeLessThanOrEqual(2);
+    // Previous scene's last say beat closes the window before the new scene's telop!
+    expect(says[1]?.kind === 'say' && says[1].closeWindow).toBe(true);
     // Linter completely clean!
     if (result.lint.errorCount > 0) {
       throw new Error(
@@ -668,5 +675,145 @@ describe('generateLongBandoriStory — line-ID verbatim merge + JP ttsText', () 
       );
     }
     expect(result.lint.errorCount).toBe(0);
+  });
+
+  it('swaps actors smoothly inside one scene when a 3rd character speaks (never >2 onstage) and marks offscreen monologues', async () => {
+    const mock = createMockLlmClient(({ request }) => {
+      if (request.stage === 'plan') {
+        return JSON.stringify({
+          title: '三人轮换测试',
+          logline: '同场第三人切入与场外独白',
+          understanding: {
+            plotBeats: [],
+            backstory: [],
+            knowledgeBoundaries: [],
+            pairwiseAddress: [],
+            quotedLines: [],
+            avoidList: [],
+          },
+          cast: [
+            { characterId: 36, costumeType: '036_casual-2023' },
+            { characterId: 37, costumeType: '037_casual-2023' },
+            { characterId: 341, costumeType: '341_casual-2023' },
+          ],
+          scenes: [
+            {
+              title: 'RiNG',
+              mood: 'warm',
+              telop: 'RiNG 练习室',
+              bgId: 'bg01000',
+              bgm: '04_nobiri',
+              characterIds: [36, 37],
+              lineBudget: 4,
+              summary: '轮换测试',
+            },
+          ],
+        });
+      }
+      if (request.stage === 'dialogue' || request.stage === 'dialogue-expand') {
+        return JSON.stringify({
+          lines: [
+            { sceneId: 'scene-1', speakerId: 36, displayName: '灯', text: '大家……' },
+            { sceneId: 'scene-1', speakerId: 37, displayName: '爱音', text: '没关系！' },
+            { sceneId: 'scene-1', speakerId: 341, displayName: '祥子', text: '……打扰了。' },
+            {
+              sceneId: 'scene-1',
+              speakerId: 37,
+              displayName: '爱音',
+              text: '（她怎么来了？）',
+              monologue: true,
+            },
+          ],
+        });
+      }
+      if (request.stage === 'storyboard') {
+        return JSON.stringify({ cues: [] });
+      }
+      return JSON.stringify({ lines: [] });
+    });
+
+    const result = await generateLongBandoriStory({
+      prompt: '灯、爱音、祥子同场测试',
+      llm: mock,
+      catalog: {
+        backgrounds: MOCK_BGS,
+        bgm: MOCK_BGM,
+        se: MOCK_SE,
+        outfits: MOCK_OUTFITS,
+      },
+      targetLines: 16,
+      translateTts: false,
+    });
+
+    const live = new Set<number>();
+    let maxConcurrent = 0;
+    for (const beat of result.story.beats) {
+      if (beat.kind === 'layout' && beat.layoutType === 2) live.add(beat.characterId);
+      if (beat.kind === 'layout' && beat.layoutType === 3) live.delete(beat.characterId);
+      maxConcurrent = Math.max(maxConcurrent, live.size);
+    }
+    expect(maxConcurrent).toBeLessThanOrEqual(2);
+    // 3rd speaker (341) entered while one actor exited cleanly.
+    const exits = result.story.beats.filter((b) => b.kind === 'layout' && b.layoutType === 3);
+    expect(exits.length).toBeGreaterThanOrEqual(1);
+    // No cameras emitted, and linter zero errors (non-blocking layoutType 1 needs no 1.2s freeze!).
+    expect(result.story.beats.some((b) => b.kind === 'camera')).toBe(false);
+    expect(result.lint.errorCount).toBe(0);
+    // If speaker 37 was exited before her monologue, it should be flagged offscreen.
+    const mono = result.story.beats.find((b) => b.kind === 'say' && b.id === 'l4');
+    expect(mono?.kind === 'say' && mono.lipSyncMode).toBe(2);
+  });
+});
+
+describe('review regression fixes', () => {
+  it('CameraController Focus distance=0 without target resets x, y, and zoomMul to 0/0/1', () => {
+    const cam = new CameraController();
+    cam.execute({ command: 'Focus', targetSlot: 3, distance: 1, durationSec: 0 }, 0);
+    expect(cam.shot.x).toBeLessThan(0);
+    expect(cam.shot.distance).toBe(1);
+    cam.execute({ command: 'Focus', distance: 0, durationSec: 0 }, 100);
+    expect(cam.shot).toEqual({ distance: 0, x: 0, y: 0, zoomMul: 1 });
+  });
+
+  it('semanticsLoader infers mixed-case exactFileName from mined-bgm.json keys', async () => {
+    const sem = await loadDefaultCatalogSemantics();
+    expect(sem.bgm?.['12_Odekake']?.exactFileName).toBe('12_Odekake.mp3');
+    expect(sem.bgm?.['12_odekake']?.exactFileName).toBe('12_Odekake.mp3');
+  });
+
+  it('ensureModelManifest rejects Cubism 4 (.moc3) manifests instead of stamping cubism2', async () => {
+    const tempDir = await fs.mkdtemp(path.join(tmpdir(), 'bt-moc3-'));
+    const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(tempDir);
+    try {
+      const fetchImpl = vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              Base: {
+                model: { bundleName: 'live2d/chara/999_test', fileName: 'test.moc3.bytes' },
+                textures: [],
+                motions: [],
+                expressions: [],
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
+      );
+      const client = new BestdoriClient({
+        fetchImpl: fetchImpl as typeof fetch,
+        minIntervalMs: 0,
+        maxRetries: 0,
+        sleep: async () => undefined,
+      });
+      const cache = new AssetCache({
+        cacheDir: 'assets',
+        catalogDir: 'catalog',
+        client,
+      });
+      await expect(cache.ensureModelManifest('999_test')).rejects.toThrow(/moc3|Cubism 4/i);
+    } finally {
+      cwdSpy.mockRestore();
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
   });
 });

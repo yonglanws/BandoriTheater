@@ -598,6 +598,9 @@ export class AssetCache {
     options: Live2dBundleRequestOptions = {},
   ): Promise<ModelManifest> {
     const safeBundleKey = assertSafeId(bundleKey, 'bundleKey');
+    if (options.signal?.aborted) {
+      throw options.signal.reason ?? new Error(`Aborted manifest fetch for ${safeBundleKey}`);
+    }
     return this.flight.run(`manifest:${safeBundleKey}`, async () => {
       const existing = await this.readMirroredManifest(safeBundleKey);
       if (existing) return existing;
@@ -621,6 +624,12 @@ export class AssetCache {
           );
           const text = new TextDecoder('utf-8', { fatal: false }).decode(buildDataBytes);
           const buildData = parseBuildDataAsset(text);
+          if (/\.moc3$/i.test(buildData.model.fileName)) {
+            throw new InvalidAssetBytesError(
+              posixJoin(costumeBundleName, buildData.model.fileName),
+              `Cubism 4 (.moc3) manifests are not yet supported by Cubism 2 runtime`,
+            );
+          }
           let costumeListing: Set<string> | null = null;
           try {
             const list = await this.client.fetchExplorerList(candidate, costumeBundleName, options);

@@ -1,8 +1,9 @@
 # Third-Party Notices
 
-BandoriTheater is an original **MIT**-licensed clean-room project. It copies no source code from
-GPL-3.0, AGPL-3.0 or MPL-2.0 projects and bundles no proprietary SDK binaries or copyrighted game
-media.
+BandoriTheater is licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)** (see
+[LICENSE](LICENSE)). It is an original clean-room implementation that copies no source code from
+other GPL-3.0, AGPL-3.0, or MPL-2.0 projects and bundles no proprietary SDK binaries or copyrighted
+game media. Its npm runtime dependencies (listed below) use GPL-3.0-compatible permissive licenses.
 
 ## Runtime dependencies (npm)
 

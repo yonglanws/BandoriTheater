@@ -2,7 +2,7 @@
   "name": "bandori-theater",
   "version": "0.1.0",
   "description": "Clean-room headless BanG Dream! / MyGO!!!!! / Ave Mujica 16:9 story video generator",
-  "license": "MIT",
+  "license": "GPL-3.0-only",
   "private": true,
   "type": "module",
   "engines": {

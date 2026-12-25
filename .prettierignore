@@ -1,0 +1,12 @@
+node_modules/
+dist/
+out/
+out-host/
+cache/
+output/
+.refs/
+coverage/
+docs/
+native/
+package-lock.json
+*.tsbuildinfo

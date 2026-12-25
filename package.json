@@ -1,0 +1,57 @@
+{
+  "name": "bandori-theater",
+  "version": "0.1.0",
+  "description": "Clean-room headless BanG Dream! / MyGO!!!!! / Ave Mujica 16:9 story video generator",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "npm run build:web && npm run build:host && npm run build:rust",
+    "build:web": "vite build",
+    "build:host": "tsc -p tsconfig.node.json",
+    "build:rust": "node scripts/build-rust-exporter.mjs",
+    "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "typecheck:test": "tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:rust": "cargo test --manifest-path native/bandori-export-rs/Cargo.toml --workspace",
+    "test:all": "npm run test && npm run test:rust",
+    "lint": "eslint --max-warnings=0 .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "verify:contracts": "node scripts/verify-blueprint.mjs",
+    "dev:host": "node out-host/host/main.js",
+    "start": "node out-host/host/main.js"
+  },
+  "dependencies": {
+    "@pixi/unsafe-eval": "^7.4.3",
+    "@sinonjs/fake-timers": "^15.5.0",
+    "express": "^5.3.0",
+    "ffmpeg-static": "^5.3.0",
+    "fontfaceobserver": "^2.3.0",
+    "js-yaml": "^4.1.0",
+    "mp4-muxer": "^5.2.2",
+    "pixi-live2d-display-lipsyncpatch": "^0.5.0-ls-8",
+    "pixi.js": "7.4.3",
+    "tslog": "^5.5.1",
+    "ws": "^8.23.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@types/express": "^5.0.6",
+    "@types/js-yaml": "4.0.9",
+    "@types/node": "^24.19.5",
+    "@types/ws": "^8.18.2",
+    "eslint": "^9.39.5",
+    "globals": "^17.15.1",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.77.0",
+    "vite": "^7.3.8",
+    "vitest": "^5.1.2"
+  }
+}

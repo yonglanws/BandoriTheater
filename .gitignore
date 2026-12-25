@@ -1,15 +1,36 @@
-﻿node_modules/
+node_modules/
 dist/
 out/
 out-host/
 cache/
 output/
 .refs/
+coverage/
+
+# Rust build artefacts
+target/
+native/**/target/
+*.node
+
+# Local configuration & secrets
+.env
+.env.*
+!.env.example
+config.yaml
+
+# Build caches
+*.tsbuildinfo
+
+# Media & game assets (never committed — downloaded politely at runtime into cache/)
 *.mp4
 *.webm
 *.wav
-*.ogg
 *.mp3
-target/
-*.node
-.env
+*.ogg
+*.moc
+*.moc3
+*.mtn
+*.asset
+live2d*.min.js
+*.ttf
+*.otf

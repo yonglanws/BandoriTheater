@@ -1,0 +1,417 @@
+/**
+ * Config YAML + `BANDORI_*` env schema — Phase 0 locked contract (Zod v4).
+ *
+ * Precedence: fine-grained `BANDORI_*` env > presets (`BANDORI_GPU_PROFILE`,
+ * `BANDORI_MEMORY_PROFILE`) > `config.yaml` (`BANDORI_CONFIG_PATH`) > `.env` >
+ * Zod defaults (`DEFAULT_CONFIG`).
+ */
+import { z } from 'zod';
+import { REGION_FALLBACK_ORDER, RegionTagSchema } from './assetSchema.js';
+import { ENCODER_BACKENDS, VIDEO_CODECS } from './rustTypes.js';
+
+export const BANDORI_ENV_PREFIX = 'BANDORI_';
+
+// ---------------------------------------------------------------------------
+// Sections
+// ---------------------------------------------------------------------------
+
+export const ServerConfigSchema = z.object({
+  host: z.string().min(1).default('127.0.0.1'),
+  port: z.number().int().min(1).max(65535).default(9882),
+  /** Empty = open on loopback; host must warn when binding `0.0.0.0` without a key. */
+  apiKey: z.string().default(''),
+  corsOrigins: z.array(z.string()).default([]),
+  rateLimitMax: z.number().int().min(1).default(10),
+});
+export type ServerConfig = z.infer<typeof ServerConfigSchema>;
+
+export const VIDEO_FPS_OPTIONS = [24, 25, 30, 60] as const;
+export type VideoFps = (typeof VIDEO_FPS_OPTIONS)[number];
+
+export const VideoConfigObjectSchema = z.object({
+  width: z.number().int().min(16).max(7680).default(1920),
+  height: z.number().int().min(16).max(4320).default(1080),
+  /** Encode FPS; the internal VirtualClock is always 60 Hz. */
+  fps: z.union([z.literal(24), z.literal(25), z.literal(30), z.literal(60)]).default(30),
+  /** Single source of truth across host / bridge / NAPI / CLI. */
+  crf: z.number().int().min(0).max(51).default(30),
+  codec: z.enum(VIDEO_CODECS).default('h264'),
+  encoder: z.enum(ENCODER_BACKENDS).default('auto'),
+  maxOutputMbps: z.number().positive().default(6.5),
+  /** Empty → `ffmpeg-static` → `PATH`. */
+  ffmpegPath: z.string().default(''),
+  vaapiDevice: z.string().default('/dev/dri/renderD128'),
+  /** 16/9 default; calibrate against bg00001 / bg01000. */
+  backgroundDisplayAspect: z
+    .number()
+    .positive()
+    .default(16 / 9),
+});
+
+export const VideoConfigSchema = VideoConfigObjectSchema.refine(
+  (video) => video.width % 4 === 0 && video.height % 4 === 0,
+  {
+    message: 'video.width and video.height must be divisible by 4',
+    path: ['width'],
+  },
+);
+export type VideoConfig = z.infer<typeof VideoConfigObjectSchema>;
+/** `Partial<VideoConfig>` accepted by `POST /api/v1/export`. */
+export const VideoConfigPatchSchema = VideoConfigObjectSchema.partial();
+
+export const PBO_RING_MIN = 2;
+export const PBO_RING_MAX = 4;
+
+export function clampPboRingSize(value: number): number {
+  if (!Number.isFinite(value)) return PBO_RING_MAX;
+  return Math.min(PBO_RING_MAX, Math.max(PBO_RING_MIN, Math.round(value)));
+}
+
+export const RenderConfigSchema = z.object({
+  concurrency: z.number().int().min(1).default(1),
+  /** Clamped to `[2, 4]`. */
+  pboRingSize: z.number().int().min(PBO_RING_MIN).max(PBO_RING_MAX).default(4),
+  /** Single Linux `/dev/shm` threshold (MiB). */
+  devShmMinMb: z.number().int().min(0).default(256),
+  directChromium: z.boolean().default(true),
+  workerPipe: z.boolean().default(false),
+  chromePath: z.string().default(''),
+  cubism2SdkPath: z.string().default('cache/sdk/live2d.min.js'),
+  cubism4SdkPath: z.string().default(''),
+  fontPath: z.string().default('cache/fonts/JiangChengYuanTi_500W.ttf'),
+  workerRecycleExports: z.number().int().min(1).default(5),
+  browserRecycleExports: z.number().int().min(1).default(30),
+  /** `0` = disabled. */
+  minFreeMemoryMb: z.number().int().min(0).default(0),
+});
+export type RenderConfig = z.infer<typeof RenderConfigSchema>;
+
+export const ExportConfigSchema = z.object({
+  useRustExporter: z.boolean().default(true),
+  useRustNapi: z.boolean().default(true),
+  rustNapiPath: z.string().default(''),
+  rustCliPath: z.string().default(''),
+  /** `> 1` enables parallel segments when the story is at least 1800 frames. */
+  exportJobs: z.number().int().min(1).default(1),
+  outputDir: z.string().default('output'),
+  fileRetentionHours: z.number().int().min(1).default(24),
+});
+export type ExportConfig = z.infer<typeof ExportConfigSchema>;
+
+export const AssetsConfigSchema = z.object({
+  cacheDir: z.string().default('cache'),
+  regionFallback: z.array(RegionTagSchema).default([...REGION_FALLBACK_ORDER]),
+  maxConcurrent: z.number().int().min(1).default(3),
+  minIntervalMs: z.number().int().min(0).default(200),
+  maxRetries: z.number().int().min(0).default(4),
+  circuitBreakerFailures: z.number().int().min(1).default(5),
+  circuitBreakerCooldownMs: z.number().int().min(0).default(60_000),
+  manifestTtlHours: z.number().int().min(1).default(24),
+});
+export type AssetsConfig = z.infer<typeof AssetsConfigSchema>;
+
+export const AI_PIPELINES = ['staged', 'agent', 'single'] as const;
+export type AiPipeline = (typeof AI_PIPELINES)[number];
+
+export const AiConfigSchema = z.object({
+  baseUrl: z.string().default(''),
+  apiKey: z.string().default(''),
+  model: z.string().default(''),
+  fallbackModels: z.array(z.string()).default([]),
+  pipeline: z.enum(AI_PIPELINES).default('staged'),
+  personaDir: z.string().default('personas/bandori'),
+});
+export type AiConfig = z.infer<typeof AiConfigSchema>;
+
+/** Fixed domain magic — never `'PJSK'` or `'ONV1'`. */
+export const RAG_MAGIC = 'BDTH' as const;
+
+export const RagConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  magic: z.literal(RAG_MAGIC).default(RAG_MAGIC),
+  embeddingBaseUrl: z.string().default(''),
+  embeddingModel: z.string().default('qwen3-embedding-8b'),
+  rerankBaseUrl: z.string().default(''),
+  rerankModel: z.string().default('qwen3-reranker-8b'),
+  candidatePool: z.number().int().min(1).default(32),
+});
+export type RagConfig = z.infer<typeof RagConfigSchema>;
+
+export const TTS_PROVIDERS = ['none', 'gpt-sovits', 'irodori'] as const;
+export type TtsProvider = (typeof TTS_PROVIDERS)[number];
+
+export const TtsConfigSchema = z.object({
+  provider: z.enum(TTS_PROVIDERS).default('none'),
+  baseUrl: z.string().default(''),
+  apiKey: z.string().default(''),
+  /** Capped to 2 for gpt-sovits weight switches. */
+  concurrency: z.number().int().min(1).default(4),
+  lookahead: z.number().int().min(0).default(4),
+  timbreLockMode: z.enum(['normal', 'off']).default('normal'),
+});
+export type TtsConfig = z.infer<typeof TtsConfigSchema>;
+
+// ---------------------------------------------------------------------------
+// Root config
+// ---------------------------------------------------------------------------
+
+export const BandoriConfigSchema = z.object({
+  server: ServerConfigSchema.prefault({}),
+  video: VideoConfigSchema.prefault({}),
+  render: RenderConfigSchema.prefault({}),
+  export: ExportConfigSchema.prefault({}),
+  assets: AssetsConfigSchema.prefault({}),
+  ai: AiConfigSchema.prefault({}),
+  rag: RagConfigSchema.prefault({}),
+  tts: TtsConfigSchema.prefault({}),
+});
+export type BandoriConfig = z.infer<typeof BandoriConfigSchema>;
+export type BandoriConfigInput = z.input<typeof BandoriConfigSchema>;
+
+/** Parsed defaults — `1920×1080`, `crf: 30`, `concurrency: 1`, `pboRingSize: 4`, `devShmMinMb: 256`, … */
+export const DEFAULT_CONFIG: BandoriConfig = BandoriConfigSchema.parse({});
+
+// ---------------------------------------------------------------------------
+// Presets
+// ---------------------------------------------------------------------------
+
+export const GPU_PROFILES = ['auto', 'nvidia', 'intel', 'amd', 'cpu'] as const;
+export type GpuProfile = (typeof GPU_PROFILES)[number];
+
+export const MEMORY_PROFILES = ['low', 'balanced', 'high'] as const;
+export type MemoryProfile = (typeof MEMORY_PROFILES)[number];
+
+export const PRESET_ENV_VARS = {
+  gpuProfile: 'BANDORI_GPU_PROFILE',
+  memoryProfile: 'BANDORI_MEMORY_PROFILE',
+  configPath: 'BANDORI_CONFIG_PATH',
+} as const;
+
+export interface BandoriPreset {
+  readonly video?: Partial<VideoConfig>;
+  readonly render?: Partial<RenderConfig>;
+}
+
+export const GPU_PROFILE_PRESETS: Record<GpuProfile, BandoriPreset> = {
+  auto: {},
+  nvidia: { video: { encoder: 'nvidia' } },
+  intel: { video: { encoder: 'intel' } },
+  amd: { video: { encoder: 'amd' } },
+  cpu: { video: { encoder: 'cpu' } },
+};
+
+export const MEMORY_PROFILE_PRESETS: Record<MemoryProfile, BandoriPreset> = {
+  low: {
+    render: { concurrency: 1, pboRingSize: 2, workerRecycleExports: 2, browserRecycleExports: 5 },
+  },
+  balanced: {
+    render: { concurrency: 1, pboRingSize: 4, workerRecycleExports: 5, browserRecycleExports: 30 },
+  },
+  high: {
+    render: { concurrency: 2, pboRingSize: 4, workerRecycleExports: 10, browserRecycleExports: 30 },
+  },
+};
+
+// ---------------------------------------------------------------------------
+// `BANDORI_*` env mapping
+// ---------------------------------------------------------------------------
+
+export type EnvValueKind = 'string' | 'int' | 'float' | 'bool' | 'csv' | 'regionCsv';
+
+export interface BandoriEnvSpec {
+  readonly env: string;
+  readonly path: readonly [keyof BandoriConfig, string];
+  readonly kind: EnvValueKind;
+}
+
+const envSpec = (
+  env: string,
+  section: keyof BandoriConfig,
+  key: string,
+  kind: EnvValueKind,
+): BandoriEnvSpec => ({ env, path: [section, key], kind });
+
+export const BANDORI_ENV_SPECS: readonly BandoriEnvSpec[] = [
+  // server
+  envSpec('BANDORI_HOST', 'server', 'host', 'string'),
+  envSpec('BANDORI_PORT', 'server', 'port', 'int'),
+  envSpec('BANDORI_API_KEY', 'server', 'apiKey', 'string'),
+  envSpec('BANDORI_CORS_ORIGINS', 'server', 'corsOrigins', 'csv'),
+  envSpec('BANDORI_RATE_LIMIT_MAX', 'server', 'rateLimitMax', 'int'),
+  // video
+  envSpec('BANDORI_WIDTH', 'video', 'width', 'int'),
+  envSpec('BANDORI_HEIGHT', 'video', 'height', 'int'),
+  envSpec('BANDORI_FPS', 'video', 'fps', 'int'),
+  envSpec('BANDORI_CRF', 'video', 'crf', 'int'),
+  envSpec('BANDORI_CODEC', 'video', 'codec', 'string'),
+  envSpec('BANDORI_ENCODER', 'video', 'encoder', 'string'),
+  envSpec('BANDORI_MAX_OUTPUT_MBPS', 'video', 'maxOutputMbps', 'float'),
+  envSpec('BANDORI_FFMPEG_PATH', 'video', 'ffmpegPath', 'string'),
+  envSpec('BANDORI_VAAPI_DEVICE', 'video', 'vaapiDevice', 'string'),
+  envSpec('BANDORI_BG_ASPECT', 'video', 'backgroundDisplayAspect', 'float'),
+  // render
+  envSpec('BANDORI_RENDER_CONCURRENCY', 'render', 'concurrency', 'int'),
+  envSpec('BANDORI_PBO_RING_SIZE', 'render', 'pboRingSize', 'int'),
+  envSpec('BANDORI_DEV_SHM_MIN_MB', 'render', 'devShmMinMb', 'int'),
+  envSpec('BANDORI_DIRECT_CHROMIUM', 'render', 'directChromium', 'bool'),
+  envSpec('BANDORI_WORKER_PIPE', 'render', 'workerPipe', 'bool'),
+  envSpec('BANDORI_CHROME_PATH', 'render', 'chromePath', 'string'),
+  envSpec('BANDORI_CUBISM2_SDK_PATH', 'render', 'cubism2SdkPath', 'string'),
+  envSpec('BANDORI_CUBISM4_SDK_PATH', 'render', 'cubism4SdkPath', 'string'),
+  envSpec('BANDORI_FONT_PATH', 'render', 'fontPath', 'string'),
+  envSpec('BANDORI_WORKER_RECYCLE_EXPORTS', 'render', 'workerRecycleExports', 'int'),
+  envSpec('BANDORI_BROWSER_RECYCLE_EXPORTS', 'render', 'browserRecycleExports', 'int'),
+  envSpec('BANDORI_MIN_FREE_MEMORY_MB', 'render', 'minFreeMemoryMb', 'int'),
+  // export
+  envSpec('BANDORI_USE_RUST_EXPORTER', 'export', 'useRustExporter', 'bool'),
+  envSpec('BANDORI_USE_RUST_NAPI', 'export', 'useRustNapi', 'bool'),
+  envSpec('BANDORI_RUST_NAPI_PATH', 'export', 'rustNapiPath', 'string'),
+  envSpec('BANDORI_RUST_CLI_PATH', 'export', 'rustCliPath', 'string'),
+  envSpec('BANDORI_EXPORT_JOBS', 'export', 'exportJobs', 'int'),
+  envSpec('BANDORI_OUTPUT_DIR', 'export', 'outputDir', 'string'),
+  envSpec('BANDORI_FILE_RETENTION_HOURS', 'export', 'fileRetentionHours', 'int'),
+  // assets
+  envSpec('BANDORI_CACHE_DIR', 'assets', 'cacheDir', 'string'),
+  envSpec('BANDORI_REGION_FALLBACK', 'assets', 'regionFallback', 'regionCsv'),
+  envSpec('BANDORI_ASSETS_MAX_CONCURRENT', 'assets', 'maxConcurrent', 'int'),
+  envSpec('BANDORI_ASSETS_MIN_INTERVAL_MS', 'assets', 'minIntervalMs', 'int'),
+  envSpec('BANDORI_ASSETS_MAX_RETRIES', 'assets', 'maxRetries', 'int'),
+  envSpec('BANDORI_ASSETS_CB_FAILURES', 'assets', 'circuitBreakerFailures', 'int'),
+  envSpec('BANDORI_ASSETS_CB_COOLDOWN_MS', 'assets', 'circuitBreakerCooldownMs', 'int'),
+  envSpec('BANDORI_ASSETS_MANIFEST_TTL_HOURS', 'assets', 'manifestTtlHours', 'int'),
+  // ai
+  envSpec('BANDORI_LLM_BASE_URL', 'ai', 'baseUrl', 'string'),
+  envSpec('BANDORI_LLM_API_KEY', 'ai', 'apiKey', 'string'),
+  envSpec('BANDORI_LLM_MODEL', 'ai', 'model', 'string'),
+  envSpec('BANDORI_LLM_FALLBACK_MODELS', 'ai', 'fallbackModels', 'csv'),
+  envSpec('BANDORI_AI_PIPELINE', 'ai', 'pipeline', 'string'),
+  envSpec('BANDORI_PERSONA_DIR', 'ai', 'personaDir', 'string'),
+  // rag
+  envSpec('BANDORI_RAG_ENABLED', 'rag', 'enabled', 'bool'),
+  envSpec('BANDORI_EMBEDDING_BASE_URL', 'rag', 'embeddingBaseUrl', 'string'),
+  envSpec('BANDORI_EMBEDDING_MODEL', 'rag', 'embeddingModel', 'string'),
+  envSpec('BANDORI_RERANK_BASE_URL', 'rag', 'rerankBaseUrl', 'string'),
+  envSpec('BANDORI_RERANK_MODEL', 'rag', 'rerankModel', 'string'),
+  envSpec('BANDORI_RAG_CANDIDATE_POOL', 'rag', 'candidatePool', 'int'),
+  // tts
+  envSpec('BANDORI_TTS_PROVIDER', 'tts', 'provider', 'string'),
+  envSpec('BANDORI_TTS_BASE_URL', 'tts', 'baseUrl', 'string'),
+  envSpec('BANDORI_TTS_API_KEY', 'tts', 'apiKey', 'string'),
+  envSpec('BANDORI_TTS_CONCURRENCY', 'tts', 'concurrency', 'int'),
+  envSpec('BANDORI_TTS_LOOKAHEAD', 'tts', 'lookahead', 'int'),
+  envSpec('BANDORI_TTS_TIMBRE_LOCK', 'tts', 'timbreLockMode', 'string'),
+];
+
+const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
+const FALSY = new Set(['0', 'false', 'no', 'off']);
+
+export function parseEnvBoolean(raw: string): boolean {
+  const normalized = raw.trim().toLowerCase();
+  if (TRUTHY.has(normalized)) return true;
+  if (FALSY.has(normalized)) return false;
+  throw new Error(`Invalid boolean env value: ${JSON.stringify(raw)}`);
+}
+
+export function parseEnvValue(raw: string, kind: EnvValueKind): unknown {
+  const trimmed = raw.trim();
+  switch (kind) {
+    case 'string':
+      return trimmed;
+    case 'int': {
+      const parsed = Number.parseInt(trimmed, 10);
+      if (!Number.isFinite(parsed)) {
+        throw new Error(`Invalid integer env value: ${JSON.stringify(raw)}`);
+      }
+      return parsed;
+    }
+    case 'float': {
+      const parsed = Number(trimmed);
+      if (!Number.isFinite(parsed)) {
+        throw new Error(`Invalid numeric env value: ${JSON.stringify(raw)}`);
+      }
+      return parsed;
+    }
+    case 'bool':
+      return parseEnvBoolean(trimmed);
+    case 'csv':
+      return trimmed.length === 0
+        ? []
+        : trimmed
+            .split(',')
+            .map((part) => part.trim())
+            .filter((part) => part.length > 0);
+    case 'regionCsv': {
+      const parts = trimmed
+        .split(',')
+        .map((part) => part.trim().toLowerCase())
+        .filter((part) => part.length > 0);
+      for (const part of parts) {
+        if (!RegionTagSchema.safeParse(part).success) {
+          throw new Error(`Invalid region tag in env: ${JSON.stringify(part)}`);
+        }
+      }
+      return parts;
+    }
+  }
+}
+
+type ConfigDraft = Record<string, Record<string, unknown>>;
+
+function cloneDraft(config: BandoriConfig): ConfigDraft {
+  return JSON.parse(JSON.stringify(config)) as ConfigDraft;
+}
+
+/** Apply `BANDORI_GPU_PROFILE` / `BANDORI_MEMORY_PROFILE` presets on top of `base`. */
+export function applyBandoriPresets(
+  base: BandoriConfig,
+  env: Record<string, string | undefined>,
+): BandoriConfig {
+  const draft = cloneDraft(base);
+
+  const gpu = env[PRESET_ENV_VARS.gpuProfile]?.trim().toLowerCase();
+  if (gpu !== undefined && (GPU_PROFILES as readonly string[]).includes(gpu)) {
+    Object.assign(draft.video ?? {}, GPU_PROFILE_PRESETS[gpu as GpuProfile].video ?? {});
+  }
+
+  const memory = env[PRESET_ENV_VARS.memoryProfile]?.trim().toLowerCase();
+  if (memory !== undefined && (MEMORY_PROFILES as readonly string[]).includes(memory)) {
+    Object.assign(draft.render ?? {}, MEMORY_PROFILE_PRESETS[memory as MemoryProfile].render ?? {});
+  }
+
+  return BandoriConfigSchema.parse(draft);
+}
+
+/**
+ * Apply fine-grained `BANDORI_*` env overrides (highest precedence).
+ * Empty / whitespace-only values are treated as "unset".
+ */
+export function applyBandoriEnv(
+  base: BandoriConfig,
+  env: Record<string, string | undefined>,
+): BandoriConfig {
+  const draft = cloneDraft(base);
+
+  for (const spec of BANDORI_ENV_SPECS) {
+    const raw = env[spec.env];
+    if (raw === undefined || raw.trim() === '') continue;
+    const [section, key] = spec.path;
+    const target = draft[section];
+    if (target === undefined) continue;
+    target[key] = parseEnvValue(raw, spec.kind);
+  }
+
+  const render = draft.render;
+  if (render !== undefined && typeof render.pboRingSize === 'number') {
+    render.pboRingSize = clampPboRingSize(render.pboRingSize);
+  }
+
+  return BandoriConfigSchema.parse(draft);
+}
+
+/** Full env pass: presets first, then fine-grained `BANDORI_*` overrides. */
+export function applyBandoriEnvironment(
+  base: BandoriConfig,
+  env: Record<string, string | undefined>,
+): BandoriConfig {
+  return applyBandoriEnv(applyBandoriPresets(base, env), env);
+}

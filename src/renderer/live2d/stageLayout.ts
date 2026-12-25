@@ -31,9 +31,9 @@ export const LOGICAL_STAGE_WIDTH = 1280;
 export const LOGICAL_STAGE_HEIGHT = 720;
 export const STAGE_ASPECT = LOGICAL_STAGE_WIDTH / LOGICAL_STAGE_HEIGHT;
 
-/** Live2D model scale multiplier from doc 03 `live2dSlotsM310`. */
-export const LIVE2D_SCALE_MULTIPLIER = 1.25;
-/** Child anchor Y ratio (0 = top, 1 = bottom) from doc 03 `live2dSlotsM310`. */
+/** Live2D model scale multiplier (1.0 = exact GBP CN waist-up framing). */
+export const LIVE2D_SCALE_MULTIPLIER = 1.0;
+/** Child anchor Y ratio (0 = top, 1 = bottom). */
 export const LIVE2D_ANCHOR_Y_RATIO = 0.5556;
 
 // ---------------------------------------------------------------------------
@@ -186,10 +186,14 @@ export function trioOffsetsForCastCount(
 // Speaker highlight + listener dimming
 // ---------------------------------------------------------------------------
 
+/**
+ * Official GBP CN keeps all onstage actors at full brightness (no dimming).
+ * Confirmed directly on `event190-01` (`full_090s.png`, `full_150s.png`).
+ */
 export const SPEAKER_BRIGHTNESS = 1;
-export const LISTENER_BRIGHTNESS = 0.78;
+export const LISTENER_BRIGHTNESS = 1;
 export const SPEAKER_ALPHA = 1;
-export const LISTENER_ALPHA = 0.9;
+export const LISTENER_ALPHA = 1;
 export const SPEAKER_Z_LIFT = 100;
 
 export const BASE_CHARACTER_Z = 20;
@@ -287,7 +291,7 @@ export function computeStageLayout(
     const depth = character.depthType ?? 0;
     const isSpeaker = speakerIds.has(character.characterId);
     const isListener = hasSpeaker && !isSpeaker;
-    const dimmed = isListener && options.dimListeners !== false;
+    const dimmed = isListener && options.dimListeners === true;
     const x = slotX(character.slot, offsetX);
     return {
       characterId: character.characterId,

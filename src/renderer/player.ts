@@ -21,7 +21,6 @@ import {
   Texture,
   type Application,
 } from 'pixi.js';
-import { getBandProfile } from '../common/bandori/bands.js';
 import { getCharacterProfile } from '../common/bandori/characters.js';
 import type {
   BridgeInitOptions,
@@ -44,13 +43,10 @@ import {
   type StageSlot,
   type StoryBeat,
   type StoryScript,
-  type TitleCardBeat,
   type TelopBeat,
-  type ChoiceBeat,
 } from '../common/storySchema.js';
 import {
   framesForSeconds,
-  msToFrameCount,
   storyFrameForVideoFrame,
   storyMillis,
   storyStepsForVideoFrame,
@@ -87,6 +83,7 @@ import {
   resolveBgmPlayback,
   sampleBlink,
   sampleBreathing,
+  slotX,
   type BgmPlaybackState,
   type StageCharacter,
   type StageLayoutEntry,
@@ -127,11 +124,11 @@ export function estimateBeatFrames(beat: StoryBeat): number {
     case 'sound':
       return framesForSeconds(beat.durationSec);
     case 'titleCard':
-      return framesForSeconds(beat.durationSec);
+      return 0;
     case 'telop':
       return framesForSeconds(beat.durationSec);
     case 'choice':
-      return framesForSeconds(beat.holdSec) + msToFrameCount(beat.enterMs);
+      return 0;
     case 'emotionIcon':
       return framesForSeconds(beat.durationSec);
     case 'camera': {
@@ -286,6 +283,10 @@ interface CastMember {
   slot: StageSlot;
   offsetX: number;
   depthType: 0 | 1;
+  moveFromSlot?: StageSlot;
+  moveFromOffsetX?: number;
+  moveStartMs?: number;
+  moveDurationMs?: number;
 }
 
 interface BackgroundCrossfade {
@@ -557,9 +558,8 @@ export class StoryPlayer implements RenderDriver {
     this.totalStoryFrames = estimateStoryFrames(story);
     this.totalVideoFrames = 0;
     this.overlay.hideDialogue();
-    this.overlay.hideChoices();
-    this.overlay.hideTitleCard();
     this.overlay.hideTelop();
+    this.overlay.setFlashbackLetterbox(false);
     this.overlay.clearEmotionIcon();
 
     this.enterBeat(0);
@@ -704,13 +704,10 @@ export class StoryPlayer implements RenderDriver {
         }
         break;
       case 'titleCard':
-        this.overlay.hideTitleCard();
+      case 'choice':
         break;
       case 'telop':
         this.overlay.hideTelop();
-        break;
-      case 'choice':
-        this.overlay.hideChoices();
         break;
       case 'emotionIcon':
         this.activeEmotion = null;
@@ -725,7 +722,7 @@ export class StoryPlayer implements RenderDriver {
     const nowMs = this.clock.nowMs;
     switch (beat.kind) {
       case 'say':
-        this.startSayBeat(beat, nowMs);
+        this.startSayBeat(beat);
         break;
       case 'layout':
         this.startLayoutBeat(beat);
@@ -739,13 +736,11 @@ export class StoryPlayer implements RenderDriver {
         this.startSoundBeat(beat);
         break;
       case 'titleCard':
-        this.startTitleCardBeat(beat);
+      case 'choice':
+        // Excluded in authentic BanG Dream! CN playback.
         break;
       case 'telop':
         this.startTelopBeat(beat);
-        break;
-      case 'choice':
-        this.startChoiceBeat(beat);
         break;
       case 'emotionIcon':
         this.startEmotionIconBeat(beat);
@@ -758,7 +753,7 @@ export class StoryPlayer implements RenderDriver {
     }
   }
 
-  private startSayBeat(beat: SayBeat, nowMs: number): void {
+  private startSayBeat(beat: SayBeat): void {
     this.currentSpeakerId = beat.speakerId;
     this.currentSpeakerIds =
       beat.speakerId === DUO_SPEAKER_ID
@@ -781,15 +776,6 @@ export class StoryPlayer implements RenderDriver {
 
     this.refreshStageLayout();
 
-    const bandId =
-      beat.speakerId > 0 && beat.speakerId !== DUO_SPEAKER_ID
-        ? getCharacterProfile(beat.speakerId)?.bandId
-        : undefined;
-    if (bandId !== undefined) {
-      const profile = getBandProfile(bandId);
-      this.overlay.setBandAccent(profile?.bandId ?? bandId);
-    }
-
     this.dialogueVisible = !beat.hideWindowOnStart;
     if (this.dialogueVisible) {
       this.overlay.renderDialogue({
@@ -798,9 +784,6 @@ export class StoryPlayer implements RenderDriver {
         body: beat.body,
         visibleChars: 0,
         lipSyncMode: beat.lipSyncMode,
-        waiting: false,
-        bandId: bandId ?? 45,
-        nowMs,
       });
     } else {
       this.overlay.hideDialogue();
@@ -814,15 +797,23 @@ export class StoryPlayer implements RenderDriver {
         if (beat.motionName) this.live2d.playMotion(beat.characterId, beat.motionName, 0);
         if (beat.expressionName) this.live2d.setExpression(beat.characterId, beat.expressionName);
         break;
-      case 1: // move (slide)
+      case 1: {
+        // move (smooth slide interpolated in updateVisuals)
         this.ensureCastMember(beat);
+        const existing = this.cast.get(beat.characterId)!;
+        const speedMs = beat.moveSpeedType === 2 ? 220 : beat.moveSpeedType === 1 ? 360 : 480;
         this.cast.set(beat.characterId, {
           characterId: beat.characterId,
           slot: beat.sideTo,
           offsetX: beat.sideToOffsetX,
           depthType: beat.depthType,
+          moveFromSlot: existing.slot,
+          moveFromOffsetX: existing.offsetX,
+          moveStartMs: this.clock.nowMs,
+          moveDurationMs: speedMs,
         });
         break;
+      }
       case 2: // appear
         this.cast.set(beat.characterId, {
           characterId: beat.characterId,
@@ -879,18 +870,6 @@ export class StoryPlayer implements RenderDriver {
     }
   }
 
-  private startTitleCardBeat(beat: TitleCardBeat): void {
-    this.overlay.renderTitleCard({
-      visible: true,
-      title: beat.title,
-      subtitle: beat.subtitle,
-      style: beat.style,
-      themeColor: beat.themeColor,
-      elapsedMs: 0,
-      durationSec: beat.durationSec,
-    });
-  }
-
   private startTelopBeat(beat: TelopBeat): void {
     this.overlay.renderTelop({
       visible: true,
@@ -899,16 +878,6 @@ export class StoryPlayer implements RenderDriver {
       position: beat.position,
       elapsedMs: 0,
       durationSec: beat.durationSec,
-    });
-  }
-
-  private startChoiceBeat(beat: ChoiceBeat): void {
-    this.overlay.renderChoices({
-      labels: beat.options.map((option) => option.label),
-      selectedIndex: beat.selectedIndex,
-      enterMs: beat.enterMs,
-      elapsedMs: 0,
-      visible: true,
     });
   }
 
@@ -1028,7 +997,8 @@ export class StoryPlayer implements RenderDriver {
     this.lastEffectSample = fx;
     this.blackRect.alpha = fx.blackAlpha;
     this.whiteRect.alpha = fx.whiteAlpha;
-    this.flashbackRect.alpha = 0.32 * fx.flashbackAmount;
+    this.flashbackRect.alpha = 0.34 * fx.flashbackAmount;
+    this.overlay.setFlashbackLetterbox(fx.flashbackAmount > 0.05);
 
     const camFrame = this.camera.sample(nowMs);
     this.lastCameraFrame = camFrame;
@@ -1040,6 +1010,31 @@ export class StoryPlayer implements RenderDriver {
       : '';
 
     this.updateBackgroundCrossfade(fx);
+
+    // Smooth horizontal sliding for active `layoutType === 1` moves.
+    for (const member of this.cast.values()) {
+      if (
+        member.moveFromSlot !== undefined &&
+        member.moveStartMs !== undefined &&
+        member.moveDurationMs !== undefined
+      ) {
+        const t = Math.max(0, Math.min(1, (nowMs - member.moveStartMs) / member.moveDurationMs));
+        const eased = 1 - (1 - t) ** 3;
+        const fromX = slotX(member.moveFromSlot, member.moveFromOffsetX ?? 0);
+        const toX = slotX(member.slot, member.offsetX);
+        const actor = this.live2d.get(member.characterId);
+        if (actor !== undefined) {
+          actor.baseX = fromX + (toX - fromX) * eased;
+          actor.model.x = actor.baseX;
+        }
+        if (t >= 1) {
+          delete member.moveFromSlot;
+          delete member.moveFromOffsetX;
+          delete member.moveStartMs;
+          delete member.moveDurationMs;
+        }
+      }
+    }
 
     const story = this.story;
     const beat = story?.beats[this.beatIndex];
@@ -1053,7 +1048,6 @@ export class StoryPlayer implements RenderDriver {
       );
       this.overlay.setTypewriterChars(visibleChars);
       const waiting = visibleChars >= beat.body.length;
-      this.overlay.setWaiting(waiting, nowMs);
       const speakerIds =
         this.currentSpeakerIds.length > 0 ? this.currentSpeakerIds : [this.currentSpeakerId];
       for (const id of speakerIds) {
@@ -1062,20 +1056,6 @@ export class StoryPlayer implements RenderDriver {
           beat.lipSyncMode === 1 && !waiting ? pseudoLipSyncRms(nowMs, beat.speakerId || id) : 0;
         this.live2d.setLipSync(id, beat.lipSyncMode, mouthOpenValue(beat.lipSyncMode, rms));
       }
-    }
-
-    if (beat?.kind === 'titleCard') {
-      this.overlay.renderTitleCard({
-        visible: true,
-        title: beat.title,
-        subtitle: beat.subtitle,
-        style: beat.style,
-        themeColor: beat.themeColor,
-        elapsedMs,
-        durationSec: beat.durationSec,
-      });
-    } else if (fx.telop === null && beat?.kind !== 'telop') {
-      // no-op: keep whatever the effect telop rendered below
     }
 
     if (beat?.kind === 'telop') {
@@ -1091,22 +1071,12 @@ export class StoryPlayer implements RenderDriver {
       this.overlay.renderTelop({
         visible: true,
         text: fx.telop.text,
-        position: 'top-left',
+        position: 'center',
         elapsedMs: fx.telop.progress * TIMINGS_MS.telopDefault,
         durationSec: TIMINGS_MS.telopDefault / 1000,
       });
     } else {
       this.overlay.hideTelop();
-    }
-
-    if (beat?.kind === 'choice') {
-      this.overlay.renderChoices({
-        labels: beat.options.map((option) => option.label),
-        selectedIndex: beat.selectedIndex,
-        enterMs: beat.enterMs,
-        elapsedMs,
-        visible: true,
-      });
     }
 
     if (this.activeEmotion !== null) {

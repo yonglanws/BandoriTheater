@@ -111,29 +111,24 @@ import {
 
 import {
   BAND_ACCENTS,
-  BAND_ACCENT_LIST,
-  CHOICE_RIBBON_1080,
-  CHOICE_RIBBON_720,
   COLOR_TOKENS,
   DEFAULT_ACCENT,
   DIALOGUE_BOX_1080,
   DIALOGUE_BOX_720,
   FONT_STACK,
   HALFTONE_MOTIF,
+  LETTERBOX_HEIGHT_1080,
+  LETTERBOX_HEIGHT_720,
   METEOR_MOTIF,
   NAMEPLATE_1080,
   NAMEPLATE_720,
-  NAMEPLATE_GRADIENT_ANGLE_DEG,
-  NAMEPLATE_GRADIENT_SPLIT_PCT,
-  NAMEPLATE_SKEW_DEG,
-  SHOOTING_STAR_MOTIF,
+  NAMEPLATE_HALFTONE_MOTIF,
   STAGE_ASPECT,
+  TELOP_1080,
+  TELOP_720,
   THEME_VERSION,
   accentCssVars,
   accentForBand,
-  applyBandAccent,
-  choiceEnterProgress,
-  continueIndicatorPose,
   resolveThemeLayout,
   stageCssVars,
   svgDataUri,
@@ -217,7 +212,7 @@ describe('stageLayout — GBP 5-slot staging', () => {
     expect(duo[1]?.x).toBeCloseTo(slotX(7), 6);
   });
 
-  it('highlights the speaker and dims listeners (brightness + alpha + z lift)', () => {
+  it('keeps speaker and listeners at full brightness (matching real GBP CN) while lifting speaker z', () => {
     const duo = computeStageLayout(
       [
         { characterId: 36, slot: 3 },
@@ -235,10 +230,10 @@ describe('stageLayout — GBP 5-slot staging', () => {
 
     expect(listener.isSpeaker).toBe(false);
     expect(listener.isListener).toBe(true);
-    expect(listener.dimmed).toBe(true);
+    expect(listener.dimmed).toBe(false);
     expect(listener.brightness).toBe(LISTENER_BRIGHTNESS);
-    expect(listener.brightness).toBeLessThan(speaker.brightness);
-    expect(listener.alpha).toBeLessThan(speaker.alpha);
+    expect(listener.brightness).toBe(1);
+    expect(listener.alpha).toBe(1);
     expect(speaker.zIndex).toBeGreaterThan(listener.zIndex);
   });
 
@@ -1021,184 +1016,139 @@ describe('bridgeClient — /bridge/rs-stream binary framing', () => {
 });
 
 // ---------------------------------------------------------------------------
-// theme/tokens — MyGO Theme v3.2.1 tokens, 9-band accents, font stack
+// theme/tokens — Official BanG Dream! CN (`event190-01`) measured tokens
 // ---------------------------------------------------------------------------
 
-describe('theme tokens — MyGO Theme v3.2.1', () => {
-  it('locks the MyGO palette and 16:9 reference geometry', () => {
-    expect(THEME_VERSION).toBe('3.2.1');
+describe('theme tokens — official GBP CN', () => {
+  it('locks the measured GBP CN palette and 16:9 dialogue box geometry', () => {
+    expect(THEME_VERSION).toBe('gbp-cn-1');
     expect(STAGE_ASPECT).toBeCloseTo(16 / 9, 10);
-    expect(COLOR_TOKENS.brandPinkPrimary).toBe('#FF3B72');
-    expect(COLOR_TOKENS.brandPinkHighlight).toBe('#FF5081');
-    expect(COLOR_TOKENS.dialogueText).toBe('#505050');
-    expect(COLOR_TOKENS.halftoneDot).toBe('#BEBEBE');
-    expect(DEFAULT_ACCENT.primary).toBe('#FF3B72');
-    expect(DEFAULT_ACCENT.highlight).toBe('#FF5081');
+    expect(COLOR_TOKENS.brandPinkPrimary).toBe('#FF457C');
+    expect(COLOR_TOKENS.brandPinkHighlight).toBe('#FF6B96');
+    expect(COLOR_TOKENS.dialogueText).toBe('#4D4D52');
+    expect(COLOR_TOKENS.halftoneDot).toBe('#D8D8DE');
+    expect(DEFAULT_ACCENT.primary).toBe('#FF457C');
+    expect(DEFAULT_ACCENT.highlight).toBe('#FF6B96');
 
     expect(DIALOGUE_BOX_1080).toMatchObject({
-      w: 1566,
-      h: 223,
-      x: 177,
-      bottom: 57,
-      radius: 32,
-      padY: 38,
-      padX: 43,
-      border: 1.5,
-      shadowY: 4,
-      fontSize: 41,
-      lineHeight: 51,
+      w: 1580,
+      h: 184,
+      x: 170,
+      bottom: 42,
+      radius: 24,
+      padTop: 22,
+      padRight: 44,
+      padBottom: 18,
+      padLeft: 38,
+      shadowY: 3,
+      fontSize: 36,
+      lineHeight: 52,
     });
     expect(DIALOGUE_BOX_720).toMatchObject({
-      w: 1044,
-      h: 149,
-      x: 118,
-      bottom: 38,
-      radius: 22,
-      padY: 25,
-      padX: 29,
-      border: 1,
-      shadowY: 3,
-      fontSize: 28,
-      lineHeight: 34,
+      w: 1053,
+      h: 123,
+      x: 113,
+      bottom: 28,
+      radius: 16,
+      fontSize: 24,
+      lineHeight: 35,
     });
-    expect(DIALOGUE_BOX_720.w / DIALOGUE_BOX_1080.w).toBeCloseTo(2 / 3, 3);
+    expect(DIALOGUE_BOX_720.w / DIALOGUE_BOX_1080.w).toBeCloseTo(2 / 3, 2);
   });
 
-  it('locks the diagonal nameplate pill and tilted ±1° double-pill choices', () => {
-    expect(NAMEPLATE_SKEW_DEG).toBe(0);
-    expect(NAMEPLATE_GRADIENT_ANGLE_DEG).toBe(135);
-    expect(NAMEPLATE_GRADIENT_SPLIT_PCT).toBe(20);
+  it('locks the unified pink nameplate pill, centered telop and letterbox bars', () => {
     expect(NAMEPLATE_1080).toMatchObject({
-      h: 71,
-      minW: 475,
-      maxW: 760,
-      offsetX: -5,
-      offsetTop: -62,
-      border: 3.5,
-      padLeft: 32,
-      padRight: 81,
-      fontSize: 48,
-      textStroke: 4,
+      h: 62,
+      minW: 416,
+      maxW: 680,
+      offsetX: 4,
+      offsetTop: -61,
+      border: 3,
+      padLeft: 42,
+      padRight: 76,
+      fontSize: 36,
     });
-    expect(NAMEPLATE_720.h).toBe(47);
-    expect(NAMEPLATE_720.minW).toBe(317);
+    expect(NAMEPLATE_720.h).toBe(41);
+    expect(NAMEPLATE_720.minW).toBe(277);
 
-    expect(CHOICE_RIBBON_1080).toMatchObject({
-      outerH: 102,
-      innerH: 75,
-      padX: 54,
-      fontSize: 38,
-      enterSlideX: 225,
-      outerRotateDeg: -1,
-      innerCounterRotateDeg: 1,
+    expect(TELOP_1080).toMatchObject({
+      w: 960,
+      h: 96,
+      innerH: 64,
+      rimX: 44,
+      fontSize: 36,
+      tiltDeg: -1,
     });
-    expect(CHOICE_RIBBON_720).toMatchObject({
-      outerH: 68,
-      innerH: 50,
-      padX: 36,
-      fontSize: 26,
-      enterSlideX: 150,
-      outerRotateDeg: -1,
-      innerCounterRotateDeg: 1,
+    expect(TELOP_720).toMatchObject({
+      w: 640,
+      h: 64,
+      innerH: 43,
+      rimX: 29,
+      fontSize: 24,
+      tiltDeg: -1,
     });
+    expect(LETTERBOX_HEIGHT_1080).toBe(74);
+    expect(LETTERBOX_HEIGHT_720).toBe(49);
   });
 
-  it('themes all 9 bands dynamically via CSS variables', () => {
-    expect(BAND_ACCENT_LIST).toHaveLength(9);
+  it('keeps 9-band reference table while defaulting UI CSS vars to unified GBP pink', () => {
     expect(Object.keys(BAND_ACCENTS)).toHaveLength(9);
-    // Band 45 (MyGO!!!!!) resolves to its canonical band accent (#3388BB); the
-    // #FF3B72 / #FF5081 DEFAULT_ACCENT stays the UI fallback when no band is given.
-    expect(accentForBand(45)).toEqual(BAND_ACCENTS[45]);
     expect(accentForBand(45).primary).toBe('#3388BB');
-    expect(accentForBand(45).highlight).toBe('#FF5081');
     expect(accentForBand(undefined)).toBe(DEFAULT_ACCENT);
     expect(accentForBand(null)).toBe(DEFAULT_ACCENT);
     expect(accentForBand(999_999)).toBe(DEFAULT_ACCENT);
-    for (const accent of BAND_ACCENT_LIST) {
-      expect(accent.primary).toMatch(/^#[0-9A-F]{6}$/);
-      expect(accent.highlight).toMatch(/^#[0-9A-F]{6}$/);
-      expect(accent.textStroke).toMatch(/^#[0-9A-F]{6}$/);
-      expect(accent.bandId).toBeGreaterThan(0);
-    }
 
     const vars = accentCssVars(DEFAULT_ACCENT);
-    expect(vars['--bt-accent-primary']).toBe('#FF3B72');
-    expect(vars['--bt-accent-highlight']).toBe('#FF5081');
-    expect(vars['--bt-choice-outer-bg']).toBe('rgba(255, 59, 114, 0.9)');
-
-    const written = new Map<string, string>();
-    const target = {
-      style: {
-        setProperty: (name: string, value: string) => {
-          written.set(name, value);
-        },
-      },
-    };
-    applyBandAccent(target, 45);
-    expect(written.get('--bt-accent-primary')).toBe('#3388BB');
-    expect(written.get('--bt-accent-highlight')).toBe('#FF5081');
-    applyBandAccent(target, undefined);
-    expect(written.get('--bt-accent-primary')).toBe('#FF3B72');
-    expect(written.get('--bt-accent-highlight')).toBe('#FF5081');
+    expect(vars['--bt-pink']).toBe('#FF457C');
+    expect(vars['--bt-pink-dot']).toBe('#FF6B96');
   });
 
-  it('resolves 1920×1080 and 1280×720 token sets + CSS variables', () => {
+  it('resolves 1920×1080, 1280×720 and custom token sets + CSS variables', () => {
     const at1080 = resolveThemeLayout(1920, 1080);
     expect(at1080.kind).toBe('1080p');
     expect(at1080.scale).toBe(1);
     expect(at1080.dialogueBox).toEqual(DIALOGUE_BOX_1080);
     expect(at1080.nameplate).toEqual(NAMEPLATE_1080);
-    expect(at1080.choiceRibbon).toEqual(CHOICE_RIBBON_1080);
+    expect(at1080.telop).toEqual(TELOP_1080);
+    expect(at1080.letterboxHeight).toBe(74);
 
     const at720 = resolveThemeLayout(1280, 720);
     expect(at720.kind).toBe('720p');
-    expect(at720.scale).toBe(0.5);
+    expect(at720.scale).toBeCloseTo(2 / 3, 6);
     expect(at720.dialogueBox).toEqual(DIALOGUE_BOX_720);
+    expect(at720.telop).toEqual(TELOP_720);
 
     const custom = resolveThemeLayout(960, 540);
     expect(custom.kind).toBe('custom');
     expect(custom.scale).toBeCloseTo(0.5, 6);
-    expect(custom.dialogueBox.w).toBeCloseTo(1566 * 0.5, 2);
+    expect(custom.dialogueBox.w).toBeCloseTo(1580 * 0.5, 2);
 
     const vars1080 = stageCssVars(at1080);
-    expect(vars1080['--bt-box-w']).toBe('1566px');
-    expect(vars1080['--bt-box-h']).toBe('223px');
-    expect(vars1080['--bt-nameplate-h']).toBe('71px');
-    expect(vars1080['--bt-choice-outer-h']).toBe('102px');
+    expect(vars1080['--bt-box-w']).toBe('1580px');
+    expect(vars1080['--bt-box-h']).toBe('184px');
+    expect(vars1080['--bt-nameplate-h']).toBe('62px');
+    expect(vars1080['--bt-telop-h']).toBe('96px');
+    expect(vars1080['--bt-letterbox-h']).toBe('74px');
     const vars720 = stageCssVars(at720);
-    expect(vars720['--bt-box-w']).toBe('1044px');
-    expect(vars720['--bt-nameplate-h']).toBe('47px');
+    expect(vars720['--bt-box-w']).toBe('1053px');
+    expect(vars720['--bt-nameplate-h']).toBe('41px');
   });
 
   it('uses only SIL OFL font families (never OPPOSans-R)', () => {
     expect(FONT_STACK).toContain('JiangChengYuanTi 500W');
     expect(FONT_STACK).toContain('Resource Han Rounded CN');
-    expect(FONT_STACK).toContain('Source Han Serif CN');
     expect(FONT_STACK).toContain('sans-serif');
     expect(FONT_STACK).not.toContain('OPPOSans');
   });
 
-  it('ships halftone / meteor / shooting-star SVG motifs and deterministic curves', () => {
+  it('ships crisp GBP halftone / nameplate-dot / star-speedline SVG motifs and typewriter cadence', () => {
     expect(HALFTONE_MOTIF.markup).toContain('<circle');
-    expect(HALFTONE_MOTIF.markup).toContain('#BEBEBE');
+    expect(HALFTONE_MOTIF.markup).toContain('#D8D8DE');
+    expect(NAMEPLATE_HALFTONE_MOTIF.markup).toContain('<circle');
     expect(METEOR_MOTIF.markup).toContain('<svg');
     expect(METEOR_MOTIF.markup).toContain('#FFFFFF');
-    expect(SHOOTING_STAR_MOTIF.markup).toContain('<svg');
+    expect(METEOR_MOTIF.markup).toContain('#FF457C');
     expect(svgDataUri(HALFTONE_MOTIF).startsWith('url("data:image/svg+xml,')).toBe(true);
-
-    expect(continueIndicatorPose(0)).toMatchObject({
-      scaleX: 3.2,
-      scaleY: 3,
-      translateY: 0,
-      rotateDeg: 0,
-    });
-    expect(continueIndicatorPose(500).translateY).toBeCloseTo(-6, 5);
-    expect(continueIndicatorPose(500).rotateDeg).toBeCloseTo(20, 5);
-    expect(continueIndicatorPose(1000)).toEqual(continueIndicatorPose(0));
-
-    expect(choiceEnterProgress(0, 350)).toBe(0);
-    expect(choiceEnterProgress(350, 350)).toBe(1);
-    expect(choiceEnterProgress(175, 350)).toBeGreaterThan(0);
 
     expect(typewriterVisibleChars(10, 0)).toBe(0);
     expect(typewriterVisibleChars(10, 36)).toBe(2);

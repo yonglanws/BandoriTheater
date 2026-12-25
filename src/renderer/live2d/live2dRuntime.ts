@@ -342,6 +342,8 @@ export interface Live2dActorState {
   brightness: number;
   dimFilter?: { matrix: number[] } | null;
   hookAttached?: boolean;
+  lastMotionGroup?: string;
+  lastExpressionName?: string;
 }
 
 export interface Live2dFrameDrive {
@@ -551,21 +553,23 @@ export class Live2dStageRuntime {
       visibleIds.add(entry.characterId);
       const actor = this.actors.get(entry.characterId);
       if (actor === undefined) continue;
-      // Fit real Live2D models to logical stage height so raw canvas sizes (e.g. 1600px) stay framed.
+      // Exact official GBP CN waist-up framing (calibrated against event190-01):
+      // scale 1.32× matches real Rui/Tae/Kasumi torso span (497 px vs 494 px @ 720p);
+      // baseY = -42 lifts crown to ~2.5–12% H and belt line right above the dialogue box (~71–74% H).
       let fittedScale = entry.scale;
       if (!actor.placeholder) {
         const internal = actor.model.internalModel as
           { originalHeight?: number; height?: number } | undefined;
         const rawHeight = internal?.originalHeight || internal?.height || 0;
         if (rawHeight > 0) {
-          fittedScale = (720 * 1.38 * entry.scale) / rawHeight;
+          fittedScale = (720 * 1.32 * entry.scale) / rawHeight;
         }
         const anchor = (actor.model as unknown as { anchor?: { set(x: number, y: number): void } })
           .anchor;
-        anchor?.set?.(0.5, 0.5);
+        anchor?.set?.(0.5, 0.0);
       }
       actor.baseX = entry.x;
-      actor.baseY = actor.placeholder ? entry.y : entry.y - 110;
+      actor.baseY = actor.placeholder ? entry.y : -42;
       actor.baseScale = fittedScale;
       actor.alpha = entry.alpha;
       actor.brightness = entry.brightness;
@@ -615,23 +619,37 @@ export class Live2dStageRuntime {
     }
   }
 
-  /** Play a motion group on a loaded model (no-op for placeholders). */
-  playMotion(characterId: number, group: string, index = 0): void {
+  /**
+   * Play a motion group on a loaded model (no-op for placeholders).
+   * Uses `MotionPriority.FORCE` (3) so new gestures actually preempt an active
+   * `NORMAL` clip, while deduping identical consecutive requests (`layout` -> `say`).
+   */
+  playMotion(characterId: number, group: string, index = 0, force = false): void {
     const actor = this.actors.get(characterId);
-    if (actor === undefined) return;
+    if (actor === undefined || group.length === 0) return;
+    if (!force && actor.lastMotionGroup === group) return;
+    actor.lastMotionGroup = group;
     try {
-      actor.model.motion?.(group, index);
+      const m = actor.model.motion?.(group, index, 3);
+      if (m && typeof (m as Promise<unknown>).catch === 'function') {
+        void (m as Promise<unknown>).catch(() => undefined);
+      }
     } catch {
       // Missing motion groups are non-fatal.
     }
   }
 
-  /** Apply an expression (no-op for placeholders). */
-  setExpression(characterId: number, expression: string): void {
+  /** Apply an expression (no-op for placeholders; dedups identical active clip). */
+  setExpression(characterId: number, expression: string, force = false): void {
     const actor = this.actors.get(characterId);
-    if (actor === undefined) return;
+    if (actor === undefined || expression.length === 0) return;
+    if (!force && actor.lastExpressionName === expression) return;
+    actor.lastExpressionName = expression;
     try {
-      actor.model.expression?.(expression);
+      const e = actor.model.expression?.(expression);
+      if (e && typeof (e as Promise<unknown>).catch === 'function') {
+        void (e as Promise<unknown>).catch(() => undefined);
+      }
     } catch {
       // Missing expression names are non-fatal.
     }

@@ -765,7 +765,9 @@ describe('ttsClient helpers + silent fallback', () => {
       baseUrl: 'http://localhost:8080',
     });
     expect(irodori?.url).toBe('http://localhost:8080/v1/audio/speech');
-    expect(irodori?.body['ref_wav']).toBe('/voices/tomori.wav');
+    expect((irodori?.body['irodori'] as Record<string, unknown>)['ref_wav']).toBe(
+      '/voices/tomori.wav',
+    );
 
     expect(
       buildTtsRequestPayload(request, { ...DEFAULT_CONFIG.tts, provider: 'none', baseUrl: '' }),
@@ -1029,7 +1031,7 @@ describe('bangOneshotRegistry (35-char main120_cap7)', () => {
       },
       { ...DEFAULT_CONFIG.tts, provider: 'irodori', baseUrl: 'http://127.0.0.1:9999' },
     );
-    expect(payload?.body).toMatchObject({
+    expect(payload?.body['irodori']).toMatchObject({
       ref_wav: '/ref/main.wav',
       num_steps: 24,
       cfg_scale_speaker: 7,

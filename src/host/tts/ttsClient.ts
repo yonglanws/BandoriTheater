@@ -327,24 +327,26 @@ export function buildTtsRequestPayload(
       input: request.text,
       response_format: 'wav',
       speed,
-      ref_wav: refWav,
-      ref_wavs: request.voice?.refWavs ?? [],
-      lora_adapter: request.voice?.loraAdapter ?? '',
-      caption,
-      speaker_kv_scale: request.voice?.speakerKvScale ?? IRODORI_SPEAKER_KV_SCALE,
-      speaker_kv_min_t: IRODORI_SPEAKER_KV_MIN_T,
-      ...(request.voice?.numSteps !== undefined ? { num_steps: request.voice.numSteps } : {}),
-      ...(request.voice?.cfgScaleSpeaker !== undefined
-        ? { cfg_scale_speaker: request.voice.cfgScaleSpeaker }
-        : {}),
-      ...(request.voice?.cfgScaleCaption !== undefined
-        ? { cfg_scale_caption: request.voice.cfgScaleCaption }
-        : {}),
-      ...(request.voice?.cfgScaleText !== undefined
-        ? { cfg_scale_text: request.voice.cfgScaleText }
-        : {}),
-      special_scene: request.specialScene === true,
-      timbre_lock: config.timbreLockMode,
+      irodori: {
+        ref_wav: refWav,
+        ...(request.voice?.refWavs && request.voice.refWavs.length > 0
+          ? { ref_wavs: request.voice.refWavs }
+          : {}),
+        ...(request.voice?.loraAdapter ? { lora_adapter: request.voice.loraAdapter } : {}),
+        caption,
+        speaker_kv_scale: request.voice?.speakerKvScale ?? IRODORI_SPEAKER_KV_SCALE,
+        speaker_kv_min_t: IRODORI_SPEAKER_KV_MIN_T,
+        ...(request.voice?.numSteps !== undefined ? { num_steps: request.voice.numSteps } : {}),
+        ...(request.voice?.cfgScaleSpeaker !== undefined
+          ? { cfg_scale_speaker: request.voice.cfgScaleSpeaker }
+          : {}),
+        ...(request.voice?.cfgScaleCaption !== undefined
+          ? { cfg_scale_caption: request.voice.cfgScaleCaption }
+          : {}),
+        ...(request.voice?.cfgScaleText !== undefined
+          ? { cfg_scale_text: request.voice.cfgScaleText }
+          : {}),
+      },
     },
   };
 }

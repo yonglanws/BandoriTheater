@@ -151,10 +151,10 @@ export function estimateStoryFrames(story: StoryScript): number {
 /** Deterministic gentle syllable-like voice-RMS envelope for lip-sync mode 1. */
 export function pseudoLipSyncRms(nowMs: number, seed = 1): number {
   const phase = (seed % 17) * 0.7;
-  const syllable = 0.5 + 0.5 * Math.sin(nowMs * 0.009 + phase);
-  const cadence = 0.6 + 0.4 * Math.sin(nowMs * 0.0034 + phase * 1.3);
-  const pause = Math.sin(nowMs * 0.0019 + phase * 0.5) > -0.72 ? 1 : 0.08;
-  return Math.max(0, Math.min(0.62, syllable * cadence * pause));
+  const syllable = 0.5 + 0.5 * Math.sin(nowMs * 0.0075 + phase);
+  const cadence = 0.6 + 0.4 * Math.sin(nowMs * 0.003 + phase * 1.3);
+  const pause = Math.sin(nowMs * 0.0018 + phase * 0.5) > -0.72 ? 1 : 0.06;
+  return Math.max(0, Math.min(0.56, syllable * cadence * pause));
 }
 
 /** Collect every character id referenced anywhere in the script. */
@@ -328,6 +328,7 @@ export class StoryPlayer implements RenderDriver {
   private resolvedAssets: ResolvedAssetMap | null = null;
   private readonly cast = new Map<number, CastMember>();
   private readonly fadeComposites = new Map<number, { rt: RenderTexture; sprite: Sprite }>();
+  private readonly voiceEnvelopes = new Map<string, { fps: number; rms: number[] }>();
   private readonly backgroundTextures = new Map<string, Texture>();
   private backgroundAssetById = new Map<string, ResolvedBackgroundAsset>();
   private currentBackgroundId = '';
@@ -859,7 +860,7 @@ export class StoryPlayer implements RenderDriver {
         break;
       case 3: // hide (smooth fade-out before hiding)
         this.cast.delete(beat.characterId);
-        this.live2d.beginFadeOut(beat.characterId, this.clock.nowMs, 240);
+        this.live2d.beginFadeOut(beat.characterId, this.clock.nowMs, TIMINGS_MS.figExit);
         if (beat.characterId === this.currentSpeakerId || this.cast.size === 0) {
           this.dialogueVisible = false;
           this.overlay.hideDialogue();
@@ -1088,10 +1089,18 @@ export class StoryPlayer implements RenderDriver {
       const waiting = visibleChars >= beat.body.length;
       const speakerIds =
         this.currentSpeakerIds.length > 0 ? this.currentSpeakerIds : [this.currentSpeakerId];
+      const env = this.voiceEnvelopes.get(beat.id);
       for (const id of speakerIds) {
         if (id <= 0) continue;
-        const rms =
-          beat.lipSyncMode === 1 && !waiting ? pseudoLipSyncRms(nowMs, beat.speakerId || id) : 0;
+        let rms = 0;
+        if (beat.lipSyncMode === 1) {
+          if (env !== undefined && env.fps > 0 && env.rms.length > 0) {
+            const idx = Math.floor((elapsedMs / 1000) * env.fps);
+            rms = idx >= 0 && idx < env.rms.length ? (env.rms[idx] ?? 0) : 0;
+          } else if (!waiting) {
+            rms = pseudoLipSyncRms(nowMs, beat.speakerId || id);
+          }
+        }
         this.live2d.setLipSync(id, beat.lipSyncMode, mouthOpenValue(beat.lipSyncMode, rms));
       }
     }
@@ -1484,6 +1493,14 @@ export class StoryPlayer implements RenderDriver {
     this.overlay.destroy();
     this.clock.reset(0);
     this.phase = 'disposed';
+  }
+
+  /** Register optional real-audio RMS envelopes keyed by `say` beat id for lip-sync. */
+  setVoiceEnvelopes(envelopes: Record<string, { fps: number; rms: number[] }>): void {
+    this.voiceEnvelopes.clear();
+    for (const [beatId, env] of Object.entries(envelopes)) {
+      this.voiceEnvelopes.set(beatId, env);
+    }
   }
 
   /** Expose the live 2D runtime for preview / debugging hooks. */

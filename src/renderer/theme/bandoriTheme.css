@@ -35,7 +35,7 @@
   --bt-nameplate-min-w: 340px;
   --bt-nameplate-max-w: 620px;
   --bt-nameplate-offset-x: 0px;
-  --bt-nameplate-offset-top: -62px;
+  --bt-nameplate-offset-top: -61px;
   --bt-nameplate-border: 3px;
   --bt-nameplate-pad-left: 38px;
   --bt-nameplate-pad-right: 36px;
@@ -45,7 +45,7 @@
   --bt-telop-h: 100px;
   --bt-telop-inner-h: 68px;
   --bt-telop-rim-x: 38px;
-  --bt-telop-font-size: 38px;
+  --bt-telop-font-size: 40px;
   --bt-letterbox-h: 74px;
 
   /* SIL OFL 1.1 rounded CJK stack (OPPOSans-R deliberately absent). */
@@ -54,7 +54,7 @@
     'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Hiragino Sans', sans-serif;
 
   --bt-motif-halftone: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='48' viewBox='0 0 56 48'%3E%3Ccircle cx='14' cy='12' r='5.6' fill='%23C0C0C8'/%3E%3Ccircle cx='42' cy='36' r='5.6' fill='%23C0C0C8'/%3E%3C/svg%3E");
-  --bt-motif-nameplate-dots: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='36' viewBox='0 0 44 36'%3E%3Ccircle cx='11' cy='9' r='5.2' fill='rgba(255,255,255,0.28)'/%3E%3Ccircle cx='33' cy='27' r='5.2' fill='rgba(255,255,255,0.28)'/%3E%3C/svg%3E");
+  --bt-motif-nameplate-dots: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='36' viewBox='0 0 44 36'%3E%3Ccircle cx='11' cy='9' r='5.2' fill='rgba(255,255,255,0.30)'/%3E%3Ccircle cx='33' cy='27' r='5.2' fill='rgba(255,255,255,0.30)'/%3E%3C/svg%3E");
   --bt-motif-meteor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 78 68'%3E%3Cpath d='M0 2.5 H68 C71.5 2.5 73 5.5 70 9 L22 62.5 H0 Z' fill='%23FF3B76'/%3E%3Cpath d='M0 1.5 H68 C72 1.5 73.5 4.8 70.5 8.5 L22 62.5 H0' fill='none' stroke='%23FFFFFF' stroke-width='3.2' stroke-linejoin='round'/%3E%3Cg stroke='%23FFFFFF' stroke-width='3.2' stroke-linecap='round'%3E%3Cline x1='61' y1='3' x2='14' y2='57'/%3E%3Cline x1='50' y1='3' x2='5' y2='54'/%3E%3C/g%3E%3Cpath d='M18 33 L22.7 43.2 L33.8 44.6 L25.6 52.1 L27.8 63 L18 57.3 L8.2 63 L10.4 52.1 L2.2 44.6 L13.3 43.2 Z' fill='%23FF3B76' stroke='%23FFFFFF' stroke-width='3.2' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
@@ -213,6 +213,7 @@
   line-height: 1;
   font-weight: 600;
   color: var(--bt-nameplate-text);
+  text-shadow: 0 1px 2px rgba(180, 20, 70, 0.18);
   white-space: nowrap;
   z-index: 2;
 }
@@ -276,7 +277,7 @@
   background-image: var(--bt-motif-halftone);
   background-size: 32px 28px;
   background-repeat: repeat;
-  opacity: 0.34;
+  opacity: 0.45;
   -webkit-mask-image: linear-gradient(125deg, transparent 36%, #000000 88%);
   mask-image: linear-gradient(125deg, transparent 36%, #000000 88%);
   pointer-events: none;

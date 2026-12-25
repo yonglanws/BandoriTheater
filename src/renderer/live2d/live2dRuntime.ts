@@ -336,6 +336,7 @@ export interface Live2dActorState {
   readonly seed: number;
   lipSyncMode: LipSyncMode;
   rms: number;
+  smoothedMouth: number;
   baseX: number;
   baseY: number;
   baseScale: number;
@@ -359,6 +360,14 @@ interface MotionLike {
   setFadeOut?: (ms: number) => void;
   getFadeIn?: () => number;
   getFadeOut?: () => number;
+  getDurationMSec?: () => number;
+  setLoop?: (loop: boolean) => void;
+  updateParamExe?: (model: unknown, timeMSec: number, weight: number, entry: unknown) => void;
+}
+
+interface ExpressionLike {
+  setFadeIn?: (ms: number) => void;
+  setFadeOut?: (ms: number) => void;
 }
 
 interface InternalMotionManagerLike {
@@ -368,6 +377,7 @@ interface InternalMotionManagerLike {
   playing?: boolean;
   state?: {
     start?: (motion: unknown, group: string, index: number, priority: number) => boolean;
+    shouldRequestIdleMotion?: () => boolean;
   };
   queueManager?: { startMotion?: (motion: unknown) => unknown };
   createMotion?: (data: ArrayBuffer, group: string, definition: unknown) => MotionLike;
@@ -376,6 +386,7 @@ interface InternalMotionManagerLike {
   expressionManager?: {
     definitions?: Array<{ name?: string; Name?: string }>;
     loadExpression?: (index: number) => Promise<unknown>;
+    createExpression?: (data: unknown, definition: unknown) => ExpressionLike;
   };
 }
 
@@ -405,6 +416,13 @@ const BREATH_PARAM_C2 = 'PARAM_BREATH';
 
 /** Fixed 60 Hz substep duration (ms) for deterministic Live2D motion/physics. */
 const FIXED_STEP_MS = 1000 / 60;
+
+/**
+ * Calm gesture playback speed matching official BanG Dream! CN feel.
+ * Many GBP `.mtn` clips contain steep 0.3–0.7 s head/arm curves authored
+ * for held-pose transitions; 0.72× keeps gestures graceful and unhurried.
+ */
+export const DEFAULT_MOTION_SPEED = 0.72;
 
 /**
  * Shared virtual clock read by Cubism 2.1's `UtSystem.getUserTimeMSec()`.
@@ -590,9 +608,25 @@ export class Live2dStageRuntime {
         if (mm.groups !== undefined && idleGroup !== undefined) {
           mm.groups.idle = idleGroup;
         }
-        // Preserve native `.mtn` `$fadein` / `$fadeout` (typically 1000 ms for
-        // GBP gestures, vs pixi-live2d-display's 500 ms default override).
-        // Idle clips declare `$fadein=0`, so ease back into idle over 1200 ms.
+        // Real GBP holds a gesture's final keyframe (blink + breathing + lip-sync)
+        // until the next motion cue arrives instead of dropping back to `idle01`.
+        if (mm.state !== undefined) {
+          mm.state.shouldRequestIdleMotion = () => false;
+        }
+        // Soften expression blends (`default <-> kime01 <-> smile01`).
+        const em = mm.expressionManager;
+        if (em !== undefined && typeof em.createExpression === 'function') {
+          const origCreateExpr = em.createExpression.bind(em);
+          em.createExpression = (data: unknown, definition: unknown) => {
+            const expr = origCreateExpr(data, definition);
+            expr.setFadeIn?.(650);
+            expr.setFadeOut?.(650);
+            return expr;
+          };
+        }
+        // Preserve native `.mtn` `$fadein` / `$fadeout`, slow gestures to
+        // `DEFAULT_MOTION_SPEED` (0.72×), and clamp non-idle gestures on their
+        // final keyframe (`getDurationMSec() -> -1` prevents premature fadeOut).
         if (typeof mm.createMotion === 'function') {
           const origCreate = mm.createMotion.bind(mm);
           mm.createMotion = (data: ArrayBuffer, group: string, definition: unknown) => {
@@ -600,14 +634,36 @@ export class Live2dStageRuntime {
             const native = parseMtnFadeDurations(data);
             const isIdle = group === (mm.groups?.idle ?? 'idle01');
             const fadeIn = isIdle
-              ? Math.max(native.fadeIn ?? 0, 1200)
-              : native.fadeIn !== undefined && native.fadeIn > 0
-                ? native.fadeIn
-                : 1000;
+              ? Math.max(native.fadeIn ?? 0, 1400)
+              : Math.max(native.fadeIn ?? 1000, 1100);
             const fadeOut =
               native.fadeOut !== undefined && native.fadeOut > 0 ? native.fadeOut : 1000;
             motion.setFadeIn?.(fadeIn);
             motion.setFadeOut?.(fadeOut);
+            if (!isIdle) {
+              const realDurationMs = motion.getDurationMSec?.() ?? -1;
+              if (realDurationMs > 0 && typeof motion.updateParamExe === 'function') {
+                const origExec = motion.updateParamExe.bind(motion);
+                const entryStartMs = new WeakMap<object, number>();
+                const holdElapsedMs = Math.max(0, realDurationMs - 40);
+                motion.setLoop?.(false);
+                motion.getDurationMSec = () => -1;
+                motion.updateParamExe = (coreModel, timeMSec, weight, entry) => {
+                  let scaledTime = timeMSec;
+                  if (entry !== null && typeof entry === 'object') {
+                    let start = entryStartMs.get(entry);
+                    if (start === undefined) {
+                      start = timeMSec;
+                      entryStartMs.set(entry, start);
+                    }
+                    const elapsed = Math.max(0, timeMSec - start);
+                    const held = Math.min(elapsed * DEFAULT_MOTION_SPEED, holdElapsedMs);
+                    scaledTime = start + held;
+                  }
+                  origExec(coreModel, scaledTime, weight, entry);
+                };
+              }
+            }
             return motion;
           };
         }
@@ -644,7 +700,13 @@ export class Live2dStageRuntime {
           const nowMs = live2dVirtualNowMs;
           const blink = sampleBlink(nowMs, live.seed);
           const breathing = sampleBreathing(nowMs, live.seed);
-          const mouth = mouthOpenValue(live.lipSyncMode, live.rms);
+          const targetMouth = mouthOpenValue(live.lipSyncMode, live.rms);
+          if (live.lipSyncMode !== 1) {
+            live.smoothedMouth = 0;
+          } else {
+            const rate = targetMouth > live.smoothedMouth ? 0.38 : 0.18;
+            live.smoothedMouth += (targetMouth - live.smoothedMouth) * rate;
+          }
           const eyeId = isC2 ? BLINK_PARAM_LEFT_C2 : BLINK_PARAM_LEFT_C4;
           const currentEye = getCoreParam(live.model, eyeId);
           // Do not fight or double-close eyes that `.mtn` keyframes already shut.
@@ -653,7 +715,7 @@ export class Live2dStageRuntime {
             setCoreParam(live.model, eyeId, eyeOpen);
             setCoreParam(live.model, isC2 ? BLINK_PARAM_RIGHT_C2 : BLINK_PARAM_RIGHT_C4, eyeOpen);
           }
-          setCoreParam(live.model, isC2 ? MOUTH_PARAM_C2 : MOUTH_PARAM_C4, mouth);
+          setCoreParam(live.model, isC2 ? MOUTH_PARAM_C2 : MOUTH_PARAM_C4, live.smoothedMouth);
           setCoreParam(live.model, isC2 ? BREATH_PARAM_C2 : BREATH_PARAM_C4, breathing.paramBreath);
         });
       }
@@ -666,6 +728,7 @@ export class Live2dStageRuntime {
       seed: (asset.characterId * 2654435761) >>> 0,
       lipSyncMode: 1,
       rms: 0,
+      smoothedMouth: 0,
       baseX: 0,
       baseY: 0,
       baseScale: this.loadOptions.baseScale ?? 1,
@@ -697,6 +760,7 @@ export class Live2dStageRuntime {
       seed: (characterId * 2654435761) >>> 0,
       lipSyncMode: 1,
       rms: 0,
+      smoothedMouth: 0,
       baseX: 0,
       baseY: 0,
       baseScale: this.loadOptions.baseScale ?? 1,

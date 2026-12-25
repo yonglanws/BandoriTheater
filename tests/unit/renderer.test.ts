@@ -1062,7 +1062,7 @@ describe('theme tokens — official GBP CN', () => {
       minW: 340,
       maxW: 620,
       offsetX: 0,
-      offsetTop: -62,
+      offsetTop: -61,
       border: 3,
       padLeft: 38,
       padRight: 36,
@@ -1076,7 +1076,7 @@ describe('theme tokens — official GBP CN', () => {
       h: 100,
       innerH: 68,
       rimX: 38,
-      fontSize: 38,
+      fontSize: 40,
       tiltDeg: -1,
     });
     expect(TELOP_720).toMatchObject({
@@ -1084,7 +1084,7 @@ describe('theme tokens — official GBP CN', () => {
       h: 67,
       innerH: 45,
       rimX: 25,
-      fontSize: 25,
+      fontSize: 27,
       tiltDeg: -1,
     });
     expect(LETTERBOX_HEIGHT_1080).toBe(74);
@@ -1151,7 +1151,7 @@ describe('theme tokens — official GBP CN', () => {
     expect(svgDataUri(HALFTONE_MOTIF).startsWith('url("data:image/svg+xml,')).toBe(true);
 
     expect(typewriterVisibleChars(10, 0)).toBe(0);
-    expect(typewriterVisibleChars(10, 36)).toBe(2);
+    expect(typewriterVisibleChars(10, 92)).toBe(2);
     expect(typewriterVisibleChars(10, 108, 108)).toBe(2);
     expect(typewriterVisibleChars(10, 99_999)).toBe(10);
   });

@@ -121,7 +121,7 @@ export const NAMEPLATE_1080: NameplateMetrics = {
   minW: 340,
   maxW: 620,
   offsetX: 0,
-  offsetTop: -62,
+  offsetTop: -61,
   border: 3,
   padLeft: 38,
   padRight: 36,
@@ -147,7 +147,7 @@ export const TELOP_1080: TelopMetrics = {
   h: 100,
   innerH: 68,
   rimX: 38,
-  fontSize: 38,
+  fontSize: 40,
   tiltDeg: -1,
 };
 
@@ -156,7 +156,7 @@ export const TELOP_720: TelopMetrics = {
   h: 67,
   innerH: 45,
   rimX: 25,
-  fontSize: 25,
+  fontSize: 27,
   tiltDeg: -1,
 };
 
@@ -164,17 +164,17 @@ export const TELOP_720: TelopMetrics = {
 export const LETTERBOX_HEIGHT_1080 = 74;
 export const LETTERBOX_HEIGHT_720 = 49;
 
-/** Deterministic animation timings in ms. */
+/** Deterministic animation timings in ms (measured from real GBP CN footage). */
 export const TIMINGS_MS = {
-  figEnter: 280,
-  figExit: 320,
+  figEnter: 380,
+  figExit: 360,
   bgEnter: 700,
   bgExit: 700,
   telopDefault: 2400,
   telopIn: 320,
   telopOut: 320,
   emotionIconDefault: 1000,
-  typewriterDefaultMsPerChar: 36,
+  typewriterDefaultMsPerChar: 92,
 } as const;
 
 export type TimingsMs = typeof TIMINGS_MS;
@@ -427,8 +427,8 @@ export const NAMEPLATE_HALFTONE_MOTIF: SvgMotif = {
   viewBox: '0 0 44 36',
   markup:
     '<svg xmlns="http://www.w3.org/2000/svg" width="44" height="36" viewBox="0 0 44 36">' +
-    '<circle cx="11" cy="9" r="5.2" fill="rgba(255,255,255,0.28)"/>' +
-    '<circle cx="33" cy="27" r="5.2" fill="rgba(255,255,255,0.28)"/>' +
+    '<circle cx="11" cy="9" r="5.2" fill="rgba(255,255,255,0.30)"/>' +
+    '<circle cx="33" cy="27" r="5.2" fill="rgba(255,255,255,0.30)"/>' +
     '</svg>',
 };
 

@@ -70,6 +70,15 @@ export async function boot(): Promise<void> {
   const player = new StoryPlayer({ app, overlayRoot });
   const driver: RenderDriver = player;
   const bridge = installTheaterBridge(createTheaterBridge(driver));
+  (
+    globalThis as unknown as {
+      __BANDORI_THEATER_AUDIO__?: {
+        setVoiceEnvelopes: (envelopes: Record<string, { fps: number; rms: number[] }>) => void;
+      };
+    }
+  ).__BANDORI_THEATER_AUDIO__ = {
+    setVoiceEnvelopes: (envelopes) => player.setVoiceEnvelopes(envelopes),
+  };
   readBootGlobal().__BANDORI_READY__ = true;
 
   // Clean-video toggle (H) for interactive preview builds.

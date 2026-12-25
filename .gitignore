@@ -1,0 +1,15 @@
+﻿node_modules/
+dist/
+out/
+out-host/
+cache/
+output/
+.refs/
+*.mp4
+*.webm
+*.wav
+*.ogg
+*.mp3
+target/
+*.node
+.env

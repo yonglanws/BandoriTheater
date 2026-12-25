@@ -72,8 +72,8 @@ export const LINE_LIMITS = {
 /** Character ids that speak in clipped, minimal lines (Rana / Mutsumi). */
 export const TERSE_CHARACTER_IDS: readonly number[] = [38, 338];
 
-/** Default on-stage cap: GBP renders 1–2 actors 94% of the time. */
-export const DEFAULT_MAX_ON_STAGE = 3;
+/** Default on-stage cap: strictly solo (4) or duo (3,7) — max 2 characters simultaneously. */
+export const DEFAULT_MAX_ON_STAGE = 2;
 
 /** Smooth camera transition defaults (NotesTheater-calibrated, 16:9). */
 export const SMOOTH_CAMERA_DEFAULTS: Readonly<Record<string, number>> = {
@@ -412,7 +412,7 @@ export function buildPacingRules(language: StoryLanguage): string {
     `- Rana (38) and Mutsumi (338) are terser: keep them under ${LINE_LIMITS.cnShortWarn} CN / ${LINE_LIMITS.jpShortWarn} JP chars unless climactic.`,
     `- Rhythm: ${Math.round(OFFICIAL_PACING.ellipsisLineRatio * 100)}% of lines carry ……, ${Math.round(OFFICIAL_PACING.pureSilenceRatio * 100)}% are pure silence (…………), ${Math.round(OFFICIAL_PACING.closeWindowRatio * 100)}% close the window (closeWindow: true).`,
     `- Episode shape: ${OFFICIAL_PACING.talkLinesPerEpisode.avg} talk lines (p50 ${OFFICIAL_PACING.talkLinesPerEpisode.p50}, p90 ${OFFICIAL_PACING.talkLinesPerEpisode.p90}), ~${OFFICIAL_PACING.bgChangesPerEpisode} BG swaps, ~${OFFICIAL_PACING.telopsPerEpisode} telops, ~${OFFICIAL_PACING.bgmChangesPerEpisode} BGM changes (incl. 00_Muon), ~${OFFICIAL_PACING.waitsPerEpisode} wait beats.`,
-    `- Staging: duo (3,7) ${Math.round(OFFICIAL_PACING.duoShare * 100)}%, solo (4) ${Math.round(OFFICIAL_PACING.soloShare * 100)}%, trio (3,4,7) ${OFFICIAL_PACING.trioShare}%, 4+ ${OFFICIAL_PACING.ensembleShare}%. Speakers are onstage ${Math.round(OFFICIAL_PACING.speakerVisibleShare * 100)}% of the time.`,
+    `- Staging: max ${DEFAULT_MAX_ON_STAGE} characters on stage simultaneously — solo (4) or duo (3,7) only; swap actors via smooth fade-out/fade-in when a third person speaks.`,
     `- Language: ${language.toUpperCase()} dialogue only; keep full-width punctuation for CN/JP.`,
   ].join('\n');
 }
@@ -433,18 +433,12 @@ export function buildMotionRules(era: string): string {
   ].join('\n');
 }
 
-/** Smooth camera defaults + explicit `0` hard-cut semantics. */
+/** Camera guidance (disabled by default — fixed 1.0× full-stage frame). */
 export function buildCameraRules(): string {
-  const defaults = Object.entries(SMOOTH_CAMERA_DEFAULTS)
-    .map(([name, seconds]) => `${name} ${seconds}s`)
-    .join(', ');
   return [
-    '## Additive camera layer (BandoriTheater extension)',
-    `- Smooth defaults: ${defaults}.`,
-    '- `durationSec: undefined` means "use the smooth default above".',
-    '- `durationSec: 0` is an explicit HARD CUT and must be preserved verbatim — never substitute a smooth default for it.',
-    '- Keep camera restrained: at most one camera beat every 3–4 say beats; never pan away from an off-frame speaker.',
-    '- Prefer FOCUS_PUSH on a solo line, FOCUS_PAN on a duo line, FOCUS_RETURN when the scene widens.',
+    '## Camera (DISABLED)',
+    '- Do NOT emit any `camera` beats (no Focus / Zoom / PanV2 / Track / Dolly / Shake).',
+    '- Keep a fixed 1.0× full-stage frame throughout the episode.',
   ].join('\n');
 }
 
@@ -668,13 +662,6 @@ export function buildScriptMessages(input: ScriptPromptInput): LlmMessage[] {
                 closeWindow: false,
               },
               { kind: 'wait', durationSec: 0.8 },
-              {
-                kind: 'camera',
-                command: 'Focus',
-                targetCharacterId: 36,
-                distance: 4,
-                durationSec: 0.35,
-              },
             ],
           },
         ],

@@ -17,8 +17,6 @@
  * repairs run before the LLM is asked to fix anything.
  */
 import {
-  CAMERA_COMMANDS,
-  CAMERA_EASES,
   EMOTION_ICONS,
   EV346_SLOT_OFFSETS,
   STORY_SCRIPT_FORMAT,
@@ -986,27 +984,8 @@ export function coerceDraftBeat(draft: DraftBeat, context: BeatAssemblyContext):
   }
 
   if (kind === 'camera') {
-    const command = isOneOf(draft.command, CAMERA_COMMANDS) ? draft.command : 'Focus';
-    const ease = isOneOf(draft.ease, CAMERA_EASES) ? draft.ease : undefined;
-    const distance = asInteger(draft.distance);
-    const candidate = {
-      kind: 'camera' as const,
-      id,
-      command,
-      ...(draft.targetCharacterId === undefined
-        ? {}
-        : { targetCharacterId: Math.max(1, Math.round(draft.targetCharacterId)) }),
-      ...(distance === undefined ? {} : { distance: clampInt(distance, 0, 6) }),
-      // Explicit `0` is a hard cut and must survive verbatim; `undefined` = auto.
-      ...(draft.durationSec === undefined
-        ? {}
-        : { durationSec: Math.max(0, asFiniteNumber(draft.durationSec) ?? 0) }),
-      ...(ease === undefined ? {} : { ease }),
-      noWait: draft.noWait === true,
-      sharpBg: false,
-    };
-    const parsed = StoryBeatSchema.safeParse(candidate);
-    return parsed.success ? parsed.data : null;
+    // Camera moves are disabled for AI-generated stories (fixed 1.0× full-stage frame).
+    return null;
   }
 
   if (kind === 'effect') {

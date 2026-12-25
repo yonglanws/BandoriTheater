@@ -185,7 +185,7 @@ export interface LongStoryResult {
 // ---------------------------------------------------------------------------
 
 const MAX_PLAN_SCENES = 8;
-const EV346_TRIO_OFFSETS: Readonly<Record<number, number>> = { 3: -95, 4: 0, 7: 95 };
+const MAX_SIMULTANEOUS_ON_STAGE = 2;
 
 function displayCnOf(characterId: number): string {
   const p = getCharacterProfile(characterId);
@@ -313,7 +313,7 @@ function buildPlanMessages(input: {
     '',
     'RULES:',
     `- Plan 2–${input.maxScenes} scenes ONLY when location/time/mood actually jumps. Each scene has a short Chinese location telop (≤10 chars, e.g. "RiNG 练习室", "羽泽咖啡店", "黄昏的车站前").`,
-    `- Keep concurrent characters per scene <= ${input.maxOnStage} (official GBP: 94% solo/duo, occasional trio). Total episode cast can be up to 5.`,
+    `- Keep concurrent characters per scene <= ${input.maxOnStage} (STRICTLY solo (4) or duo (3,7) only — NEVER 3+ characters on stage at once! Total episode cast can still be up to 5 across different scenes or swaps).`,
     '- Choose real `bgId`, `bgm`, and `costumeType` ONLY from the provided menus. Use `00_muon` (silence) strategically before emotional climaxes.',
     '- Separate on-screen `plotBeats` from `backstory` (prior history NOT re-enacted) and `knowledgeBoundaries`.',
     '- Output ONE JSON object matching the schema below, no markdown commentary.',
@@ -517,12 +517,6 @@ interface StoryboardLineRef {
   readonly closeWindow?: boolean;
   readonly waitBeforeSec?: number;
   readonly se?: string;
-  readonly camera?: {
-    readonly command?: string;
-    readonly targetCharacterId?: number;
-    readonly distance?: number;
-    readonly durationSec?: number;
-  };
 }
 
 function buildStoryboardMessages(input: {
@@ -551,17 +545,17 @@ function buildStoryboardMessages(input: {
     .join('\n');
 
   const system = [
-    'You are the Live2D & camera director for BanG Dream! Girls Band Party!.',
+    'You are the Live2D director for BanG Dream! Girls Band Party!.',
     'You receive VERBATIM locked dialogue lines (`l1..lN`). Return directing cues ONLY, referencing each line by `{ "line": "lN", ... }`. Do NOT rewrite dialogue text!',
     '',
     'GBP DIRECTING RULES:',
     '- Cover EVERY line id from `l1` to the final line in order.',
+    '- NO camera movement — keep a fixed 1.0× full-stage frame throughout (do NOT emit any `camera` field).',
     '- NEVER repeat the exact same non-idle motion back-to-back for the same character!',
     '- For Season 3 / MyGO!!!!! / Ave Mujica casts, prefer subdued `nnf01..05` / `sad01` / `serious01` over overly bouncy `smile02`/`kime01` (keep ≥25% `nnf*`/`sad*`/`serious*`).',
     '- Default expression is `"default"` (let `.mtn` drive the face); ONLY override with explicit expressions like `sad01`, `smile01`, `serious01`, `shame01`, `angry01`, `surprised01` on clear emotional shifts. Avoid `nf01` expression override (closed eyes).',
     '- Use `closeWindow: true` on 2–4 dramatic pause/turn beats.',
     '- Use `waitBeforeSec` (0.6–1.6s) sparingly on heavy silences or breath beats (4–8 total).',
-    '- Use `camera` thoughtfully (4–8 cues per episode): in BandoriTheater `distance: 0` = wide full shot (1.0x), `distance: 1` = gentle push-in (1.2x), `distance: 2` = close-up (1.4x). ALWAYS keep `distance <= 2`; NEVER use 3–6 (those are extreme macro zooms)! Use `distance: 0` to return to full framing.',
     '- Pair subtle `se` cues on 2–4 concrete physical actions (door, footsteps, phone, bell, guitar, rain). IMPORTANT: copy the FULL quoted `"bundle:SE_NAME"` string verbatim from the SE menu — NEVER omit `:SE_NAME`!',
     '',
     'Return ONE JSON object:',
@@ -580,12 +574,6 @@ function buildStoryboardMessages(input: {
             closeWindow: false,
             waitBeforeSec: 0,
             se: input.candidateSe[0]?.id ?? null,
-            camera: {
-              command: 'Focus',
-              targetCharacterId: input.plan.cast[0]?.characterId ?? 36,
-              distance: 1,
-              durationSec: 0.45,
-            },
           },
         ],
       },
@@ -648,7 +636,6 @@ function mergeLongStory(input: {
   let currentBgId = input.plan.scenes[0]?.bgId ?? 'bg01000';
   let currentBgm: string | null = input.plan.noBgm ? null : (input.plan.scenes[0]?.bgm ?? null);
   let lastTelop = '';
-  let cameraZoomedOn: number | null = null;
   const lastMotionByChar = new Map<number, string>();
 
   const stageScene = (scene: LongStoryScenePlan, isFirst: boolean): void => {
@@ -669,20 +656,6 @@ function mergeLongStory(input: {
         durationSec: 0.7,
       });
       currentBgId = scene.bgId;
-    }
-
-    if (cameraZoomedOn !== null) {
-      beats.push({
-        kind: 'camera',
-        id: nextId('cam'),
-        command: 'Focus',
-        distance: 0,
-        durationSec: 0.45,
-        ease: 'InOutQuad',
-        noWait: false,
-        sharpBg: false,
-      });
-      cameraZoomedOn = null;
     }
 
     const nextBgm = input.plan.noBgm ? null : scene.bgm;
@@ -724,19 +697,18 @@ function mergeLongStory(input: {
 
     const entering = scene.characterIds
       .filter((id) => !onstage.has(id))
-      .slice(0, DEFAULT_MAX_ON_STAGE);
-    const finalStageIds = [...new Set([...onstage, ...entering])].slice(0, DEFAULT_MAX_ON_STAGE);
+      .slice(0, MAX_SIMULTANEOUS_ON_STAGE);
+    const finalStageIds = [...new Set([...onstage, ...entering])].slice(
+      0,
+      MAX_SIMULTANEOUS_ON_STAGE,
+    );
     const totalVisible = finalStageIds.length;
-    const isTrio = totalVisible === 3;
 
-    // Assign ev346 ±95px offsets cleanly whenever 3 actors occupy the stage.
+    // Strictly solo (4) or duo (3,7) — never 3+ actors simultaneously.
     const desiredPos = new Map<number, { slot: StageSlot; offset: number }>();
     finalStageIds.forEach((cid, idx) => {
-      const slot = (
-        totalVisible === 1 ? 4 : totalVisible === 2 ? (idx === 0 ? 3 : 7) : ([3, 4, 7][idx] ?? 4)
-      ) as StageSlot;
-      const offset = isTrio ? (EV346_TRIO_OFFSETS[slot] ?? 0) : 0;
-      desiredPos.set(cid, { slot, offset });
+      const slot = (totalVisible <= 1 ? 4 : idx === 0 ? 3 : 7) as StageSlot;
+      desiredPos.set(cid, { slot, offset: 0 });
     });
 
     // Reposition existing actors whose offset/slot changed (prevents STAGE_CROWDING warnings!).
@@ -814,19 +786,20 @@ function mergeLongStory(input: {
       !onstage.has(line.speakerId) &&
       castById.has(line.speakerId)
     ) {
-      if (onstage.size >= DEFAULT_MAX_ON_STAGE) {
+      if (onstage.size >= MAX_SIMULTANEOUS_ON_STAGE) {
         const dropId =
           [...onstage].find((id) => !scene.characterIds.includes(id)) ?? [...onstage][0];
         if (dropId !== undefined) {
           const dropActor = castById.get(dropId);
+          const dropSlot = onstageSlots.get(dropId)?.slot ?? 4;
           beats.push({
             kind: 'layout',
             id: nextId('lay'),
             layoutType: 3,
             characterId: dropId,
             costumeType: dropActor?.costumeType ?? '036_casual-2023',
-            sideFrom: 4,
-            sideTo: 4,
+            sideFrom: dropSlot,
+            sideTo: dropSlot,
             sideFromOffsetX: 0,
             sideToOffsetX: 0,
             depthType: 0,
@@ -835,18 +808,45 @@ function mergeLongStory(input: {
             blocking: false,
           });
           onstage.delete(dropId);
+          onstageSlots.delete(dropId);
         }
       }
       const actor = castById.get(line.speakerId)!;
-      const slot = Math.max(0, Math.min(8, actor.slot)) as StageSlot;
+      // Place newcomer in the vacated duo slot (3 or 7) opposite the remaining actor.
+      const remainingId = [...onstage][0];
+      let targetSlot: StageSlot = 4;
+      if (remainingId !== undefined) {
+        const remPos = onstageSlots.get(remainingId);
+        const remSlot: StageSlot = remPos?.slot === 3 ? 3 : 7;
+        if (!remPos || remPos.slot !== remSlot || remPos.offset !== 0) {
+          const remActor = castById.get(remainingId);
+          beats.push({
+            kind: 'layout',
+            id: nextId('lay'),
+            layoutType: 1,
+            characterId: remainingId,
+            costumeType: remActor?.costumeType ?? '036_casual-2023',
+            sideFrom: remPos?.slot ?? 4,
+            sideTo: remSlot,
+            sideFromOffsetX: remPos?.offset ?? 0,
+            sideToOffsetX: 0,
+            depthType: 0,
+            moveSpeedType: 1,
+            delaySec: 0,
+            blocking: false,
+          });
+          onstageSlots.set(remainingId, { slot: remSlot, offset: 0 });
+        }
+        targetSlot = remSlot === 3 ? 7 : 3;
+      }
       beats.push({
         kind: 'layout',
         id: nextId('lay'),
         layoutType: 2,
         characterId: line.speakerId,
         costumeType: actor.costumeType,
-        sideFrom: slot,
-        sideTo: slot,
+        sideFrom: targetSlot,
+        sideTo: targetSlot,
         sideFromOffsetX: 0,
         sideToOffsetX: 0,
         depthType: 0,
@@ -855,6 +855,7 @@ function mergeLongStory(input: {
         blocking: false,
       });
       onstage.add(line.speakerId);
+      onstageSlots.set(line.speakerId, { slot: targetSlot, offset: 0 });
     }
 
     const cue = cueByLine.get(line.id);
@@ -886,48 +887,7 @@ function mergeLongStory(input: {
         input.warnings.push(`Dropped unknown SE cue "${cue.se}" on ${line.id}`);
       }
     }
-    if (
-      cue?.camera &&
-      cue.camera.command &&
-      ['Focus', 'Zoom', 'PanV2', 'Shake'].includes(cue.camera.command)
-    ) {
-      const targetId = cue.camera.targetCharacterId;
-      if (targetId === undefined || onstage.has(targetId)) {
-        const clampedDist = Math.max(0, Math.min(2, Math.round(cue.camera.distance ?? 0))) as
-          0 | 1 | 2;
-        beats.push({
-          kind: 'camera',
-          id: nextId('cam'),
-          command: cue.camera.command as 'Focus' | 'Zoom' | 'PanV2' | 'Shake',
-          ...(targetId === undefined || clampedDist === 0 ? {} : { targetCharacterId: targetId }),
-          distance: clampedDist,
-          durationSec: Math.max(0, Math.min(2, cue.camera.durationSec ?? 0.45)),
-          ease: 'InOutQuad',
-          noWait: false,
-          sharpBg: false,
-        });
-        cameraZoomedOn = clampedDist > 0 ? (targetId ?? line.speakerId) : null;
-      }
-    } else if (
-      cameraZoomedOn !== null &&
-      line.speakerId > 0 &&
-      line.speakerId < DUO_SPEAKER_ID &&
-      line.speakerId !== cameraZoomedOn
-    ) {
-      // Automatically return to full 1.0x framing when a different actor speaks
-      // so off-frame speakers are never hidden behind another character's close-up.
-      beats.push({
-        kind: 'camera',
-        id: nextId('cam'),
-        command: 'Focus',
-        distance: 0,
-        durationSec: 0.45,
-        ease: 'InOutQuad',
-        noWait: false,
-        sharpBg: false,
-      });
-      cameraZoomedOn = null;
-    }
+    // Camera moves are disabled — keep fixed 1.0× full-stage framing throughout.
 
     // Resolve motion cues against REAL per-costume manifests with Levenshtein repair.
     const motions: SayBeat['motions'] = [];
@@ -1011,6 +971,7 @@ function mergeLongStory(input: {
       era: input.plan.era,
       source: 'ai',
       allowEnsembleWide: false,
+      maxOnStage: MAX_SIMULTANEOUS_ON_STAGE,
       prompt: input.prompt,
       createdAt: new Date().toISOString(),
     },
@@ -1034,7 +995,10 @@ export async function generateLongBandoriStory(
 ): Promise<LongStoryResult> {
   const language: StoryLanguage = options.language ?? 'cn';
   const maxScenes = Math.max(1, Math.min(MAX_PLAN_SCENES, options.maxScenes ?? 6));
-  const maxOnStage = Math.max(1, Math.min(4, options.maxOnStage ?? DEFAULT_MAX_ON_STAGE));
+  const maxOnStage = Math.max(
+    1,
+    Math.min(MAX_SIMULTANEOUS_ON_STAGE, options.maxOnStage ?? DEFAULT_MAX_ON_STAGE),
+  );
   const targetLines = Math.max(16, Math.min(130, options.targetLines ?? 56));
   const mentions = extractPromptMentionedModels(options.prompt);
   const noBgm = NO_BGM_REQUEST_RE.test(options.prompt) || mentions.noBgm;
@@ -1409,6 +1373,7 @@ export async function generateLongBandoriStory(
     ...(Object.keys(allowedMotions).length > 0 ? { allowedMotions } : {}),
     ...(Object.keys(allowedExpressions).length > 0 ? { allowedExpressions } : {}),
     allowEnsembleWide: false,
+    maxOnStage: MAX_SIMULTANEOUS_ON_STAGE,
   };
 
   const repaired = repairStoryScriptDeterministically(story, lintOptions);

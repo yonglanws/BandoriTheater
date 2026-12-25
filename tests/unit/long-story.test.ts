@@ -650,6 +650,17 @@ describe('generateLongBandoriStory — line-ID verbatim merge + JP ttsText', () 
         (b) => b.kind === 'sound' && b.channel === 'bgm' && b.bgm === '08_sad',
       ),
     ).toBe(true);
+    // No camera beats emitted even though mock storyboard sent one!
+    expect(result.story.beats.some((b) => b.kind === 'camera')).toBe(false);
+    // Track concurrent actors on stage — never exceeds 2!
+    const live = new Set<number>();
+    let maxConcurrent = 0;
+    for (const beat of result.story.beats) {
+      if (beat.kind === 'layout' && beat.layoutType === 2) live.add(beat.characterId);
+      if (beat.kind === 'layout' && beat.layoutType === 3) live.delete(beat.characterId);
+      maxConcurrent = Math.max(maxConcurrent, live.size);
+    }
+    expect(maxConcurrent).toBeLessThanOrEqual(2);
     // Linter completely clean!
     if (result.lint.errorCount > 0) {
       throw new Error(

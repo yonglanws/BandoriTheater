@@ -117,9 +117,7 @@ export class StoryOverlay {
     this.nameplateTextEl = createElement(this.doc, 'span', 'bt-nameplate__text');
     const meteor = createElement(this.doc, 'div', 'bt-nameplate__meteor');
     this.nameplateEl.append(nameplateDots, this.nameplateTextEl, meteor);
-    const autoBadge = createElement(this.doc, 'div', 'bt-auto-badge');
-    autoBadge.textContent = '▸AUTO';
-    this.dialogueEl.append(boxDots, this.nameplateEl, autoBadge, this.bodyEl);
+    this.dialogueEl.append(boxDots, this.nameplateEl, this.bodyEl);
 
     // Centered location telop pill (`江户川乐器店`)
     this.telopEl = createElement(this.doc, 'div', 'bt-telop');

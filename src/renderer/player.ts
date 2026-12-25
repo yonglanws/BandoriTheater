@@ -151,10 +151,10 @@ export function estimateStoryFrames(story: StoryScript): number {
 /** Deterministic gentle syllable-like voice-RMS envelope for lip-sync mode 1. */
 export function pseudoLipSyncRms(nowMs: number, seed = 1): number {
   const phase = (seed % 17) * 0.7;
-  const syllable = 0.5 + 0.5 * Math.sin(nowMs * 0.0145 + phase);
-  const cadence = 0.55 + 0.45 * Math.sin(nowMs * 0.0042 + phase * 1.3);
-  const pause = Math.sin(nowMs * 0.0021 + phase * 0.5) > -0.78 ? 1 : 0.1;
-  return Math.max(0, Math.min(0.88, syllable * cadence * pause));
+  const syllable = 0.5 + 0.5 * Math.sin(nowMs * 0.009 + phase);
+  const cadence = 0.6 + 0.4 * Math.sin(nowMs * 0.0034 + phase * 1.3);
+  const pause = Math.sin(nowMs * 0.0019 + phase * 0.5) > -0.72 ? 1 : 0.08;
+  return Math.max(0, Math.min(0.62, syllable * cadence * pause));
 }
 
 /** Collect every character id referenced anywhere in the script. */
@@ -327,6 +327,7 @@ export class StoryPlayer implements RenderDriver {
   private story: StoryScript | null = null;
   private resolvedAssets: ResolvedAssetMap | null = null;
   private readonly cast = new Map<number, CastMember>();
+  private readonly fadeComposites = new Map<number, { rt: RenderTexture; sprite: Sprite }>();
   private readonly backgroundTextures = new Map<string, Texture>();
   private backgroundAssetById = new Map<string, ResolvedBackgroundAsset>();
   private currentBackgroundId = '';
@@ -507,6 +508,7 @@ export class StoryPlayer implements RenderDriver {
     this.camera.reset(0);
     this.live2d.clear();
     this.cast.clear();
+    this.clearFadeComposites();
     this.characterLayer.removeChildren();
     this.backgroundTextures.clear();
     this.backgroundAssetById = new Map(Object.entries(resolvedAssets.backgrounds));
@@ -840,19 +842,25 @@ export class StoryPlayer implements RenderDriver {
         });
         break;
       }
-      case 2: // appear
+      case 2: // appear (smooth fade-in holding initial pose immediately)
         this.cast.set(beat.characterId, {
           characterId: beat.characterId,
           slot: beat.sideTo,
           offsetX: beat.sideToOffsetX,
           depthType: beat.depthType,
         });
-        if (beat.motionName) this.live2d.playMotion(beat.characterId, beat.motionName, 0);
-        if (beat.expressionName) this.live2d.setExpression(beat.characterId, beat.expressionName);
+        this.live2d.beginFadeIn(beat.characterId, this.clock.nowMs, TIMINGS_MS.figEnter);
+        if (beat.motionName) {
+          this.live2d.playMotion(beat.characterId, beat.motionName, 0, true, true);
+        }
+        if (beat.expressionName) {
+          this.live2d.setExpression(beat.characterId, beat.expressionName, true);
+        }
         break;
-      case 3: // hide
+      case 3: // hide (smooth fade-out before hiding)
         this.cast.delete(beat.characterId);
-        if (beat.characterId === this.currentSpeakerId && this.dialogueVisible) {
+        this.live2d.beginFadeOut(beat.characterId, this.clock.nowMs, 240);
+        if (beat.characterId === this.currentSpeakerId || this.cast.size === 0) {
           this.dialogueVisible = false;
           this.overlay.hideDialogue();
         }
@@ -1123,8 +1131,86 @@ export class StoryPlayer implements RenderDriver {
     this.live2d.updateFrame(nowMs);
   }
 
+  private clearFadeComposites(): void {
+    for (const comp of this.fadeComposites.values()) {
+      comp.sprite.parent?.removeChild(comp.sprite);
+      comp.sprite.destroy();
+      comp.rt.destroy(true);
+    }
+    this.fadeComposites.clear();
+  }
+
+  /**
+   * Composite fading Live2D actors via standalone RenderTexture sprites
+   * (zero PixiJS FilterSystem interaction, zero overlapping-mesh ghosting,
+   * zero steady-state overhead when `fadeAlpha === 1`).
+   */
+  private renderStageWithFades(targetRT?: RenderTexture): void {
+    const renderer = this.app.renderer;
+    const swapped: Live2dActorState[] = [];
+    const activeCompositeIds = new Set<number>();
+
+    for (const actor of this.live2d.list()) {
+      if (actor.placeholder || !actor.model.visible) continue;
+      if (actor.fadeAlpha <= 0.005) {
+        actor.model.visible = false;
+        swapped.push(actor);
+        continue;
+      }
+      if (actor.fadeAlpha < 0.999) {
+        let comp = this.fadeComposites.get(actor.characterId);
+        if (comp === undefined) {
+          const rt = RenderTexture.create({
+            width: LOGICAL_STAGE_WIDTH,
+            height: LOGICAL_STAGE_HEIGHT,
+          });
+          const sprite = new Sprite(rt);
+          sprite.x = 0;
+          sprite.y = 0;
+          sprite.width = LOGICAL_STAGE_WIDTH;
+          sprite.height = LOGICAL_STAGE_HEIGHT;
+          sprite.zIndex = 15;
+          this.characterLayer.addChild(sprite);
+          comp = { rt, sprite };
+          this.fadeComposites.set(actor.characterId, comp);
+        }
+        // Render only this actor in logical 1280×720 space into its own RT.
+        const modelNode = actor.model as unknown as Container;
+        const savedParent = modelNode.parent;
+        const savedIndex = savedParent ? savedParent.getChildIndex(modelNode) : 0;
+        const scratch = new Container();
+        scratch.addChild(modelNode);
+        renderer.render(scratch, { renderTexture: comp.rt, clear: true });
+        scratch.removeChild(modelNode);
+        if (savedParent !== null) {
+          savedParent.addChildAt(modelNode, Math.min(savedIndex, savedParent.children.length));
+        }
+        scratch.destroy();
+        comp.sprite.alpha = actor.fadeAlpha;
+        comp.sprite.visible = true;
+        activeCompositeIds.add(actor.characterId);
+        actor.model.visible = false;
+        swapped.push(actor);
+      }
+    }
+
+    for (const [id, comp] of this.fadeComposites.entries()) {
+      if (!activeCompositeIds.has(id)) comp.sprite.visible = false;
+    }
+
+    if (targetRT !== undefined) {
+      renderer.render(this.app.stage, { renderTexture: targetRT });
+    } else {
+      renderer.render(this.app.stage);
+    }
+
+    for (const actor of swapped) {
+      actor.model.visible = true;
+    }
+  }
+
   private renderStage(): void {
-    this.app.renderer.render(this.app.stage);
+    this.renderStageWithFades();
   }
 
   // -------------------------------------------------------------------------
@@ -1147,14 +1233,13 @@ export class StoryPlayer implements RenderDriver {
   }
 
   private getCaptureGlTexture(): WebGLTexture | null {
-    const renderer = this.app.renderer;
     if (this.captureRT === null) {
       this.captureRT = RenderTexture.create({
         width: this.initOptions?.width ?? 1920,
         height: this.initOptions?.height ?? 1080,
       });
     }
-    renderer.render(this.app.stage, { renderTexture: this.captureRT });
+    this.renderStageWithFades(this.captureRT);
     const baseTexture = this.captureRT.baseTexture as unknown as {
       _glTextures?: Record<number, { texture?: WebGLTexture }>;
     };
@@ -1291,7 +1376,7 @@ export class StoryPlayer implements RenderDriver {
         actor.characterId,
         round(actor.model.x, 2),
         round(actor.model.y, 2),
-        round(actor.model.alpha, 2),
+        round(actor.fadeAlpha * actor.model.alpha, 2),
         round(blink.amount, 2),
         round(breathing.paramBreath, 2),
         round(mouthOpenValue(actor.lipSyncMode, actor.rms), 2),
@@ -1387,6 +1472,7 @@ export class StoryPlayer implements RenderDriver {
   }
 
   async dispose(): Promise<void> {
+    this.clearFadeComposites();
     this.live2d.destroyAll();
     this.converter?.dispose();
     this.converter = null;

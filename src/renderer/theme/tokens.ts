@@ -4,14 +4,14 @@
  *
  * Every dimension below is measured directly from real BanG Dream! CN gameplay
  * footage at 1080p height (dialogue box 184 px tall, 42 px from bottom,
- * corner radius 24 px, crisp translucent white rgba(255,255,255,0.91);
- * unified pink #FF457C nameplate capsule 62 px tall sitting flush on top with
+ * corner radius 26 px, crisp translucent white rgba(255,255,255,0.89);
+ * unified pink #FF3B76 slanted nameplate capsule 64 px tall sitting flush on top with
  * a 3 px white border and hollow star + 3 diagonal speed lines; centered
  * slightly-tilted -1deg pink-rimmed white location telop pill).
  *
  * Full-screen title cards, tilted choice ribbons, rainbow per-band nameplates,
- * spinning continue stickers, and HUD chrome are deliberately excluded — the
- * game renders none of them during story playback.
+ * spinning continue stickers, AUTO badges, and HUD chrome are deliberately excluded — the
+ * game renders none of them in our clean video playback.
  */
 import { BAND_PROFILES, type BandProfile } from '../../common/bandori/bands.js';
 
@@ -29,12 +29,12 @@ export const STAGE_HEIGHT_720 = 720;
 // ---------------------------------------------------------------------------
 
 export const COLOR_TOKENS = {
-  /** Exact median RGB(255, 69, 124) measured on nameplate & telop rim. */
-  brandPinkPrimary: '#FF457C',
+  /** Exact vibrant pink RGB(255, 59, 118) measured on GBP CN nameplate & telop rim. */
+  brandPinkPrimary: '#FF3B76',
   brandPinkHighlight: '#FF6B96',
-  boxSurface: 'rgba(255, 255, 255, 0.93)',
-  boxShadow: 'rgba(0, 0, 0, 0.14)',
-  halftoneDot: '#D8D8DE',
+  boxSurface: 'rgba(255, 255, 255, 0.89)',
+  boxShadow: 'rgba(0, 0, 0, 0.20)',
+  halftoneDot: '#C0C0C8',
   dialogueText: '#4A4A4F',
   dialogueTextRead: 'transparent',
   nameplateText: '#FFFFFF',
@@ -91,14 +91,14 @@ export const DIALOGUE_BOX_1080: DialogueBoxMetrics = {
   h: 184,
   x: 170,
   bottom: 42,
-  radius: 22,
+  radius: 26,
   padTop: 22,
   padRight: 44,
   padBottom: 18,
   padLeft: 38,
-  shadowY: 3,
-  fontSize: 38,
-  lineHeight: 52,
+  shadowY: 4,
+  fontSize: 40,
+  lineHeight: 56,
 };
 
 export const DIALOGUE_BOX_720: DialogueBoxMetrics = {
@@ -106,40 +106,40 @@ export const DIALOGUE_BOX_720: DialogueBoxMetrics = {
   h: 123,
   x: 113,
   bottom: 28,
-  radius: 15,
+  radius: 17,
   padTop: 15,
   padRight: 29,
   padBottom: 12,
   padLeft: 25,
-  shadowY: 2,
-  fontSize: 25,
-  lineHeight: 35,
+  shadowY: 3,
+  fontSize: 27,
+  lineHeight: 37,
 };
 
 export const NAMEPLATE_1080: NameplateMetrics = {
-  h: 62,
-  minW: 416,
-  maxW: 680,
+  h: 64,
+  minW: 340,
+  maxW: 620,
   offsetX: 0,
-  offsetTop: -60,
-  border: 3.5,
-  padLeft: 36,
-  padRight: 74,
-  fontSize: 39,
-  meteorSize: 62,
+  offsetTop: -62,
+  border: 3,
+  padLeft: 38,
+  padRight: 36,
+  fontSize: 42,
+  meteorSize: 66,
 };
 
 export const NAMEPLATE_720: NameplateMetrics = {
-  h: 41,
-  minW: 277,
-  maxW: 453,
+  h: 43,
+  minW: 227,
+  maxW: 413,
   offsetX: 0,
-  offsetTop: -40,
-  border: 2.3,
-  padLeft: 24,
-  padRight: 49,
-  fontSize: 26,
-  meteorSize: 41,
+  offsetTop: -41,
+  border: 2,
+  padLeft: 25,
+  padRight: 24,
+  fontSize: 28,
+  meteorSize: 44,
 };
 
 export const TELOP_1080: TelopMetrics = {
@@ -417,8 +417,8 @@ export const HALFTONE_MOTIF: SvgMotif = {
   viewBox: '0 0 56 48',
   markup:
     '<svg xmlns="http://www.w3.org/2000/svg" width="56" height="48" viewBox="0 0 56 48">' +
-    '<circle cx="14" cy="12" r="5" fill="#D8D8DE"/>' +
-    '<circle cx="42" cy="36" r="5" fill="#D8D8DE"/>' +
+    '<circle cx="14" cy="12" r="5.6" fill="#C0C0C8"/>' +
+    '<circle cx="42" cy="36" r="5.6" fill="#C0C0C8"/>' +
     '</svg>',
 };
 
@@ -427,26 +427,29 @@ export const NAMEPLATE_HALFTONE_MOTIF: SvgMotif = {
   viewBox: '0 0 44 36',
   markup:
     '<svg xmlns="http://www.w3.org/2000/svg" width="44" height="36" viewBox="0 0 44 36">' +
-    '<circle cx="11" cy="9" r="4.2" fill="rgba(255,255,255,0.16)"/>' +
-    '<circle cx="33" cy="27" r="4.2" fill="rgba(255,255,255,0.16)"/>' +
+    '<circle cx="11" cy="9" r="5.2" fill="rgba(255,255,255,0.28)"/>' +
+    '<circle cx="33" cy="27" r="5.2" fill="rgba(255,255,255,0.28)"/>' +
     '</svg>',
 };
 
 /**
- * Nameplate right-edge icon matching `crop_nameplate.png`:
- * hollow white-outlined 5-point star (filled `#FF457C`) at bottom-left +
- * 3 clean parallel diagonal white streaks shooting up-right.
+ * Nameplate right-edge slanted cap matching `crop_nameplate.png`:
+ * continues the pink body & 3 px top/bottom white rim into a 48° diagonal
+ * right cut lined by 3 parallel white streaks + a hollow white-outlined
+ * 5-point star resting cleanly at the bottom edge.
  */
 export const METEOR_MOTIF: SvgMotif = {
-  viewBox: '0 0 120 110',
+  viewBox: '0 0 78 68',
   markup:
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 110">' +
-    '<g stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">' +
-    '<line x1="34" y1="68" x2="96" y2="8"/>' +
-    '<line x1="48" y1="78" x2="108" y2="18"/>' +
-    '<line x1="58" y1="90" x2="114" y2="34"/>' +
-    '<path d="M36 58 L43 74 L60 76 L47 87 L51 104 L36 95 L21 104 L25 87 L12 76 L29 74 Z" fill="#FF457C"/>' +
-    '</g></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 78 68">' +
+    '<path d="M0 2.5 H68 C71.5 2.5 73 5.5 70 9 L22 62.5 H0 Z" fill="#FF3B76"/>' +
+    '<path d="M0 1.5 H68 C72 1.5 73.5 4.8 70.5 8.5 L22 62.5 H0" fill="none" stroke="#FFFFFF" stroke-width="3.2" stroke-linejoin="round"/>' +
+    '<g stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round">' +
+    '<line x1="61" y1="3" x2="14" y2="57"/>' +
+    '<line x1="50" y1="3" x2="5" y2="54"/>' +
+    '</g>' +
+    '<path d="M18 33 L22.7 43.2 L33.8 44.6 L25.6 52.1 L27.8 63 L18 57.3 L8.2 63 L10.4 52.1 L2.2 44.6 L13.3 43.2 Z" fill="#FF3B76" stroke="#FFFFFF" stroke-width="3.2" stroke-linejoin="round"/>' +
+    '</svg>',
 };
 
 export function svgDataUri(motif: SvgMotif): string {

@@ -41,6 +41,7 @@ export interface StageModelNode {
   expression?: (id?: number | string) => unknown;
   internalModel?: {
     coreModel?: {
+      getParamFloat?: (id: string) => number;
       setParamFloat?: (id: string, value: number, weight?: number) => unknown;
     };
   };
@@ -340,10 +341,52 @@ export interface Live2dActorState {
   baseScale: number;
   alpha: number;
   brightness: number;
+  fadeAlpha: number;
+  fadeFrom: number;
+  fadeTarget: number;
+  fadeStartMs: number;
+  fadeDurationMs: number;
   dimFilter?: { matrix: number[] } | null;
   hookAttached?: boolean;
+  instantNextMotion?: boolean;
   lastMotionGroup?: string;
   lastExpressionName?: string;
+}
+
+interface MotionLike {
+  onFinishHandler?: () => void;
+  setFadeIn?: (ms: number) => void;
+  setFadeOut?: (ms: number) => void;
+  getFadeIn?: () => number;
+  getFadeOut?: () => number;
+}
+
+interface InternalMotionManagerLike {
+  groups?: { idle?: string };
+  definitions?: Record<string, unknown>;
+  motionGroups?: Record<string, Array<MotionLike | null | undefined>>;
+  playing?: boolean;
+  state?: {
+    start?: (motion: unknown, group: string, index: number, priority: number) => boolean;
+  };
+  queueManager?: { startMotion?: (motion: unknown) => unknown };
+  createMotion?: (data: ArrayBuffer, group: string, definition: unknown) => MotionLike;
+  _startMotion?: (motion: unknown, onFinish?: () => void) => unknown;
+  loadMotion?: (group: string, index: number) => Promise<unknown>;
+  expressionManager?: {
+    definitions?: Array<{ name?: string; Name?: string }>;
+    loadExpression?: (index: number) => Promise<unknown>;
+  };
+}
+
+interface InternalModelLike {
+  on?: (event: string, fn: () => void) => void;
+  eyeBlink?: unknown;
+  updateNaturalMovements?: () => void;
+  update?: (dt: number, now: number) => void;
+  originalHeight?: number;
+  height?: number;
+  motionManager?: InternalMotionManagerLike;
 }
 
 export interface Live2dFrameDrive {
@@ -384,6 +427,31 @@ function setLive2dVirtualClock(nowMs: number): void {
   }
 }
 
+/** Parse `$fadein=` / `$fadeout=` (ms) directly from a Cubism 2.1 `.mtn` header. */
+function parseMtnFadeDurations(data: ArrayBuffer): { fadeIn?: number; fadeOut?: number } {
+  if (typeof TextDecoder === 'undefined') return {};
+  try {
+    const headLen = Math.min(data.byteLength, 512);
+    const text = new TextDecoder('ascii').decode(new Uint8Array(data, 0, headLen));
+    const fiMatch = /^\$fadein=(\d+)/m.exec(text);
+    const foMatch = /^\$fadeout=(\d+)/m.exec(text);
+    return {
+      fadeIn: fiMatch?.[1] !== undefined ? Number.parseInt(fiMatch[1], 10) : undefined,
+      fadeOut: foMatch?.[1] !== undefined ? Number.parseInt(foMatch[1], 10) : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function getCoreParam(model: StageModelNode, id: string): number | undefined {
+  const coreModel = model.internalModel?.coreModel;
+  if (coreModel !== undefined && typeof coreModel.getParamFloat === 'function') {
+    return coreModel.getParamFloat(id);
+  }
+  return undefined;
+}
+
 function setCoreParam(model: StageModelNode, id: string, value: number): void {
   const coreModel = model.internalModel?.coreModel;
   if (coreModel !== undefined && typeof coreModel.setParamFloat === 'function') {
@@ -414,34 +482,35 @@ function applyModelTransform(actor: Live2dActorState): void {
   const model = actor.model;
   model.x = actor.baseX;
   model.y = actor.baseY;
-  // Real GBP dims listeners with color multiplication (not alpha translucency,
-  // which makes bright backgrounds bleed through faces like a ghost).
-  model.alpha = actor.placeholder ? actor.alpha : 1;
+  const effectiveAlpha = Math.max(0, Math.min(1, actor.fadeAlpha));
   if (typeof model.scale.set === 'function') {
     model.scale.set(actor.baseScale, actor.baseScale);
   } else {
     model.scale.x = actor.baseScale;
     model.scale.y = actor.baseScale;
   }
-  if (!actor.placeholder) {
-    const filterable = model as unknown as {
-      filters?: unknown[] | null;
-      zIndex?: number;
-      tint?: number;
-    };
-    if (actor.brightness >= 0.99) {
-      filterable.filters = null;
-      filterable.tint = 0xffffff;
-    } else if (actor.dimFilter !== undefined && actor.dimFilter !== null) {
-      const b = Math.max(0, Math.min(1, actor.brightness));
-      actor.dimFilter.matrix = [b, 0, 0, 0, 0, 0, b, 0, 0, 0, 0, 0, b, 0, 0, 0, 0, 0, 1, 0];
-      filterable.filters = [actor.dimFilter];
-    } else {
-      const ch = Math.max(0, Math.min(255, Math.round(actor.brightness * 255)));
-      filterable.tint = (ch << 16) | (ch << 8) | ch;
-    }
-    filterable.zIndex = actor.brightness >= 0.99 ? 20 : 10;
+  if (actor.placeholder) {
+    model.alpha = actor.alpha * effectiveAlpha;
+    return;
   }
+  // Never attach PixiJS Filters (AlphaFilter / ColorMatrixFilter) directly to
+  // a Live2DModel: Cubism 2.1's `clipManager` + `renderer.state.reset()`
+  // corrupts PixiJS's FilterSystem render-target stack. StoryPlayer composites
+  // fading actors via an offscreen RenderTexture sprite instead.
+  model.alpha = 1;
+  const filterable = model as unknown as {
+    filters?: unknown[] | null;
+    zIndex?: number;
+    tint?: number;
+  };
+  filterable.filters = null;
+  if (actor.brightness >= 0.99) {
+    filterable.tint = 0xffffff;
+  } else {
+    const ch = Math.max(0, Math.min(255, Math.round(actor.brightness * 255)));
+    filterable.tint = (ch << 16) | (ch << 8) | ch;
+  }
+  filterable.zIndex = actor.brightness >= 0.99 ? 20 : 10;
 }
 
 export class Live2dStageRuntime {
@@ -485,48 +554,82 @@ export class Live2dStageRuntime {
     // nothing fights GBP `.mtn` clips or our deterministic blink/lip-sync hook.
     setLive2dVirtualClock(this.lastFrameMs ?? 0);
     let hookAttached = false;
-    const internalModel = (
-      result.model as unknown as {
-        internalModel?: {
-          on?: (event: string, fn: () => void) => void;
-          eyeBlink?: unknown;
-          updateNaturalMovements?: () => void;
-          motionManager?: {
-            groups?: { idle?: string };
-            definitions?: Record<string, unknown>;
-            queueManager?: { startMotion?: (motion: unknown) => unknown };
-            _startMotion?: (motion: unknown, onFinish?: () => void) => unknown;
-          };
-        };
-      }
-    ).internalModel;
+    const internalModel = (result.model as unknown as { internalModel?: InternalModelLike })
+      .internalModel;
     if (!result.placeholder && internalModel !== undefined) {
       // Stop built-in random blink & sine-wave bobbing from fighting `.mtn`.
       internalModel.eyeBlink = undefined;
       if (typeof internalModel.updateNaturalMovements === 'function') {
         internalModel.updateNaturalMovements = () => undefined;
       }
+      // Run fixed 60 Hz substeps strictly inside `_render()` (calling
+      // `internalModel.update()` outside `_render()` lets Cubism 2.1's
+      // clipManager corrupt PixiJS GL state -> GL_INVALID_OPERATION).
+      if (typeof internalModel.update === 'function') {
+        const origUpdate = internalModel.update.bind(internalModel);
+        internalModel.update = (dt: number, _now: number) => {
+          const totalDt = Math.max(0, Math.min(200, dt));
+          const substeps = Math.max(1, Math.round(totalDt / FIXED_STEP_MS));
+          const stepDt = totalDt > 0 ? totalDt / substeps : FIXED_STEP_MS;
+          const endNow = live2dVirtualNowMs;
+          const startNow = endNow - totalDt;
+          for (let s = 1; s <= substeps; s += 1) {
+            const substepNow = startNow + stepDt * s;
+            setLive2dVirtualClock(substepNow);
+            origUpdate(stepDt, substepNow);
+          }
+          setLive2dVirtualClock(endNow);
+        };
+      }
       // GBP names idle clips `idle01` (not `idle`); bind it so finished
       // gestures ease into natural breathing instead of snapping to T-pose.
       const mm = internalModel.motionManager;
       if (mm !== undefined) {
-        if (mm.groups !== undefined && mm.definitions !== undefined && 'idle01' in mm.definitions) {
-          mm.groups.idle = 'idle01';
+        const idleGroup =
+          mm.definitions !== undefined && 'idle01' in mm.definitions ? 'idle01' : undefined;
+        if (mm.groups !== undefined && idleGroup !== undefined) {
+          mm.groups.idle = idleGroup;
         }
-        // Smooth crossfade: let MotionQueueManager blend previous -> next
-        // over fadeOut/fadeIn instead of abruptly calling stopAllMotions().
+        // Preserve native `.mtn` `$fadein` / `$fadeout` (typically 1000 ms for
+        // GBP gestures, vs pixi-live2d-display's 500 ms default override).
+        // Idle clips declare `$fadein=0`, so ease back into idle over 1200 ms.
+        if (typeof mm.createMotion === 'function') {
+          const origCreate = mm.createMotion.bind(mm);
+          mm.createMotion = (data: ArrayBuffer, group: string, definition: unknown) => {
+            const motion = origCreate(data, group, definition);
+            const native = parseMtnFadeDurations(data);
+            const isIdle = group === (mm.groups?.idle ?? 'idle01');
+            const fadeIn = isIdle
+              ? Math.max(native.fadeIn ?? 0, 1200)
+              : native.fadeIn !== undefined && native.fadeIn > 0
+                ? native.fadeIn
+                : 1000;
+            const fadeOut =
+              native.fadeOut !== undefined && native.fadeOut > 0 ? native.fadeOut : 1000;
+            motion.setFadeIn?.(fadeIn);
+            motion.setFadeOut?.(fadeOut);
+            return motion;
+          };
+        }
+        // Smooth crossfade: let MotionQueueManager blend previous -> next over
+        // native `.mtn` fadeOut/fadeIn instead of calling stopAllMotions().
+        // Only bypass fadeIn on the initial pose of a freshly-appearing hidden
+        // actor so she fades in already holding her pose rather than swinging up.
         if (mm.queueManager !== undefined && typeof mm.queueManager.startMotion === 'function') {
           const queueManager = mm.queueManager;
           mm._startMotion = (motion: unknown, onFinish?: () => void) => {
+            const live = this.actors.get(asset.characterId);
             if (motion !== null && typeof motion === 'object') {
-              const m = motion as {
-                onFinishHandler?: () => void;
-                setFadeIn?: (ms: number) => void;
-                setFadeOut?: (ms: number) => void;
-              };
+              const m = motion as MotionLike;
               m.onFinishHandler = onFinish;
-              m.setFadeIn?.(350);
-              m.setFadeOut?.(350);
+              if (live?.instantNextMotion === true) {
+                live.instantNextMotion = false;
+                const savedFadeIn = m.getFadeIn?.();
+                m.setFadeIn?.(0);
+                const started = queueManager.startMotion?.(motion);
+                if (savedFadeIn !== undefined && savedFadeIn > 0) m.setFadeIn?.(savedFadeIn);
+                return started;
+              }
             }
             return queueManager.startMotion?.(motion);
           };
@@ -542,9 +645,12 @@ export class Live2dStageRuntime {
           const blink = sampleBlink(nowMs, live.seed);
           const breathing = sampleBreathing(nowMs, live.seed);
           const mouth = mouthOpenValue(live.lipSyncMode, live.rms);
-          if (blink.isBlinking) {
+          const eyeId = isC2 ? BLINK_PARAM_LEFT_C2 : BLINK_PARAM_LEFT_C4;
+          const currentEye = getCoreParam(live.model, eyeId);
+          // Do not fight or double-close eyes that `.mtn` keyframes already shut.
+          if (blink.isBlinking && (currentEye === undefined || currentEye > 0.35)) {
             const eyeOpen = 1 - blink.amount;
-            setCoreParam(live.model, isC2 ? BLINK_PARAM_LEFT_C2 : BLINK_PARAM_LEFT_C4, eyeOpen);
+            setCoreParam(live.model, eyeId, eyeOpen);
             setCoreParam(live.model, isC2 ? BLINK_PARAM_RIGHT_C2 : BLINK_PARAM_RIGHT_C4, eyeOpen);
           }
           setCoreParam(live.model, isC2 ? MOUTH_PARAM_C2 : MOUTH_PARAM_C4, mouth);
@@ -565,6 +671,11 @@ export class Live2dStageRuntime {
       baseScale: this.loadOptions.baseScale ?? 1,
       alpha: 1,
       brightness: 1,
+      fadeAlpha: 1,
+      fadeFrom: 1,
+      fadeTarget: 1,
+      fadeStartMs: 0,
+      fadeDurationMs: 0,
       dimFilter,
       hookAttached,
     };
@@ -591,6 +702,11 @@ export class Live2dStageRuntime {
       baseScale: this.loadOptions.baseScale ?? 1,
       alpha: 1,
       brightness: 1,
+      fadeAlpha: 1,
+      fadeFrom: 1,
+      fadeTarget: 1,
+      fadeStartMs: 0,
+      fadeDurationMs: 0,
     };
     this.actors.set(characterId, actor);
     return actor;
@@ -641,10 +757,41 @@ export class Live2dStageRuntime {
       applyModelTransform(actor);
     }
     for (const [id, actor] of this.actors.entries()) {
-      if (!visibleIds.has(id)) {
+      if (!visibleIds.has(id) && !this.isFadingOut(id)) {
         actor.model.visible = false;
       }
     }
+  }
+
+  /** Start a smooth fade-in (`0 -> 1`, ease-out cubic) on character appearance. */
+  beginFadeIn(characterId: number, nowMs: number, durationMs = 280): void {
+    const actor = this.actors.get(characterId);
+    if (actor === undefined) return;
+    setLive2dVirtualClock(nowMs);
+    actor.fadeFrom = 0;
+    actor.fadeAlpha = 0;
+    actor.fadeTarget = 1;
+    actor.fadeStartMs = nowMs;
+    actor.fadeDurationMs = Math.max(0, durationMs);
+    actor.model.visible = true;
+    applyModelTransform(actor);
+  }
+
+  /** Start a smooth fade-out (`alpha -> 0`, ease-in quadratic) on character hide. */
+  beginFadeOut(characterId: number, nowMs: number, durationMs = 240): void {
+    const actor = this.actors.get(characterId);
+    if (actor === undefined || !actor.model.visible) return;
+    if (actor.fadeTarget === 0 && actor.fadeDurationMs > 0) return;
+    actor.fadeFrom = actor.fadeAlpha;
+    actor.fadeTarget = 0;
+    actor.fadeStartMs = nowMs;
+    actor.fadeDurationMs = Math.max(0, durationMs);
+    applyModelTransform(actor);
+  }
+
+  isFadingOut(characterId: number): boolean {
+    const actor = this.actors.get(characterId);
+    return actor !== undefined && actor.fadeTarget === 0 && actor.fadeDurationMs > 0;
   }
 
   /** Set per-actor lip-sync inputs (mode 2 keeps the mouth closed). */
@@ -696,30 +843,38 @@ export class Live2dStageRuntime {
     await Promise.all(tasks);
   }
 
-  /** Drive deterministic blink / breathing / mouth parameters with 60 Hz substeps. */
+  /** Drive deterministic fades, blink / breathing / mouth parameters with 60 Hz substeps. */
   updateFrame(nowMs: number): void {
     const startMs = this.lastFrameMs === null ? nowMs - FIXED_STEP_MS : this.lastFrameMs;
     const totalDelta = Math.max(0, Math.min(200, nowMs - startMs));
     this.lastFrameMs = nowMs;
 
-    // Substep Live2D in fixed 16.67 ms ticks so physics & motions never jitter
-    // when capture advances multiple 60 Hz story frames at once.
-    const substeps = Math.max(1, Math.round(totalDelta / FIXED_STEP_MS));
-    const stepDt = totalDelta > 0 ? totalDelta / substeps : FIXED_STEP_MS;
-    const hasVisibleRealActor = [...this.actors.values()].some(
-      (actor) => actor.model.visible && !actor.placeholder,
-    );
-
-    if (hasVisibleRealActor) {
-      for (let s = 1; s <= substeps; s += 1) {
-        const substepNow = startMs + stepDt * s;
-        setLive2dVirtualClock(substepNow);
-        for (const actor of this.actors.values()) {
-          if (!actor.model.visible || actor.placeholder) continue;
-          const updatable = actor.model as unknown as { update?: (deltaMs: number) => void };
-          updatable.update?.(stepDt);
+    // Advance smooth character appearance/exit fades (matching real GBP CN).
+    for (const actor of this.actors.values()) {
+      if (actor.fadeDurationMs > 0) {
+        const t = Math.max(0, Math.min(1, (nowMs - actor.fadeStartMs) / actor.fadeDurationMs));
+        const eased = actor.fadeTarget > actor.fadeFrom ? 1 - (1 - t) ** 3 : t ** 2;
+        actor.fadeAlpha = actor.fadeFrom + (actor.fadeTarget - actor.fadeFrom) * eased;
+        if (t >= 1) {
+          actor.fadeAlpha = actor.fadeTarget;
+          actor.fadeDurationMs = 0;
+          if (actor.fadeTarget <= 0.005) {
+            actor.model.visible = false;
+            actor.lastMotionGroup = undefined;
+            actor.lastExpressionName = undefined;
+          }
         }
+        applyModelTransform(actor);
       }
+    }
+
+    // Advance Live2D model timers on the virtual clock; our wrapped
+    // `internalModel.update` performs true 60 Hz substepping safely inside `_render()`.
+    setLive2dVirtualClock(nowMs);
+    for (const actor of this.actors.values()) {
+      if (!actor.model.visible || actor.placeholder) continue;
+      const m = actor.model as unknown as { update?: (deltaMs: number) => void };
+      m.update?.(totalDelta > 0 ? totalDelta : FIXED_STEP_MS);
     }
 
     setLive2dVirtualClock(nowMs);
@@ -744,15 +899,32 @@ export class Live2dStageRuntime {
 
   /**
    * Play a motion group on a loaded model (no-op for placeholders).
-   * Uses `MotionPriority.FORCE` (3) so new gestures actually preempt an active
-   * `NORMAL` clip, while deduping identical consecutive requests (`layout` -> `say`).
+   * Starts synchronously from `motionManager.motionGroups` when already
+   * preloaded so freshly-appearing actors never flash a frame-0 arms-down
+   * pose before the async `startMotion()` microtask resolves.
    */
-  playMotion(characterId: number, group: string, index = 0, force = false): void {
+  playMotion(characterId: number, group: string, index = 0, force = false, instant = false): void {
     const actor = this.actors.get(characterId);
     if (actor === undefined || group.length === 0) return;
     if (!force && actor.lastMotionGroup === group) return;
     actor.lastMotionGroup = group;
+    if (instant) actor.instantNextMotion = true;
     try {
+      const mm = (actor.model as unknown as { internalModel?: InternalModelLike }).internalModel
+        ?.motionManager;
+      const cached = mm?.motionGroups?.[group]?.[index];
+      if (
+        cached !== null &&
+        cached !== undefined &&
+        mm?.state?.start !== undefined &&
+        mm._startMotion !== undefined
+      ) {
+        if (mm.state.start(cached, group, index, 3)) {
+          mm.playing = true;
+          mm._startMotion(cached);
+          return;
+        }
+      }
       const m = actor.model.motion?.(group, index, 3);
       if (m && typeof (m as Promise<unknown>).catch === 'function') {
         void (m as Promise<unknown>).catch(() => undefined);

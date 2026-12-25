@@ -7,10 +7,10 @@
  */
 
 :root {
-  --bt-pink: #ff457c;
+  --bt-pink: #ff3b76;
   --bt-pink-dot: #ff6b96;
-  --bt-box-surface: rgba(255, 255, 255, 0.93);
-  --bt-box-shadow: rgba(0, 0, 0, 0.14);
+  --bt-box-surface: rgba(255, 255, 255, 0.89);
+  --bt-box-shadow: rgba(0, 0, 0, 0.2);
   --bt-dialogue-text: #4a4a4f;
   --bt-telop-text: #444448;
   --bt-nameplate-text: #ffffff;
@@ -23,29 +23,29 @@
   --bt-box-h: 184px;
   --bt-box-x: 170px;
   --bt-box-bottom: 42px;
-  --bt-box-radius: 24px;
+  --bt-box-radius: 26px;
   --bt-box-pad-top: 22px;
   --bt-box-pad-right: 44px;
   --bt-box-pad-bottom: 18px;
   --bt-box-pad-left: 38px;
-  --bt-box-shadow-y: 3px;
-  --bt-box-font-size: 36px;
-  --bt-box-line-height: 52px;
-  --bt-nameplate-h: 62px;
-  --bt-nameplate-min-w: 416px;
-  --bt-nameplate-max-w: 680px;
-  --bt-nameplate-offset-x: 4px;
-  --bt-nameplate-offset-top: -61px;
+  --bt-box-shadow-y: 4px;
+  --bt-box-font-size: 40px;
+  --bt-box-line-height: 56px;
+  --bt-nameplate-h: 64px;
+  --bt-nameplate-min-w: 340px;
+  --bt-nameplate-max-w: 620px;
+  --bt-nameplate-offset-x: 0px;
+  --bt-nameplate-offset-top: -62px;
   --bt-nameplate-border: 3px;
-  --bt-nameplate-pad-left: 42px;
-  --bt-nameplate-pad-right: 76px;
-  --bt-nameplate-font-size: 36px;
-  --bt-nameplate-meteor: 54px;
-  --bt-telop-w: 960px;
-  --bt-telop-h: 96px;
-  --bt-telop-inner-h: 64px;
-  --bt-telop-rim-x: 44px;
-  --bt-telop-font-size: 36px;
+  --bt-nameplate-pad-left: 38px;
+  --bt-nameplate-pad-right: 36px;
+  --bt-nameplate-font-size: 42px;
+  --bt-nameplate-meteor: 66px;
+  --bt-telop-w: 980px;
+  --bt-telop-h: 100px;
+  --bt-telop-inner-h: 68px;
+  --bt-telop-rim-x: 38px;
+  --bt-telop-font-size: 38px;
   --bt-letterbox-h: 74px;
 
   /* SIL OFL 1.1 rounded CJK stack (OPPOSans-R deliberately absent). */
@@ -53,9 +53,9 @@
     'JiangChengYuanTi 500W', 'JiangChengYuanTi', 'Resource Han Rounded CN', 'ResourceHanRoundedCN',
     'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', 'Hiragino Sans', sans-serif;
 
-  --bt-motif-halftone: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='48' viewBox='0 0 56 48'%3E%3Ccircle cx='14' cy='12' r='5' fill='%23D8D8DE'/%3E%3Ccircle cx='42' cy='36' r='5' fill='%23D8D8DE'/%3E%3C/svg%3E");
-  --bt-motif-nameplate-dots: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='36' viewBox='0 0 44 36'%3E%3Ccircle cx='11' cy='9' r='4.8' fill='rgba(255,255,255,0.22)'/%3E%3Ccircle cx='33' cy='27' r='4.8' fill='rgba(255,255,255,0.22)'/%3E%3C/svg%3E");
-  --bt-motif-meteor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 110'%3E%3Cg stroke='%23FFFFFF' stroke-width='5.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cline x1='34' y1='68' x2='96' y2='8'/%3E%3Cline x1='48' y1='78' x2='108' y2='18'/%3E%3Cline x1='58' y1='90' x2='114' y2='34'/%3E%3Cpath d='M36 58 L43 74 L60 76 L47 87 L51 104 L36 95 L21 104 L25 87 L12 76 L29 74 Z' fill='%23FF457C'/%3E%3C/g%3E%3C/svg%3E");
+  --bt-motif-halftone: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='48' viewBox='0 0 56 48'%3E%3Ccircle cx='14' cy='12' r='5.6' fill='%23C0C0C8'/%3E%3Ccircle cx='42' cy='36' r='5.6' fill='%23C0C0C8'/%3E%3C/svg%3E");
+  --bt-motif-nameplate-dots: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='36' viewBox='0 0 44 36'%3E%3Ccircle cx='11' cy='9' r='5.2' fill='rgba(255,255,255,0.28)'/%3E%3Ccircle cx='33' cy='27' r='5.2' fill='rgba(255,255,255,0.28)'/%3E%3C/svg%3E");
+  --bt-motif-meteor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 78 68'%3E%3Cpath d='M0 2.5 H68 C71.5 2.5 73 5.5 70 9 L22 62.5 H0 Z' fill='%23FF3B76'/%3E%3Cpath d='M0 1.5 H68 C72 1.5 73.5 4.8 70.5 8.5 L22 62.5 H0' fill='none' stroke='%23FFFFFF' stroke-width='3.2' stroke-linejoin='round'/%3E%3Cg stroke='%23FFFFFF' stroke-width='3.2' stroke-linecap='round'%3E%3Cline x1='61' y1='3' x2='14' y2='57'/%3E%3Cline x1='50' y1='3' x2='5' y2='54'/%3E%3C/g%3E%3Cpath d='M18 33 L22.7 43.2 L33.8 44.6 L25.6 52.1 L27.8 63 L18 57.3 L8.2 63 L10.4 52.1 L2.2 44.6 L13.3 43.2 Z' fill='%23FF3B76' stroke='%23FFFFFF' stroke-width='3.2' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 .bt-overlay {
@@ -112,7 +112,7 @@
     var(--bt-box-pad-left);
   border-radius: var(--bt-box-radius);
   background: var(--bt-box-surface);
-  box-shadow: 0 var(--bt-box-shadow-y) 8px var(--bt-box-shadow);
+  box-shadow: 0 var(--bt-box-shadow-y) 6px var(--bt-box-shadow);
   overflow: visible;
   z-index: 6;
 }
@@ -137,14 +137,14 @@
   position: absolute;
   right: 0;
   bottom: 0;
-  width: 340px;
+  width: 360px;
   height: 184px;
   background-image: var(--bt-motif-halftone);
-  background-size: 32px 28px;
+  background-size: 34px 28px;
   background-repeat: repeat;
-  opacity: 0.42;
-  -webkit-mask-image: linear-gradient(138deg, transparent 42%, #000000 84%);
-  mask-image: linear-gradient(138deg, transparent 42%, #000000 84%);
+  opacity: 0.62;
+  -webkit-mask-image: linear-gradient(135deg, transparent 42%, #000000 84%);
+  mask-image: linear-gradient(135deg, transparent 42%, #000000 84%);
 }
 
 .bt-dialogue__body {
@@ -154,6 +154,7 @@
   line-height: var(--bt-box-line-height);
   font-weight: 500;
   color: var(--bt-dialogue-text);
+  -webkit-text-stroke: 0.35px var(--bt-dialogue-text);
   white-space: pre-wrap;
   word-break: break-word;
   z-index: 3;
@@ -184,23 +185,24 @@
   max-width: var(--bt-nameplate-max-w);
   box-sizing: border-box;
   padding: 0 var(--bt-nameplate-pad-right) 0 var(--bt-nameplate-pad-left);
-  border-radius: 9999px;
+  border-radius: 9999px 0 0 9999px;
   border: var(--bt-nameplate-border) solid #ffffff;
+  border-right: none;
   background: var(--bt-pink);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.14));
   z-index: 4;
 }
 
 .bt-nameplate__dots {
   position: absolute;
   inset: 0;
-  border-radius: 9999px;
+  border-radius: 9999px 0 0 9999px;
   overflow: hidden;
   background-image: var(--bt-motif-nameplate-dots);
   background-size: 26px 22px;
   background-repeat: repeat;
-  -webkit-mask-image: linear-gradient(100deg, rgba(0, 0, 0, 0.92) 0%, transparent 74%);
-  mask-image: linear-gradient(100deg, rgba(0, 0, 0, 0.92) 0%, transparent 74%);
+  -webkit-mask-image: linear-gradient(100deg, rgba(0, 0, 0, 0.95) 0%, transparent 72%);
+  mask-image: linear-gradient(100deg, rgba(0, 0, 0, 0.95) 0%, transparent 72%);
   pointer-events: none;
   z-index: 1;
 }
@@ -217,31 +219,15 @@
 
 .bt-nameplate__meteor {
   position: absolute;
-  right: 6px;
-  bottom: -3px;
-  width: var(--bt-nameplate-meteor);
-  height: var(--bt-nameplate-meteor);
+  left: calc(100% - 2px);
+  top: calc(var(--bt-nameplate-border) * -1);
+  width: calc(var(--bt-nameplate-h) * 1.21875);
+  height: calc(var(--bt-nameplate-h) + 4px);
   background-image: var(--bt-motif-meteor);
-  background-size: contain;
+  background-size: 100% 100%;
   background-repeat: no-repeat;
   pointer-events: none;
   z-index: 3;
-}
-
-/* Iconic GBP CN top-right `▸AUTO` indicator (crop_box_right.png). */
-.bt-auto-badge {
-  position: absolute;
-  right: 46px;
-  top: -16px;
-  font-size: calc(var(--bt-box-font-size) * 0.72);
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  color: var(--bt-pink);
-  -webkit-text-stroke: 6px #ffffff;
-  paint-order: stroke fill;
-  line-height: 1;
-  z-index: 5;
-  pointer-events: none;
 }
 
 /* ------------------------------------------------------------------ */

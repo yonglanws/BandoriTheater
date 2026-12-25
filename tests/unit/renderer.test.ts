@@ -1023,11 +1023,11 @@ describe('theme tokens — official GBP CN', () => {
   it('locks the measured GBP CN palette and 16:9 dialogue box geometry', () => {
     expect(THEME_VERSION).toBe('gbp-cn-1');
     expect(STAGE_ASPECT).toBeCloseTo(16 / 9, 10);
-    expect(COLOR_TOKENS.brandPinkPrimary).toBe('#FF457C');
+    expect(COLOR_TOKENS.brandPinkPrimary).toBe('#FF3B76');
     expect(COLOR_TOKENS.brandPinkHighlight).toBe('#FF6B96');
     expect(COLOR_TOKENS.dialogueText).toBe('#4A4A4F');
-    expect(COLOR_TOKENS.halftoneDot).toBe('#D8D8DE');
-    expect(DEFAULT_ACCENT.primary).toBe('#FF457C');
+    expect(COLOR_TOKENS.halftoneDot).toBe('#C0C0C8');
+    expect(DEFAULT_ACCENT.primary).toBe('#FF3B76');
     expect(DEFAULT_ACCENT.highlight).toBe('#FF6B96');
 
     expect(DIALOGUE_BOX_1080).toMatchObject({
@@ -1035,41 +1035,41 @@ describe('theme tokens — official GBP CN', () => {
       h: 184,
       x: 170,
       bottom: 42,
-      radius: 22,
+      radius: 26,
       padTop: 22,
       padRight: 44,
       padBottom: 18,
       padLeft: 38,
-      shadowY: 3,
-      fontSize: 38,
-      lineHeight: 52,
+      shadowY: 4,
+      fontSize: 40,
+      lineHeight: 56,
     });
     expect(DIALOGUE_BOX_720).toMatchObject({
       w: 1053,
       h: 123,
       x: 113,
       bottom: 28,
-      radius: 15,
-      fontSize: 25,
-      lineHeight: 35,
+      radius: 17,
+      fontSize: 27,
+      lineHeight: 37,
     });
     expect(DIALOGUE_BOX_720.w / DIALOGUE_BOX_1080.w).toBeCloseTo(2 / 3, 2);
   });
 
   it('locks the unified pink nameplate pill, centered telop and letterbox bars', () => {
     expect(NAMEPLATE_1080).toMatchObject({
-      h: 62,
-      minW: 416,
-      maxW: 680,
+      h: 64,
+      minW: 340,
+      maxW: 620,
       offsetX: 0,
-      offsetTop: -60,
-      border: 3.5,
-      padLeft: 36,
-      padRight: 74,
-      fontSize: 39,
+      offsetTop: -62,
+      border: 3,
+      padLeft: 38,
+      padRight: 36,
+      fontSize: 42,
     });
-    expect(NAMEPLATE_720.h).toBe(41);
-    expect(NAMEPLATE_720.minW).toBe(277);
+    expect(NAMEPLATE_720.h).toBe(43);
+    expect(NAMEPLATE_720.minW).toBe(227);
 
     expect(TELOP_1080).toMatchObject({
       w: 980,
@@ -1099,7 +1099,7 @@ describe('theme tokens — official GBP CN', () => {
     expect(accentForBand(999_999)).toBe(DEFAULT_ACCENT);
 
     const vars = accentCssVars(DEFAULT_ACCENT);
-    expect(vars['--bt-pink']).toBe('#FF457C');
+    expect(vars['--bt-pink']).toBe('#FF3B76');
     expect(vars['--bt-pink-dot']).toBe('#FF6B96');
   });
 
@@ -1126,12 +1126,12 @@ describe('theme tokens — official GBP CN', () => {
     const vars1080 = stageCssVars(at1080);
     expect(vars1080['--bt-box-w']).toBe('1580px');
     expect(vars1080['--bt-box-h']).toBe('184px');
-    expect(vars1080['--bt-nameplate-h']).toBe('62px');
+    expect(vars1080['--bt-nameplate-h']).toBe('64px');
     expect(vars1080['--bt-telop-h']).toBe('100px');
     expect(vars1080['--bt-letterbox-h']).toBe('74px');
     const vars720 = stageCssVars(at720);
     expect(vars720['--bt-box-w']).toBe('1053px');
-    expect(vars720['--bt-nameplate-h']).toBe('41px');
+    expect(vars720['--bt-nameplate-h']).toBe('43px');
   });
 
   it('uses only SIL OFL font families (never OPPOSans-R)', () => {
@@ -1143,11 +1143,11 @@ describe('theme tokens — official GBP CN', () => {
 
   it('ships crisp GBP halftone / nameplate-dot / star-speedline SVG motifs and typewriter cadence', () => {
     expect(HALFTONE_MOTIF.markup).toContain('<circle');
-    expect(HALFTONE_MOTIF.markup).toContain('#D8D8DE');
+    expect(HALFTONE_MOTIF.markup).toContain('#C0C0C8');
     expect(NAMEPLATE_HALFTONE_MOTIF.markup).toContain('<circle');
     expect(METEOR_MOTIF.markup).toContain('<svg');
     expect(METEOR_MOTIF.markup).toContain('#FFFFFF');
-    expect(METEOR_MOTIF.markup).toContain('#FF457C');
+    expect(METEOR_MOTIF.markup).toContain('#FF3B76');
     expect(svgDataUri(HALFTONE_MOTIF).startsWith('url("data:image/svg+xml,')).toBe(true);
 
     expect(typewriterVisibleChars(10, 0)).toBe(0);

@@ -1248,6 +1248,9 @@ export async function runBridgeVideoPipeline(
         streamId: 1,
         enableRepeat: false,
         closeWhenDone: true,
+        // Compositor tab capture includes DOM StoryOverlay dialogue/telop/icon
+        // so bridge output matches Page.captureScreenshot content.
+        captureSource: 'tab-display',
       },
     };
 
@@ -1433,6 +1436,7 @@ export async function createExportBridgeAdapter(
   let staticServer: StaticServer | null = null;
   let staticServerPromise: Promise<StaticServer> | null = null;
   let browser: DirectChromiumBrowser | null = null;
+  const bridgeFlagBrowsers = new WeakSet<DirectChromiumBrowser>();
   let browserPromise: Promise<DirectChromiumBrowser> | null = null;
   let disposed = false;
 
@@ -1472,9 +1476,14 @@ export async function createExportBridgeAdapter(
     return staticServerPromise;
   };
 
-  const launchBrowserLocked = async (video: VideoConfig): Promise<DirectChromiumBrowser> => {
+  const launchBrowserLocked = async (
+    video: VideoConfig,
+    forBridge = false,
+  ): Promise<DirectChromiumBrowser> => {
     if (disposed) throw new Error('Export bridge adapter is disposed');
-    if (browser !== null && !browser.isClosed) return browser;
+    if (browser !== null && !browser.isClosed && (!forBridge || bridgeFlagBrowsers.has(browser))) {
+      return browser;
+    }
     if (browser !== null) {
       const stale = browser;
       browser = null;
@@ -1483,6 +1492,13 @@ export async function createExportBridgeAdapter(
     const extraArgs: string[] = ['--enable-webgl'];
     if (shouldUseSwiftShader(video, process.env)) {
       extraArgs.push('--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader');
+    }
+    if (forBridge) {
+      // Page-side getDisplayMedia tab capture must auto-grant without user prompt.
+      extraArgs.push(
+        '--use-fake-ui-for-media-stream',
+        '--auto-select-tab-capture-source-by-default',
+      );
     }
     const launchOptions = {
       chromePath: config.render.chromePath.trim() === '' ? undefined : config.render.chromePath,
@@ -1497,6 +1513,7 @@ export async function createExportBridgeAdapter(
     browserPromise = launchPromise;
     try {
       const launched = await launchPromise;
+      if (forBridge) bridgeFlagBrowsers.add(launched);
       if (disposed) {
         await launched.close().catch(() => undefined);
         throw new Error('Export bridge adapter is disposed');
@@ -1508,10 +1525,12 @@ export async function createExportBridgeAdapter(
     }
   };
 
-  const ensureBrowser = (video: VideoConfig): Promise<DirectChromiumBrowser> => {
+  const ensureBrowser = (video: VideoConfig, forBridge = false): Promise<DirectChromiumBrowser> => {
     if (disposed) return Promise.reject(new Error('Export bridge adapter is disposed'));
-    if (browser !== null && !browser.isClosed) return Promise.resolve(browser);
-    return withBrowserLock(() => launchBrowserLocked(video));
+    if (browser !== null && !browser.isClosed && (!forBridge || bridgeFlagBrowsers.has(browser))) {
+      return Promise.resolve(browser);
+    }
+    return withBrowserLock(() => launchBrowserLocked(video, forBridge));
   };
 
   const resolveBridgePipeApi = (): NativePipeApi | null => {
@@ -1938,7 +1957,7 @@ export async function createExportBridgeAdapter(
         preferredPixelFormat: 'yuv420p',
         ...(lipSyncTracksUrl === undefined ? {} : { lipSyncTracksUrl }),
       };
-      const chrome = await ensureBrowser(video);
+      const chrome = await ensureBrowser(video, pipelineMode === 'bridge');
       const pageUrl = `${srv.baseUrl}/?cubism2SdkUrl=${encodeURIComponent(sdkUrl)}`;
       const newTargetUrl = `http://127.0.0.1:${chrome.port}/json/new?about%3Ablank`;
       const targetResp = await devToolsFetch(newTargetUrl, { method: 'PUT', signal });
@@ -2498,6 +2517,8 @@ export async function createExportBridgeAdapter(
           pipeEncoder: bridgeRes.pipeOpts.encoder,
           pipeFormat: bridgeRes.pipeOpts.format,
           pipeLowPower: bridgeRes.pipeOpts.lowPower ?? false,
+          captureSource: bridgeRes.summary.captureSource ?? 'tab-display',
+          captureTrack: bridgeRes.summary.captureTrack ?? null,
           renderSummaryMs: bridgeRes.summary.elapsedMs,
         };
       } else if ((phaseTimings['parallelSegments'] ?? 0) === 0) {

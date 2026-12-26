@@ -99,6 +99,7 @@ import {
 } from './live2d/stageLayout.js';
 import { TIMINGS_MS, typewriterVisibleChars } from './theme/tokens.js';
 import { StoryOverlay } from './ui/storyOverlay.js';
+import { TabDisplayFrameSource } from './capture/tabDisplaySource.js';
 import { sayDurationFrames } from '../common/sayTiming.js';
 
 export { SAY_BASE_SEC, SAY_PER_CHAR_SEC, sayDurationFrames } from '../common/sayTiming.js';
@@ -194,7 +195,11 @@ function lumaOf(r: number, g: number, b: number): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-/** CPU fallback: packed planar I420 (same byte layout as the GPU shader). */
+/**
+ * CPU fallback: packed planar I420 (`[Y | U | V]`, BT.709 TV range, same math as GPU shader).
+ * `rgba` bytes are 0..255 — normalize to 0..1 BEFORE computing `lumaOf` and Cb/Cr so
+ * `u`/`v` stay in [-0.5, 0.5] (never clamp raw 0..255 byte deltas to ±0.5).
+ */
 export function rgbaToI420(rgba: Uint8Array, width: number, height: number): Uint8Array {
   const ySize = width * height;
   const cw = width >> 1;
@@ -203,8 +208,8 @@ export function rgbaToI420(rgba: Uint8Array, width: number, height: number): Uin
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       const i = (y * width + x) * 4;
-      const luma = lumaOf(rgba[i] ?? 0, rgba[i + 1] ?? 0, rgba[i + 2] ?? 0);
-      out[y * width + x] = clampByte(16 + (219 * luma) / 255);
+      const luma = lumaOf((rgba[i] ?? 0) / 255, (rgba[i + 1] ?? 0) / 255, (rgba[i + 2] ?? 0) / 255);
+      out[y * width + x] = clampByte(16 + 219 * luma);
     }
   }
   const uOffset = ySize;
@@ -222,9 +227,10 @@ export function rgbaToI420(rgba: Uint8Array, width: number, height: number): Uin
           b += rgba[i + 2] ?? 0;
         }
       }
-      r /= 4;
-      g /= 4;
-      b /= 4;
+      // Average 2x2 RGB and normalize 0..255 -> 0..1 (divide by 4 * 255 = 1020).
+      r /= 1020;
+      g /= 1020;
+      b /= 1020;
       const luma = lumaOf(r, g, b);
       const u = clampUnit((b - luma) / (2 * (1 - 0.0722)));
       const v = clampUnit((r - luma) / (2 * (1 - 0.2126)));
@@ -235,7 +241,7 @@ export function rgbaToI420(rgba: Uint8Array, width: number, height: number): Uin
   return out;
 }
 
-/** CPU fallback: semi-planar NV12 (Y plane + interleaved UV plane). */
+/** CPU fallback: semi-planar NV12 (Y plane + interleaved UV plane, BT.709 TV range). */
 export function rgbaToNv12(rgba: Uint8Array, width: number, height: number): Uint8Array {
   const ySize = width * height;
   const cw = width >> 1;
@@ -244,8 +250,8 @@ export function rgbaToNv12(rgba: Uint8Array, width: number, height: number): Uin
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       const i = (y * width + x) * 4;
-      const luma = lumaOf(rgba[i] ?? 0, rgba[i + 1] ?? 0, rgba[i + 2] ?? 0);
-      out[y * width + x] = clampByte(16 + (219 * luma) / 255);
+      const luma = lumaOf((rgba[i] ?? 0) / 255, (rgba[i + 1] ?? 0) / 255, (rgba[i + 2] ?? 0) / 255);
+      out[y * width + x] = clampByte(16 + 219 * luma);
     }
   }
   let uv = ySize;
@@ -262,9 +268,9 @@ export function rgbaToNv12(rgba: Uint8Array, width: number, height: number): Uin
           b += rgba[i + 2] ?? 0;
         }
       }
-      r /= 4;
-      g /= 4;
-      b /= 4;
+      r /= 1020;
+      g /= 1020;
+      b /= 1020;
       const luma = lumaOf(r, g, b);
       out[uv] = clampByte(128 + 224 * clampUnit((b - luma) / (2 * (1 - 0.0722))));
       out[uv + 1] = clampByte(128 + 224 * clampUnit((r - luma) / (2 * (1 - 0.2126))));
@@ -379,6 +385,7 @@ export class StoryPlayer implements RenderDriver {
   private pixelFormat: PreferredPixelFormat = 'yuv420p';
   private pboRingSize = 4;
   private converter: GpuYuv420Converter | null = null;
+  private activeTabDisplaySource: TabDisplayFrameSource | null = null;
   private captureRT: RenderTexture | null = null;
   private rsStream: RsStreamClient | null = null;
   private sender: BinaryFrameSender | AsyncFrameSender | null = null;
@@ -1876,6 +1883,17 @@ export class StoryPlayer implements RenderDriver {
     return { repeated: false, bytes: bytes.byteLength };
   }
 
+  /** Factory for tab-capture source (`P1-19`) — overridable in unit tests. */
+  protected createTabDisplaySource(options: {
+    width: number;
+    height: number;
+    fps: number;
+    signal: AbortSignal;
+    convertToI420: (rgba: Uint8Array) => Uint8Array;
+  }): TabDisplayFrameSource {
+    return new TabDisplayFrameSource(options);
+  }
+
   async renderToEnd(job: RenderJobPayload): Promise<RenderSummary> {
     const startedAt =
       typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -1887,6 +1905,8 @@ export class StoryPlayer implements RenderDriver {
     const prevSender = this.sender;
     let wsSender: WholeFrameWsSender | null = null;
     let renderError: unknown;
+    let activeCaptureSource: string | undefined;
+    let activeCaptureTrack: RenderSummary['captureTrack'] | undefined;
 
     const startFrame = Math.max(0, job.segment?.startFrame ?? 0);
     const endFrame = Math.min(job.totalVideoFrames, job.segment?.endFrame ?? job.totalVideoFrames);
@@ -1941,7 +1961,63 @@ export class StoryPlayer implements RenderDriver {
       // (same post-capture break as the sequential CDP path). Never loop forever on
       // `maxVideoFrames` safety cap.
       const overlapConverter = this.converter;
-      if (overlapConverter !== null) {
+      const captureMode = job.bridgeWs?.captureSource ?? 'tab-display';
+      if (job.bridgeWs !== undefined && captureMode === 'tab-display') {
+        // Compositor tab capture includes DOM StoryOverlay (dialogue/nameplate/telop/icon)
+        // + WebGL canvas, matching Page.captureScreenshot content without per-frame CDP.
+        activeCaptureSource = 'tab-display';
+        const tabAbort = new AbortController();
+        const source = this.createTabDisplaySource({
+          width: job.width,
+          height: job.height,
+          fps: job.fps,
+          signal: tabAbort.signal,
+          convertToI420: (rgba) => rgbaToI420(rgba, job.width, job.height),
+        });
+        this.activeTabDisplaySource = source;
+        let lastBridgeSig: string | null = null;
+        let lastBridgeBytes: Uint8Array | null = null;
+        try {
+          await source.start();
+          activeCaptureTrack = source.trackInfo ?? undefined;
+          for (let vf = startFrame; vf < endFrame; vf += 1) {
+            if (this.phase === 'aborted') break;
+            await this.prepareFrame(vf);
+            const targetStory = storyFrameForVideoFrame(vf, job.fps);
+            const steps = Math.max(0, targetStory - this.clock.frameIndex);
+            if (steps > 0) await this.stepFrames(steps, { render: false });
+            noteBeatTiming(vf);
+            const signature = `${this.getStaticSceneSignature()}|${this.overlay.getRenderSignature()}`;
+            const keyframe =
+              vf === startFrame ||
+              (job.keyframeIntervalFrames !== undefined &&
+                job.keyframeIntervalFrames > 0 &&
+                (vf - startFrame) % job.keyframeIntervalFrames === 0);
+            if (!keyframe && signature === lastBridgeSig && lastBridgeBytes !== null) {
+              if (this.sender !== null) await this.sender.sendRepeat(1);
+              this.repeatedFrames += 1;
+              repeated += 1;
+            } else {
+              // One screen draw per emitted frame (stepFrames used render:false so zero double draws).
+              this.renderStage();
+              const bytes = await source.captureFrame();
+              if (this.phase === 'aborted') break;
+              if (this.sender !== null) await this.sender.sendFrame(bytes, { dedup: false });
+              lastBridgeBytes = bytes;
+              lastBridgeSig = signature;
+              this.renderedFrames += 1;
+              this.bytesSent += bytes.byteLength;
+              rendered += 1;
+              totalBytes += bytes.byteLength;
+            }
+            if (this.beatIndex >= storyBeatsLength || this.finished) break;
+          }
+          if (this.phase !== 'aborted') this.phase = 'finished';
+        } finally {
+          if (this.activeTabDisplaySource === source) this.activeTabDisplaySource = null;
+          await source.stop().catch(() => undefined);
+        }
+      } else if (overlapConverter !== null) {
         // True PBO overlap streaming: draw captureRT once per frame via
         // getCaptureGlTexture() (`render:false` in stepFrames), enqueue into PBO ring
         // and harvest in strict FIFO order. On abort discard in-flight slots.
@@ -2030,6 +2106,8 @@ export class StoryPlayer implements RenderDriver {
       webglRenderer: this.webglRenderer,
       framesSent: rendered + repeated,
       beatTimings,
+      ...(activeCaptureSource !== undefined ? { captureSource: activeCaptureSource } : {}),
+      ...(activeCaptureTrack !== undefined ? { captureTrack: activeCaptureTrack } : {}),
       aborted: this.phase === 'aborted',
     };
   }
@@ -2170,9 +2248,16 @@ export class StoryPlayer implements RenderDriver {
   async abort(reason?: string): Promise<void> {
     this.lastError = reason ?? 'aborted';
     this.phase = 'aborted';
+    if (this.activeTabDisplaySource != null) {
+      await this.activeTabDisplaySource.abort(reason ?? 'aborted').catch(() => undefined);
+    }
   }
 
   async dispose(): Promise<void> {
+    if (this.activeTabDisplaySource != null) {
+      void this.activeTabDisplaySource.stop();
+      this.activeTabDisplaySource = null;
+    }
     this.clearFadeComposites();
     if (this.fadeScratch !== null) {
       this.fadeScratch.removeChildren();

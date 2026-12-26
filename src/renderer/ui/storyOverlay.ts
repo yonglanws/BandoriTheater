@@ -273,6 +273,31 @@ export class StoryOverlay {
     this.emotionEl.style.display = 'none';
   }
 
+  /** Read-only DOM state signature for compositor tab-capture static frame dedup (`P1-19`). */
+  getRenderSignature(): string {
+    return [
+      this.letterboxTopEl.dataset.visible ?? '',
+      this.letterboxBottomEl.dataset.visible ?? '',
+      this.dialogueEl.dataset.visible ?? '',
+      this.dialogueEl.style.visibility ?? '',
+      this.dialogueEl.style.opacity ?? '',
+      this.nameplateEl.style.display ?? '',
+      this.nameplateTextEl.textContent ?? '',
+      this.bodyEl.textContent ?? '',
+      this.bodyEl.dataset.lipsyncMode ?? '',
+      this.telopEl.dataset.visible ?? '',
+      this.telopEl.style.opacity ?? '',
+      this.telopEl.style.transform ?? '',
+      this.telopTextEl.textContent ?? '',
+      this.emotionEl.style.display ?? '',
+      this.emotionEl.textContent ?? '',
+      this.emotionEl.style.left ?? '',
+      this.emotionEl.style.top ?? '',
+      this.emotionEl.style.opacity ?? '',
+      this.emotionEl.style.transform ?? '',
+    ].join('|');
+  }
+
   destroy(): void {
     this.root.textContent = '';
     this.root.classList.remove('bt-overlay');

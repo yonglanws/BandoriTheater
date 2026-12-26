@@ -14,7 +14,7 @@
  *   default remains `'cdp-jpeg'`, env switch works, mid-run abort cleans `jobTempDir`
  *   and never produces final MP4.
  */
-import { EventEmitter } from 'node:events';
+import { EventEmitter, getEventListeners } from 'node:events';
 import type { Server as HttpServer } from 'node:http';
 import { existsSync, promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -41,8 +41,15 @@ import {
   WholeFrameWsSender,
   type WebSocketLike,
 } from '../../src/renderer/capture/bridgeClient.js';
-import { StoryPlayer } from '../../src/renderer/player.js';
+import { StoryPlayer, rgbaToI420, rgbaToNv12 } from '../../src/renderer/player.js';
 import { VirtualClock } from '../../src/renderer/engine/virtualClock.js';
+import {
+  TabDisplayFrameSource,
+  type TabDisplayCanvasHandle,
+  type TabDisplayReaderLike,
+  type TabDisplayStreamLike,
+  type TabDisplayVideoFrameLike,
+} from '../../src/renderer/capture/tabDisplaySource.js';
 import {
   createExportBridgeAdapter,
   resolvePipeEncoderConfig,
@@ -294,6 +301,8 @@ function makeBridgePlayer(opts: {
   const sentPackets: Uint8Array[] = [];
   const screenDraws: number[] = [];
   const closeFlag = { closed: false };
+  const overlayState = { value: 'ov-default' };
+  const overlaySignatureValue = overlayState.value;
 
   const fakeSocket: WebSocketLike = {
     readyState: 1,
@@ -396,6 +405,7 @@ function makeBridgePlayer(opts: {
       return `dyn-${vf}`;
     },
     connectBridgeSocket: async () => fakeSocket,
+    overlay: { getRenderSignature: () => overlaySignatureValue },
   });
   return {
     player,
@@ -427,7 +437,12 @@ describe('P1-19 StoryPlayer.renderToEnd bridgeWs stream', () => {
       pixelFormat: 'yuv420p',
       pboRingSize: 4,
       totalVideoFrames: 500,
-      bridgeWs: { url: 'ws://127.0.0.1:1/fake', streamId: 3, enableRepeat: false },
+      bridgeWs: {
+        url: 'ws://127.0.0.1:1/fake',
+        streamId: 3,
+        enableRepeat: false,
+        captureSource: 'webgl-rt',
+      },
     });
 
     expect(sentPackets.length).toBeGreaterThan(10);
@@ -478,7 +493,11 @@ describe('P1-19 StoryPlayer.renderToEnd bridgeWs stream', () => {
       pixelFormat: 'yuv420p',
       pboRingSize: 4,
       totalVideoFrames: 500,
-      bridgeWs: { url: 'ws://127.0.0.1:1/fake', closeWhenDone: false },
+      bridgeWs: {
+        url: 'ws://127.0.0.1:1/fake',
+        closeWhenDone: false,
+        captureSource: 'webgl-rt',
+      },
     });
 
     expect(fakeSocketClosed).toBe(false); // closeWhenDone=false keeps socket open (sender listener closed)
@@ -1502,4 +1521,468 @@ describe('P1-19 adapter execute pipeline selection', () => {
       await h.adapter.dispose?.();
     }
   }, 30_000);
+});
+
+// ---------------------------------------------------------------------------
+// TabDisplayFrameSource + renderToEnd tab-display branch (P1-19 DOM overlay parity)
+// ---------------------------------------------------------------------------
+
+function fakeVf(ts: number) {
+  return { timestamp: ts, close: vi.fn((): void => undefined) };
+}
+type FakeVf = ReturnType<typeof fakeVf>;
+
+function makeTabSourceHarness(opts: {
+  script: Array<FakeVf | 'done' | 'hang'>;
+  signal?: AbortSignal;
+  frameTimeoutMs?: number;
+  maxStaleReads?: number;
+  getDisplayMediaOverride?: (constraints: unknown) => Promise<TabDisplayStreamLike>;
+}) {
+  const width = 64;
+  const height = 64;
+  const script = [...opts.script];
+  const createdFrames: FakeVf[] = [];
+  const drawnTimestamps: number[] = [];
+  let lastDrawnTs = 0;
+  let canvasCleanupCount = 0;
+
+  const track = {
+    stop: vi.fn(),
+    getSettings: () => ({ width, height, frameRate: 60, displaySurface: 'browser' }),
+  };
+  const stream = { getVideoTracks: () => [track] } as TabDisplayStreamLike;
+  let resolvePending: ((item: { done: boolean; value?: TabDisplayVideoFrameLike }) => void) | null =
+    null;
+
+  const reader: TabDisplayReaderLike = {
+    read: vi.fn(() => {
+      const next = script.shift();
+      if (next === undefined || next === 'hang') {
+        return new Promise<{ done: boolean; value?: TabDisplayVideoFrameLike }>((resolve) => {
+          resolvePending = (item) => resolve(item);
+        });
+      }
+      if (next === 'done') return Promise.resolve({ done: true });
+      createdFrames.push(next);
+      return Promise.resolve({ done: false, value: next });
+    }),
+    cancel: vi.fn(async () => undefined),
+  };
+
+  const canvasHandle: TabDisplayCanvasHandle = {
+    ctx: {
+      drawImage: (frame) => {
+        lastDrawnTs = frame.timestamp;
+        drawnTimestamps.push(frame.timestamp);
+      },
+      getImageData: () => {
+        const data = new Uint8ClampedArray(width * height * 4);
+        data.fill((lastDrawnTs * 3) % 251);
+        return { data };
+      },
+    },
+    cleanup: () => {
+      canvasCleanupCount += 1;
+    },
+  };
+
+  let seenConstraints: unknown;
+  const getDisplayMedia = vi.fn(async (constraints: unknown) => {
+    seenConstraints = constraints;
+    if (opts.getDisplayMediaOverride !== undefined)
+      return opts.getDisplayMediaOverride(constraints);
+    return stream;
+  });
+  let rafCalls = 0;
+
+  const source = new TabDisplayFrameSource({
+    width,
+    height,
+    fps: 30,
+    ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
+    convertToI420: (rgba) => {
+      const out = new Uint8Array((width * height * 3) / 2);
+      out.fill(rgba[0] ?? 0);
+      return out;
+    },
+    getDisplayMedia,
+    createProcessor: () => ({ readable: { getReader: () => reader } }),
+    createCanvas2d: () => canvasHandle,
+    requestFrame: async () => {
+      rafCalls += 1;
+    },
+    ...(opts.frameTimeoutMs !== undefined ? { frameTimeoutMs: opts.frameTimeoutMs } : {}),
+    ...(opts.maxStaleReads !== undefined ? { maxStaleReads: opts.maxStaleReads } : {}),
+  });
+
+  return {
+    source,
+    track,
+    reader,
+    getDisplayMedia,
+    drawnTimestamps,
+    get rafCalls() {
+      return rafCalls;
+    },
+    get canvasCleanupCount() {
+      return canvasCleanupCount;
+    },
+    get seenConstraints() {
+      return seenConstraints;
+    },
+    get createdFrames() {
+      return createdFrames;
+    },
+    resolveLateFrame(vf: FakeVf) {
+      resolvePending?.({ done: false, value: vf });
+    },
+  };
+}
+
+describe('P1-19 TabDisplayFrameSource', () => {
+  it('requests browser tab preferCurrentTab constraints, captures fresh frames, closes each VideoFrame once and cleans up idempotently', async () => {
+    const f1 = fakeVf(10);
+    const f2 = fakeVf(20);
+    const f3 = fakeVf(30);
+    const ctrl = new AbortController();
+    const h = makeTabSourceHarness({ script: [f1, f2, f3], signal: ctrl.signal });
+    const countListenersBefore = getEventListeners(ctrl.signal, 'abort').length;
+    expect(countListenersBefore).toBeGreaterThan(0);
+
+    const b1 = await h.source.captureFrame();
+    const b2 = await h.source.captureFrame();
+    const b3 = await h.source.captureFrame();
+    expect(b1.byteLength).toBe((64 * 64 * 3) / 2);
+    expect(b1[0]).toBe((10 * 3) % 251);
+    expect(b2[0]).toBe((20 * 3) % 251);
+    expect(b3[0]).toBe((30 * 3) % 251);
+    expect(h.drawnTimestamps).toEqual([10, 20, 30]);
+    expect(h.rafCalls).toBe(6); // 2 rAF per capture
+    for (const f of [f1, f2, f3]) expect(f.close).toHaveBeenCalledTimes(1);
+
+    const c = h.seenConstraints as {
+      preferCurrentTab: boolean;
+      audio: boolean;
+      video: { displaySurface: string; width: { ideal: number } };
+    };
+    expect(c.preferCurrentTab).toBe(true);
+    expect(c.audio).toBe(false);
+    expect(c.video.displaySurface).toBe('browser');
+    expect(c.video.width.ideal).toBe(64);
+    expect(h.source.trackInfo).toEqual({
+      width: 64,
+      height: 64,
+      frameRate: 60,
+      displaySurface: 'browser',
+    });
+
+    await h.source.stop();
+    await h.source.stop();
+    expect(h.track.stop).toHaveBeenCalledTimes(1);
+    expect(h.reader.cancel).toHaveBeenCalledTimes(1);
+    expect(h.canvasCleanupCount).toBe(1);
+    expect(getEventListeners(ctrl.signal, 'abort')).toHaveLength(0);
+    await expect(h.source.captureFrame()).rejects.toThrow(/stopped/);
+  });
+
+  it('discards and closes stale timestamps without drawing them, never returns stale pixels', async () => {
+    const f1 = fakeVf(100);
+    const s1 = fakeVf(90);
+    const s2 = fakeVf(100); // equal timestamp also stale
+    const s3 = fakeVf(95);
+    const f2 = fakeVf(130);
+    const h = makeTabSourceHarness({ script: [f1, s1, s2, s3, f2] });
+    await h.source.captureFrame();
+    const b2 = await h.source.captureFrame();
+    expect(h.drawnTimestamps).toEqual([100, 130]);
+    expect(b2[0]).toBe((130 * 3) % 251);
+    for (const f of [f1, s1, s2, s3, f2]) expect(f.close).toHaveBeenCalledTimes(1);
+    await h.source.stop();
+  });
+
+  it('times out stalled reads; external abort rejects promptly and closes frames that arrive AFTER abort; stop during getDisplayMedia stops tracks', async () => {
+    // Timeout path.
+    const hTimeout = makeTabSourceHarness({ script: ['hang'], frameTimeoutMs: 120 });
+    await expect(hTimeout.source.captureFrame()).rejects.toThrow(/timed out/);
+    await hTimeout.source.stop();
+    expect(hTimeout.track.stop).toHaveBeenCalledTimes(1);
+    expect(hTimeout.reader.cancel).toHaveBeenCalledTimes(1);
+
+    // External abort while pending + late frame arriving after abort gets closed by late-guard.
+    const ctrl = new AbortController();
+    const hAbort = makeTabSourceHarness({
+      script: ['hang'],
+      signal: ctrl.signal,
+      frameTimeoutMs: 10_000,
+    });
+    const pending = hAbort.source.captureFrame();
+    setTimeout(() => ctrl.abort(new Error('outer cancel now')), 20);
+    await expect(pending).rejects.toThrow('outer cancel now');
+    await hAbort.source.stop();
+    expect(hAbort.track.stop).toHaveBeenCalledTimes(1);
+    const late = fakeVf(999);
+    hAbort.resolveLateFrame(late);
+    await sleep(15);
+    expect(late.close).toHaveBeenCalledTimes(1);
+    expect(getEventListeners(ctrl.signal, 'abort')).toHaveLength(0);
+
+    // Abort DURING getDisplayMedia permission resolution: stream resolves late and tracks must be stopped.
+    let resolveStream!: (s: TabDisplayStreamLike) => void;
+    const track2 = { stop: vi.fn(), getSettings: () => ({ width: 64, height: 64 }) };
+    const ctrl2 = new AbortController();
+    const hLateStream = makeTabSourceHarness({
+      script: [],
+      signal: ctrl2.signal,
+      getDisplayMediaOverride: () =>
+        new Promise<TabDisplayStreamLike>((r) => {
+          resolveStream = r;
+        }),
+    });
+    void track2;
+    const pStart = hLateStream.source.start();
+    setTimeout(() => {
+      ctrl2.abort(new Error('cancel during gdm'));
+      resolveStream({ getVideoTracks: () => [track2] });
+    }, 15);
+    await expect(pStart).rejects.toBeDefined();
+    await hLateStream.source.stop();
+    expect(track2.stop).toHaveBeenCalledTimes(1);
+  }, 15_000);
+
+  it('enforces maxStaleReads cap and rejects on track end', async () => {
+    const staleScript: FakeVf[] = [];
+    for (let i = 0; i < 10; i += 1) staleScript.push(fakeVf(5)); // ts=5 after first ts=10
+    const h = makeTabSourceHarness({
+      script: [fakeVf(10), ...staleScript],
+      maxStaleReads: 3,
+    });
+    await h.source.captureFrame();
+    await expect(h.source.captureFrame()).rejects.toThrow(/max stale VideoFrames/);
+    // 4 stale frames were read and closed before staleCount (4) > maxStaleReads (3).
+    const staleReturned = h.createdFrames.slice(1);
+    expect(staleReturned).toHaveLength(4);
+    for (const f of staleReturned) expect(f.close).toHaveBeenCalledTimes(1);
+    await h.source.stop();
+
+    const hEnd = makeTabSourceHarness({ script: ['done'] });
+    await expect(hEnd.source.captureFrame()).rejects.toThrow(/ended unexpectedly/);
+    await hEnd.source.stop();
+  });
+});
+
+describe('P1-19 StoryPlayer.renderToEnd tab-display branch', () => {
+  function makeFakeTabSource(seqLog: string[]) {
+    let call = 0;
+    const fake = {
+      trackInfo: { width: 64, height: 64, frameRate: 60, displaySurface: 'browser' },
+      start: vi.fn(async () => undefined),
+      captureFrame: vi.fn(async () => {
+        call += 1;
+        const bytes = new Uint8Array((64 * 64 * 3) / 2);
+        new DataView(bytes.buffer).setUint32(0, call * 1000, true);
+        return bytes;
+      }),
+      stop: vi.fn(async () => {
+        seqLog.push('source-stop');
+      }),
+      abort: vi.fn(async () => {
+        seqLog.push('source-abort');
+      }),
+    };
+    return fake;
+  }
+
+  it('dedups only when BOTH stage and DOM overlay signatures match, draws once per captured frame, sends kind=2 whole frames and stops source before WS close', async () => {
+    const { player, sentPackets, screenDraws } = makeBridgePlayer({
+      fps: 25,
+      frameBytes: 96,
+      beats: 3, // beat lengths 10,15,20 -> 45 story frames -> 20 video frames at 25fps (vf 0..19)
+    });
+    const events: string[] = [];
+    const fakeSource = makeFakeTabSource(events);
+    const stub = player as unknown as Record<string, unknown>;
+    stub['createTabDisplaySource'] = () => fakeSource;
+    // Stage signature stays constant; ONLY DOM overlay signature changes at vf 0,5,10,15.
+    stub['getStaticSceneSignature'] = () => 'static-stage-only';
+    stub['overlay'] = {
+      getRenderSignature: () => {
+        const vf = Number(stub['videoFrame'] ?? 0);
+        return `ov-group-${Math.floor(vf / 5)}`;
+      },
+    };
+    const origSocket = (player as unknown as Record<string, unknown>)['connectBridgeSocket'];
+    void origSocket;
+    // Wrap connectBridgeSocket to observe socket close order relative to source.stop().
+    stub['connectBridgeSocket'] = async () => ({
+      readyState: 1,
+      bufferedAmount: 0,
+      binaryType: 'nodebuffer',
+      send: (data: ArrayBuffer | Uint8Array) => {
+        sentPackets.push(data instanceof Uint8Array ? new Uint8Array(data) : new Uint8Array(data));
+      },
+      close: () => {
+        events.push('ws-close');
+      },
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    });
+
+    const summary = await player.renderToEnd({
+      jobId: 'tab-job',
+      outputPath: 'tab.mp4',
+      width: 64,
+      height: 64,
+      fps: 25,
+      crf: 30,
+      pixelFormat: 'yuv420p',
+      pboRingSize: 4,
+      totalVideoFrames: 500,
+      bridgeWs: { url: 'ws://127.0.0.1:1/fake', captureSource: 'tab-display' },
+    });
+
+    // Groups: [0..4], [5..9], [10..14], [15..19] -> exactly 4 unique captures, 16 repeats.
+    expect(fakeSource.captureFrame).toHaveBeenCalledTimes(4);
+    expect(screenDraws).toHaveLength(4); // 1 renderStage per captured frame, 0 on repeats/warmup
+    expect(summary.renderedFrames).toBe(4);
+    expect(summary.repeatedFrames).toBe(16);
+    expect(summary.framesSent).toBe(20);
+    expect(sentPackets).toHaveLength(20);
+    expect(summary.captureSource).toBe('tab-display');
+    expect(summary.captureTrack).toEqual({
+      width: 64,
+      height: 64,
+      frameRate: 60,
+      displaySurface: 'browser',
+    });
+    expect(fakeSource.stop).toHaveBeenCalledTimes(1);
+    // All wire packets are kind=2 whole frames (repeat expanded by WholeFrameWsSender).
+    for (const p of sentPackets) expect(decodeBridgeHeader(p).kind).toBe(BridgeFrameKind.PipeFrame);
+    // Frames 0..4 identical, 5..9 identical and different from group 0.
+    for (let i = 1; i < 5; i += 1) {
+      expect(Buffer.compare(Buffer.from(sentPackets[i]!), Buffer.from(sentPackets[0]!))).toBe(0);
+    }
+    expect(Buffer.compare(Buffer.from(sentPackets[5]!), Buffer.from(sentPackets[0]!))).not.toBe(0);
+    for (let i = 6; i < 10; i += 1) {
+      expect(Buffer.compare(Buffer.from(sentPackets[i]!), Buffer.from(sentPackets[5]!))).toBe(0);
+    }
+    expect(events).toEqual(['source-stop', 'ws-close']);
+  });
+
+  it('abort() during tab-display capture aborts source, rejects without summary and closes sender without flush', async () => {
+    const { player, sentPackets } = makeBridgePlayer({
+      fps: 30,
+      frameBytes: 96,
+      beats: 4,
+    });
+    const events: string[] = [];
+    const fakeSource = makeFakeTabSource(events);
+    let captureCalls = 0;
+    fakeSource.captureFrame.mockImplementation(async () => {
+      captureCalls += 1;
+      if (captureCalls === 2) {
+        await player.abort('user cancelled tab capture');
+        throw new Error('TabDisplayFrameSource aborted');
+      }
+      return new Uint8Array((64 * 64 * 3) / 2).fill(7);
+    });
+    const stub = player as unknown as Record<string, unknown>;
+    stub['createTabDisplaySource'] = () => fakeSource;
+
+    await expect(
+      player.renderToEnd({
+        jobId: 'tab-abort',
+        outputPath: 'tab-abort.mp4',
+        width: 64,
+        height: 64,
+        fps: 30,
+        crf: 30,
+        pixelFormat: 'yuv420p',
+        pboRingSize: 4,
+        totalVideoFrames: 500,
+        bridgeWs: { url: 'ws://127.0.0.1:1/fake', captureSource: 'tab-display' },
+      }),
+    ).rejects.toThrow(/aborted/);
+
+    expect(fakeSource.abort).toHaveBeenCalledTimes(1); // player.abort forwarded to active source
+    expect(fakeSource.stop).toHaveBeenCalledTimes(1);
+    expect(sentPackets.length).toBeLessThan(4); // aborted before normal stream completion
+  });
+});
+
+describe('P1-19 CPU rgbaToI420 / rgbaToNv12 BT.709 TV range unit regression', () => {
+  const fillRgba = (w: number, h: number, r: number, g: number, b: number): Uint8Array => {
+    const out = new Uint8Array(w * h * 4);
+    for (let i = 0; i < w * h; i += 1) {
+      out[i * 4] = r;
+      out[i * 4 + 1] = g;
+      out[i * 4 + 2] = b;
+      out[i * 4 + 3] = 255;
+    }
+    return out;
+  };
+  const expectedYuv = (r: number, g: number, b: number): [number, number, number] => {
+    const rn = r / 255;
+    const gn = g / 255;
+    const bn = b / 255;
+    const luma = 0.2126 * rn + 0.7152 * gn + 0.0722 * bn;
+    const u = (bn - luma) / (2 * (1 - 0.0722));
+    const v = (rn - luma) / (2 * (1 - 0.2126));
+    const cb = Math.max(-0.5, Math.min(0.5, u));
+    const cr = Math.max(-0.5, Math.min(0.5, v));
+    return [Math.round(16 + 219 * luma), Math.round(128 + 224 * cb), Math.round(128 + 224 * cr)];
+  };
+
+  it.each([
+    ['pure red', 255, 0, 0, [63, 102, 240]],
+    ['pure green', 0, 255, 0, [173, 42, 26]],
+    ['pure blue', 0, 0, 255, [32, 240, 118]],
+    ['pure white', 255, 255, 255, [235, 128, 128]],
+    ['pure black', 0, 0, 0, [16, 128, 128]],
+  ] as const)(
+    '%s maps to exact BT.709 YUV planes in both I420 and NV12',
+    (_name, r, g, b, expectedTuple) => {
+      const expected = expectedTuple as readonly number[];
+      const rgba = fillRgba(8, 4, r, g, b);
+      const i420 = rgbaToI420(rgba, 8, 4);
+      expect(i420.byteLength).toBe(32 + 8 + 8);
+      // Planar [Y | U | V]
+      for (let i = 0; i < 32; i += 1) expect(i420[i]).toBe(expected[0]!);
+      for (let i = 0; i < 8; i += 1) {
+        expect(i420[32 + i]).toBe(expected[1]!);
+        expect(i420[40 + i]).toBe(expected[2]!);
+      }
+      // NV12 [Y | UVUV] with identical Y/U/V bytes interleaved
+      const nv12 = rgbaToNv12(rgba, 8, 4);
+      for (let i = 0; i < 32; i += 1) expect(nv12[i]).toBe(expected[0]!);
+      for (let i = 0; i < 8; i += 1) {
+        expect(nv12[32 + i * 2]).toBe(expected[1]!);
+        expect(nv12[32 + i * 2 + 1]).toBe(expected[2]!);
+      }
+      // Cross-check actual bytes against independent normalized formula.
+      expect([i420[0]!, i420[32]!, i420[40]!]).toEqual(expectedYuv(r, g, b));
+    },
+  );
+
+  it('neutral grey keeps U=V=128 and mixed 2x2 chroma is continuously averaged (not collapsed to tri-state 16/128/240)', () => {
+    const grey = rgbaToI420(fillRgba(4, 4, 128, 128, 128), 4, 4);
+    expect(Array.from(grey.subarray(16))).toEqual(new Array(8).fill(128));
+
+    // 2x2 chroma block: 1 pure red pixel + 3 pure white pixels.
+    const mixed = new Uint8Array([
+      255, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    ]);
+    const i420 = rgbaToI420(mixed, 2, 2);
+    const uByte = i420[4]!;
+    const vByte = i420[5]!;
+    // Average RGB of (255,0,0) + 3 white pixels is (255, 191.25, 191.25) (pinkish): U < 128 < V.
+    expect(uByte).toBeGreaterThan(100);
+    expect(uByte).toBeLessThan(128);
+    expect(vByte).toBeGreaterThan(128);
+    expect(vByte).toBeLessThan(175);
+    expect([16, 128, 240]).not.toContain(uByte);
+    expect([16, 128, 240]).not.toContain(vByte);
+    expect(expectedYuv(255, 191.25, 191.25)[1]).toBe(uByte);
+    expect(expectedYuv(255, 191.25, 191.25)[2]).toBe(vByte);
+  });
 });

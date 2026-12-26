@@ -421,6 +421,12 @@ export interface BridgeWsJobOptions {
   closeWhenDone?: boolean;
   highWaterBytes?: number;
   lowWaterBytes?: number;
+  /**
+   * Pixel source for `bridgeWs` (`P1-19`): `'tab-display'` (default) captures the
+   * composited browser tab including DOM `StoryOverlay` dialogue/telop/icons via
+   * `getDisplayMedia`; `'webgl-rt'` captures only the WebGL stage into `captureRT`.
+   */
+  captureSource?: 'tab-display' | 'webgl-rt';
 }
 
 export interface RenderJobPayload {
@@ -454,6 +460,10 @@ export interface RenderSummary {
   framesSent?: number;
   /** First-observed beatIndex timestamps at video frame boundaries (for host beatStartMs). */
   beatTimings?: Array<{ beatIndex: number; storyMs: number; videoMs: number }>;
+  /** Actual pixel source used when `job.bridgeWs` was set (`P1-19`). */
+  captureSource?: string;
+  /** Negotiated tab-capture track settings when `captureSource === 'tab-display'`. */
+  captureTrack?: { width?: number; height?: number; frameRate?: number; displaySurface?: string };
   aborted?: boolean;
 }
 

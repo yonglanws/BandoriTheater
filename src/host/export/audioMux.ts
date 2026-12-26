@@ -255,13 +255,11 @@ export async function mixExportAudio(
             if (fp === undefined) continue;
             const isAmb = AMBIENT_SE_RE.test(beat.se);
             tasks.push(
-              normalizer
-                .normalize(fp, { ambient: isAmb, forceFresh })
-                .then((p) => ({
-                  path: p,
-                  atSec: ms / 1000,
-                  volume: (isAmb ? 0.16 : 0.48) * beat.volume,
-                })),
+              normalizer.normalize(fp, { ambient: isAmb, forceFresh }).then((p) => ({
+                path: p,
+                atSec: ms / 1000,
+                volume: (isAmb ? 0.16 : 0.48) * beat.volume,
+              })),
             );
           } else if (beat.kind === 'say' && beat.inlineSound !== undefined) {
             const fp = options.sePaths.get(

@@ -239,8 +239,9 @@ export async function generateSingleBandoriStory(
   let finalStory = candidate;
   let lint = lintStoryScript(finalStory, lintOptions);
   let repairs: string[] = [];
-  if (!lint.ok) {
-    const fixed = repairStoryScriptDeterministically(finalStory, lintOptions);
+  // Deterministic repair runs unconditionally (fixes WARN hygiene too); lint refreshed after.
+  const fixed = repairStoryScriptDeterministically(finalStory, lintOptions);
+  if (fixed.applied.length > 0) {
     finalStory = fixed.story;
     repairs = [...fixed.applied];
     lint = lintStoryScript(finalStory, lintOptions);

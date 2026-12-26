@@ -24,9 +24,14 @@ import type {
   SeCatalogEntry,
 } from '../../common/assetSchema.js';
 import { getBandProfile } from '../../common/bandori/bands.js';
-import { CHARACTER_PROFILES, getCharacterProfile } from '../../common/bandori/characters.js';
+import {
+  CHARACTER_PROFILES,
+  findCharacterByName,
+  getCharacterProfile,
+} from '../../common/bandori/characters.js';
 import {
   DUO_SPEAKER_ID,
+  NPC_OR_CHORUS_ID,
   STORY_SCRIPT_FORMAT,
   type AppearCharacter,
   type SayBeat,
@@ -37,11 +42,13 @@ import {
 } from '../../common/storySchema.js';
 import {
   estimateVoiceDurationSec,
+  isRecurringNpcId,
   lintStoryScript,
   repairStoryScriptDeterministically,
   type BandoriLinterOptions,
   type LintReport,
 } from './bandoriLinter.js';
+import { runLlmLintRepairLoop } from './lintRepairLoop.js';
 import {
   formatCurveVerifiedExpressions,
   formatMotionDurations,
@@ -158,6 +165,14 @@ export interface DialogueLine {
   readonly text: string;
   readonly monologue: boolean;
   readonly reaction: boolean;
+  /** Original speaker label when a non-cast speaker could not be mapped and was sent to narrator (0). */
+  readonly unassignedSpeaker?: string;
+}
+
+export interface UnassignedSpeakerLine {
+  readonly index: number;
+  readonly name: string;
+  readonly speakerId: number | null;
 }
 
 export interface LongStoryOptions {
@@ -181,6 +196,8 @@ export interface LongStoryOptions {
   readonly enablePolish?: boolean;
   readonly enableVoiceDirection?: boolean;
   readonly enableDirectorReview?: boolean;
+  /** Max LLM lint-ERROR repair rounds before JP TTS translation (default 2; 0 disables). */
+  readonly maxLintRepairRounds?: number;
   readonly cacheRoot?: string;
   readonly storyId?: string;
   readonly signal?: AbortSignal;
@@ -206,6 +223,8 @@ export interface LongStoryResult {
     readonly failedBeatIds: readonly string[];
     readonly specialSceneCount: number;
   };
+  /** Intermediate lines whose speaker could not be resolved into `plan.cast` (kept as narrator 0). */
+  readonly unassignedLines?: readonly UnassignedSpeakerLine[];
   readonly trace: readonly LongStoryTrace[];
   readonly warnings: readonly string[];
 }
@@ -1580,11 +1599,12 @@ export async function generateLongBandoriStory(
       : Math.min(MAX_SIMULTANEOUS_ON_STAGE, DEFAULT_MAX_ON_STAGE);
   const targetLines =
     options.targetLines !== undefined && Number.isFinite(options.targetLines)
-      ? Math.max(16, Math.min(130, Math.floor(options.targetLines)))
+      ? Math.max(6, Math.min(130, Math.floor(options.targetLines)))
       : 56;
   const mentions = extractPromptMentionedModels(options.prompt);
   const noBgm = NO_BGM_REQUEST_RE.test(options.prompt) || mentions.noBgm;
   const warnings: string[] = [];
+  const unassignedLines: UnassignedSpeakerLine[] = [];
   const trace: LongStoryTrace[] = [];
 
   const bandIds =
@@ -1860,6 +1880,7 @@ export async function generateLongBandoriStory(
         })
       : [];
 
+  const castIdSet = new Set(castIds);
   const normalizeLines = (rawLines: unknown): DialogueLine[] => {
     if (!Array.isArray(rawLines)) return [];
     const out: DialogueLine[] = [];
@@ -1872,16 +1893,51 @@ export async function generateLongBandoriStory(
       const rawName = typeof rec.displayName === 'string' ? rec.displayName.trim() : '';
       // Real location banners are emitted as `telop` beats from `scene.telop`, never as spoken `say` lines.
       if (/^(?:地点横幅|横幅|telop|字幕条|转场)$/i.test(rawName)) return;
-      const rawSpeaker =
-        typeof rec.speakerId === 'number' && Number.isFinite(rec.speakerId)
-          ? rec.speakerId
-          : cast[0]!.characterId;
-      const speakerId =
-        rawSpeaker === 0 ||
-        rawSpeaker === DUO_SPEAKER_ID ||
-        cast.some((m) => m.characterId === rawSpeaker)
-          ? rawSpeaker
-          : cast[0]!.characterId;
+      const hasNumericSpeaker = typeof rec.speakerId === 'number' && Number.isFinite(rec.speakerId);
+      const rawSpeaker = hasNumericSpeaker ? (rec.speakerId as number) : null;
+      const directAllowed =
+        rawSpeaker !== null &&
+        (rawSpeaker === NPC_OR_CHORUS_ID ||
+          rawSpeaker === DUO_SPEAKER_ID ||
+          isRecurringNpcId(rawSpeaker) ||
+          castIdSet.has(rawSpeaker));
+
+      let speakerId: number = NPC_OR_CHORUS_ID;
+      let unassignedSpeaker: string | undefined;
+      if (directAllowed && rawSpeaker !== null) {
+        speakerId = rawSpeaker;
+      } else {
+        // Try canonical alias / nickname resolution first (only if target is in plan.cast).
+        const strippedName = rawName.replace(/(?:酱|さん|ちゃん|さま|君|くん)$/u, '').trim();
+        const aliasProfile =
+          (rawName !== '' ? findCharacterByName(rawName) : undefined) ??
+          (strippedName !== '' && strippedName !== rawName
+            ? findCharacterByName(strippedName)
+            : undefined);
+        if (aliasProfile !== undefined && castIdSet.has(aliasProfile.id)) {
+          speakerId = aliasProfile.id;
+        } else {
+          // Still outside plan.cast: NEVER hand another character's line to cast[0]'s face/voice.
+          speakerId = NPC_OR_CHORUS_ID;
+          unassignedSpeaker =
+            rawName !== ''
+              ? rawName
+              : aliasProfile !== undefined
+                ? aliasProfile.name.cn
+                : hasNumericSpeaker
+                  ? `speaker#${rawSpeaker}`
+                  : '旁白';
+          unassignedLines.push({
+            index: idx,
+            name: unassignedSpeaker,
+            speakerId: rawSpeaker,
+          });
+          warnings.push(
+            `Unassigned speaker "${unassignedSpeaker}" (${rawSpeaker === null ? 'no speakerId' : `id ${rawSpeaker}`}) outside plan.cast -> narrator speakerId 0 (not cast[0])`,
+          );
+        }
+      }
+
       const sceneId =
         typeof rec.sceneId === 'string' && validSceneIds.has(rec.sceneId)
           ? rec.sceneId
@@ -1895,10 +1951,17 @@ export async function generateLongBandoriStory(
         id: `l${out.length + 1}`,
         sceneId,
         speakerId,
-        displayName: canonicalSpeakerLabel(speakerId, rawName),
+        displayName:
+          unassignedSpeaker !== undefined
+            ? unassignedSpeaker
+            : canonicalSpeakerLabel(speakerId, rawName),
         text,
-        monologue: rec.monologue === true || /^[（(].+[）)]$/s.test(text),
+        monologue:
+          unassignedSpeaker !== undefined
+            ? false
+            : rec.monologue === true || /^[（(].+[）)]$/s.test(text),
         reaction: rec.reaction === true || text.replace(/[….\s!?！？]/g, '').length <= 2,
+        ...(unassignedSpeaker !== undefined ? { unassignedSpeaker } : {}),
       });
     });
     return out;
@@ -2137,6 +2200,33 @@ export async function generateLongBandoriStory(
     }
   }
 
+  // ---- Pass 4.6: Bounded LLM lint-ERROR repair loop (before JP textOverride Pass 5) ---
+  if ((options.maxLintRepairRounds ?? 2) > 0) {
+    throwIfSignalAborted(options.signal);
+    const tLintLoop = Date.now();
+    const lintLoop = await runLlmLintRepairLoop({
+      story,
+      lintOptions,
+      llm: options.llm,
+      prompt: options.prompt,
+      maxRounds: options.maxLintRepairRounds ?? 2,
+      stage: 'lint-repair',
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
+    });
+    throwIfSignalAborted(options.signal);
+    story = lintLoop.story;
+    lint = lintLoop.lint;
+    warnings.push(...lintLoop.warnings);
+    if (lintLoop.roundsRun > 0) {
+      trace.push({
+        stage: 'lint-repair',
+        model: lintLoop.model,
+        chars: lintLoop.chars,
+        durationMs: Date.now() - tLintLoop,
+      });
+    }
+  }
+
   // ---- Pass 5: JP ttsText & Server-54 Irodori Direction -------------------
   let ttsReport = { translated: 0, failedBeatIds: [] as string[], specialSceneCount: 0 };
   if (options.translateTts ?? language === 'cn') {
@@ -2202,6 +2292,7 @@ export async function generateLongBandoriStory(
     lint,
     deterministicRepairs: repaired.applied,
     ttsReport,
+    unassignedLines,
     trace,
     warnings,
   };

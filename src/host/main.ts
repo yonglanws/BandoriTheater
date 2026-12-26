@@ -479,7 +479,7 @@ export function buildStoryService(
         const targetLines =
           request.targetDurationSec === undefined
             ? undefined
-            : Math.max(16, Math.min(130, Math.round(request.targetDurationSec / 3.8)));
+            : Math.max(6, Math.min(130, Math.round(request.targetDurationSec / 3.8)));
         const longRes = await generateLongBandoriStory({
           prompt: request.prompt,
           llm,
@@ -600,9 +600,11 @@ export function buildStoryService(
       const options = await buildLintOptions(catalog);
       const report = lintStoryScript(parsed.data, options);
       const originalDiagnostics = lintToDiagnostics(report);
-      if (report.ok) return { valid: true, diagnostics: originalDiagnostics };
+      // Repair unconditionally so diagnostics reflect post-repair hygiene; HTTP fields
+      // stay locked: `diagnostics` = original lint, `repairedStory` only when original failed.
       const repaired = repairStoryScriptDeterministically(parsed.data, options);
       const after = lintStoryScript(repaired.story, options);
+      if (report.ok) return { valid: after.ok, diagnostics: originalDiagnostics };
       return {
         valid: after.ok,
         diagnostics: originalDiagnostics,

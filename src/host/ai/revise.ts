@@ -15,6 +15,7 @@ import {
   type StoryScript,
 } from '../../common/storySchema.js';
 import {
+  isSilenceBeat,
   lintStoryScript,
   repairStoryScriptDeterministically,
   type BandoriLinterOptions,
@@ -411,11 +412,20 @@ export async function reviseBandoriStory(options: ReviseStoryOptions): Promise<R
   for (const beat of finalStory.beats) {
     if (beat.kind !== 'say') continue;
     const orig = originalById.get(beat.id);
+    // Include split pieces / cleared overrides: any piece that lost a previously-present
+    // `textOverride` (or is new after split) is retranslated in this same post-repair pass.
+    const lostOverride =
+      (beat.voice?.textOverride ?? '').trim() === '' &&
+      orig !== undefined &&
+      orig.kind === 'say' &&
+      (orig.voice?.textOverride ?? '').trim() !== '' &&
+      !isSilenceBeat(beat.body);
     const dirty =
       orig === undefined ||
       orig.kind !== 'say' ||
       orig.body !== beat.body ||
-      orig.speakerId !== beat.speakerId;
+      orig.speakerId !== beat.speakerId ||
+      lostOverride;
     if (dirty) dirtyIds.push(beat.id);
   }
 

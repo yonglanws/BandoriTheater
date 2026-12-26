@@ -1635,18 +1635,17 @@ export async function generateStagedStory(
 
   let lint = lintStoryScript(story, lintOptions);
 
-  if (!lint.ok) {
-    const deterministic = repairStoryScriptDeterministically(story, lintOptions);
-    if (deterministic.applied.length > 0) {
-      story = deterministic.story;
-      lint = lintStoryScript(story, lintOptions);
-      repairs.push({
-        iteration: 0,
-        kind: 'deterministic',
-        applied: deterministic.applied,
-        errorCount: lint.errorCount,
-      });
-    }
+  // Deterministic repair runs unconditionally (fixes WARN hygiene too, not just lint ERRORs).
+  const deterministic = repairStoryScriptDeterministically(story, lintOptions);
+  if (deterministic.applied.length > 0) {
+    story = deterministic.story;
+    lint = lintStoryScript(story, lintOptions);
+    repairs.push({
+      iteration: 0,
+      kind: 'deterministic',
+      applied: deterministic.applied,
+      errorCount: lint.errorCount,
+    });
   }
 
   const maxIterations = options.maxRepairIterations ?? 2;

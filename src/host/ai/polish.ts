@@ -679,12 +679,11 @@ export async function reviewBandoriStory(
   let finalStory: StoryScript =
     appliedPatches > 0 ? { ...options.story, beats: nextBeats } : options.story;
   let lint = lintStoryScript(finalStory, lintOptions);
-  if (!lint.ok) {
-    const repaired = repairStoryScriptDeterministically(finalStory, lintOptions);
-    if (repaired.applied.length > 0) {
-      finalStory = repaired.story;
-      lint = lintStoryScript(finalStory, lintOptions);
-    }
+  // Deterministic repair runs unconditionally (fixes WARN hygiene too); lint refreshed after.
+  const repaired = repairStoryScriptDeterministically(finalStory, lintOptions);
+  if (repaired.applied.length > 0) {
+    finalStory = repaired.story;
+    lint = lintStoryScript(finalStory, lintOptions);
   }
 
   return {

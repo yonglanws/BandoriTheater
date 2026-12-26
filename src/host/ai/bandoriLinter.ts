@@ -11,7 +11,7 @@
  * | `LINE_LEN_JP` | WARN/ERROR | JP chars > 52 / > 75 (Rana/Mutsumi > 22) |
  * | `LINE_LEN_CN` | WARN/ERROR | CN chars > 42 / > 65 (Rana/Mutsumi > 18) |
  * | `LINE_BREAK_MAX` | WARN/ERROR | > 2 `\n`, or a row > 26 JP / 20 CN chars |
- * | `VALID_ASSETS` | ERROR | unknown character / bg / bgm / se / costume (NPC 200..299 ok) |
+ * | `VALID_ASSETS` | ERROR | unknown character / bg / bgm / se / costume or non-cast `say` speaker (NPC 200..299 & sentinels ok) |
  * | `VALID_MOTION_EXPR` | ERROR | clip missing from the resolved model |
  * | `SPEAKER_VISIBLE` | ERROR | `lipSyncMode 1` speaker offstage |
  * | `STAGE_CROWDING` | WARN/ERROR | > maxOnStage (default 2) onstage; explicit maxOnStage>=3 trio without ±95 px warns |
@@ -22,13 +22,13 @@
  * | `SCENE_PACING` | WARN | no telop (incl. `effectType 8`) / BGM change / wait in a full episode |
  * | `ERA_MOTION_TONE` | WARN | modern tense era / MyGO-Ave Mujica cast with < 20% `nnf*`/`sad*`/`serious*` |
  * | `VOICE_PRONOUN_JP` | WARN | JP pronoun drift vs the Voice Bible |
- * | `VOICE_HONORIFICS` | WARN | call-name drift vs the Voice Bible |
+ * | `VOICE_HONORIFICS` | WARN | call-name drift vs the Voice Bible / addressing a non-cast character in body |
  * | `BANDORI_RHYTHM` | INFO | low ellipsis ratio / no reaction / no close |
  * | `DUO_SENTINEL` | ERROR | 2-name display without `900000` (3+ → `0`); INFO for a solo-stage duo |
  * | `MIDLINE_MOTION_SAFETY` | WARN | `delaySec` past the voice end |
  * | `BOUNDS_SELECTABLE` | ERROR | choice `selectedIndex` out of range |
  */
-import { getCharacterProfile } from '../../common/bandori/characters.js';
+import { CHARACTER_PROFILES, getCharacterProfile } from '../../common/bandori/characters.js';
 import {
   DUO_SPEAKER_ID,
   GBP_EFFECT_DEFAULT_DURATION,
@@ -37,6 +37,7 @@ import {
   type EffectBeat,
   type GbpEffectType,
   type LayoutBeat,
+  type LipSyncMode,
   type SayBeat,
   type StoryBeat,
   type StoryScript,
@@ -768,6 +769,294 @@ function lintHonorifics(
   }
 }
 
+// ---------------------------------------------------------------------------
+// P1-24 hygiene checks on existing ruleIds (`VALID_ASSETS`, `VOICE_HONORIFICS`)
+// ---------------------------------------------------------------------------
+
+/** Sentinels excluded from non-cast speaker checks: narrator/NPC 0, duo 900000+, recurring NPC 200..299. */
+function isNonCastSpeakerExempt(speakerId: number): boolean {
+  return (
+    speakerId <= NPC_OR_CHORUS_ID || speakerId >= DUO_SPEAKER_ID || isRecurringNpcId(speakerId)
+  );
+}
+
+function lintNonCastSpeaker(
+  state: LintState,
+  beat: SayBeat,
+  index: number,
+  castIds: ReadonlySet<number>,
+): void {
+  if (isNonCastSpeakerExempt(beat.speakerId)) return;
+  if (castIds.has(beat.speakerId)) return;
+  pushDiagnostic(
+    state,
+    'VALID_ASSETS',
+    'ERROR',
+    `say speakerId ${beat.speakerId} ("${beat.displayName}") is not in appearCharacters (非参演角色)`,
+    {
+      beatId: beat.id,
+      beatIndex: index,
+      hint: `角色 ID ${beat.speakerId} 非参演角色，请加入 cast（appearCharacters）或改为旁白 speakerId 0`,
+    },
+  );
+}
+
+const HONORIFIC_SUFFIXES = [
+  'ちゃん',
+  'さん',
+  'さま',
+  'くん',
+  'ちゃま',
+  '君',
+  '様',
+  '酱',
+  '桑',
+] as const;
+
+interface NonCastNameForms {
+  readonly id: number;
+  readonly label: string;
+  readonly fullForms: readonly string[];
+  readonly shortForms: readonly string[];
+}
+
+function cleanNameParts(raw: string): string[] {
+  return raw
+    .replace(/[（(][^）)]*[）)]/g, ' ')
+    .split('/')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
+
+const NON_CAST_NAME_FORMS: readonly NonCastNameForms[] = CHARACTER_PROFILES.map((profile) => {
+  const fullForms = new Set<string>();
+  const shortForms = new Set<string>();
+  for (const raw of [profile.name.cn, profile.name.jp]) {
+    for (const part of cleanNameParts(raw)) {
+      const compact = part.replace(/\s+/g, '');
+      const codeLen = Array.from(compact).length;
+      if (codeLen >= 3) fullForms.add(compact);
+      const tokens = part.split(/\s+/).filter(Boolean);
+      const given = tokens[tokens.length - 1] ?? '';
+      if (given !== '' && Array.from(given).length <= 2) shortForms.add(given);
+    }
+  }
+  return {
+    id: profile.id,
+    label: profile.name.cn.replace(/\s+/g, ''),
+    fullForms: [...fullForms],
+    shortForms: [...shortForms],
+  };
+});
+
+function stripStageDirectionParens(body: string): string {
+  return body.replace(/（[^（）]*）|\([^()]*\)/g, ' ');
+}
+
+function lintNonCastNameCall(
+  state: LintState,
+  beat: SayBeat,
+  index: number,
+  castIds: ReadonlySet<number>,
+): void {
+  const text = stripStageDirectionParens(beat.body);
+  if (text.trim() === '') return;
+  for (const entry of NON_CAST_NAME_FORMS) {
+    if (entry.id === beat.speakerId) continue;
+    if (castIds.has(entry.id)) continue;
+    const hit = findCharacterHitInEntry(text, entry);
+    if (hit === null) continue;
+    pushDiagnostic(
+      state,
+      'VOICE_HONORIFICS',
+      'WARN',
+      `Body addresses non-cast character ${entry.label} (id ${entry.id}) via "${hit}"`,
+      {
+        beatId: beat.id,
+        beatIndex: index,
+        hint: `角色「${entry.label}」(id ${entry.id}) 未参演，正文呼唤未参演角色，建议改为代称或安排登场`,
+      },
+    );
+    return;
+  }
+}
+
+function findCharacterHitInEntry(text: string, entry: NonCastNameForms): string | null {
+  const hanCharRe = /[\u3400-\u9fff]/u;
+  for (const form of entry.fullForms) {
+    if (text.includes(form)) return form;
+  }
+  for (const form of entry.shortForms) {
+    let from = 0;
+    while (from < text.length) {
+      const idx = text.indexOf(form, from);
+      if (idx < 0) break;
+      const end = idx + form.length;
+      const hasHonorific = HONORIFIC_SUFFIXES.some((suffix) => text.startsWith(suffix, end));
+      const prev = idx > 0 ? text.charAt(idx - 1) : '';
+      const leftOk = prev === '' || !hanCharRe.test(prev) || prev === '小' || prev === '阿';
+      if (hasHonorific && leftOk) return text.slice(idx, end + 2);
+      from = end;
+    }
+  }
+  return null;
+}
+
+const GLOBAL_HONORIFIC_ALLOWED = new Set<string>(
+  VOICE_HONORIFIC_RULES.flatMap((rule) => [...rule.allowed]),
+);
+
+/** Official `allowed` forms for a speaker→target pair (Voice Bible table first, then profile honorifics). */
+function officialAllowedForms(speakerId: number, targetId: number): readonly string[] {
+  const rule = VOICE_HONORIFIC_RULES.find(
+    (r) => r.speakerId === speakerId && r.targetId === targetId,
+  );
+  if (rule !== undefined && rule.allowed.length > 0) return rule.allowed;
+  const profile = getCharacterProfile(speakerId);
+  const note = profile?.honorifics.find((h) => h.targetId === targetId);
+  if (note === undefined) return [];
+  return note.form
+    .split('/')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
+
+/**
+ * Exclusive honorific nickname forms belonging to exactly ONE target id across all
+ * 45 profiles' honorific tables, excluding global `allowed` forms and full character
+ * names and requiring >= 3 codepoints (never short/common words).
+ */
+const EXCLUSIVE_FORM_OWNER: ReadonlyMap<string, number> = (() => {
+  const owners = new Map<string, Set<number>>();
+  for (const profile of CHARACTER_PROFILES) {
+    for (const note of profile.honorifics) {
+      for (const part of note.form.split('/')) {
+        const form = part.trim();
+        if (form === '') continue;
+        let set = owners.get(form);
+        if (set === undefined) {
+          set = new Set();
+          owners.set(form, set);
+        }
+        set.add(note.targetId);
+      }
+    }
+  }
+  const fullNames = new Set<string>();
+  for (const profile of CHARACTER_PROFILES) {
+    for (const raw of [profile.name.cn, profile.name.jp]) {
+      for (const part of cleanNameParts(raw)) {
+        fullNames.add(part.replace(/\s+/g, ''));
+      }
+    }
+  }
+  const out = new Map<string, number>();
+  for (const [form, targets] of owners) {
+    if (targets.size !== 1) continue;
+    if (Array.from(form).length < 3) continue;
+    if (GLOBAL_HONORIFIC_ALLOWED.has(form)) continue;
+    if (fullNames.has(form)) continue;
+    const only = [...targets][0];
+    if (only !== undefined) out.set(form, only);
+  }
+  return out;
+})();
+
+const VOCATIVE_LEADERS = new Set([
+  '「',
+  '『',
+  '\n',
+  '。',
+  '！',
+  '？',
+  '!',
+  '?',
+  '、',
+  ' ',
+  '\u3000',
+]);
+const VOCATIVE_FOLLOWERS = new Set(['、', '，', ',', '！', '!', '：', ':']);
+
+/**
+ * Conservative high-confidence misname replacement on JP text:
+ * form F uniquely belongs to another character X (X not in scene), Y IS in scene
+ * (and is the unique possible addressee target for S in this cast), S has official
+ * `allowed` forms for Y not containing F, and F appears in explicit vocative
+ * position. Returns replaced string (unchanged when ambiguous).
+ */
+export function replaceMisplacedHonorific(
+  text: string,
+  speakerId: number,
+  castIds: ReadonlySet<number>,
+): string {
+  if (text === '' || speakerId <= 0) return text;
+  const candidates = [...EXCLUSIVE_FORM_OWNER.entries()]
+    .filter(([, ownerX]) => {
+      if (ownerX === speakerId) return false;
+      if (castIds.has(ownerX)) return false; // owner X may be present -> ambiguous, never touch
+      return true;
+    })
+    .map(([form]) => form)
+    .sort((a, b) => Array.from(b).length - Array.from(a).length);
+
+  if (candidates.length === 0) return text;
+  const formsInText = candidates.filter((form) => text.includes(form));
+  if (formsInText.length === 0) return text;
+
+  let out = '';
+  let cursor = 0;
+  while (cursor < text.length) {
+    let bestIdx = -1;
+    let bestForm = '';
+    for (const form of formsInText) {
+      const idx = text.indexOf(form, cursor);
+      if (idx < 0) continue;
+      const prevChar = idx > 0 ? text.charAt(idx - 1) : '';
+      const leadOk = prevChar === '' || VOCATIVE_LEADERS.has(prevChar);
+      const afterPos = idx + form.length;
+      const followerOk = afterPos >= text.length || VOCATIVE_FOLLOWERS.has(text.charAt(afterPos));
+      if (!leadOk || !followerOk) continue;
+      if (bestIdx < 0 || idx < bestIdx || (idx === bestIdx && form.length > bestForm.length)) {
+        bestIdx = idx;
+        bestForm = form;
+      }
+    }
+    if (bestIdx < 0) {
+      out += text.slice(cursor);
+      break;
+    }
+    out += text.slice(cursor, bestIdx);
+    const targetY = inferUnambiguousAddressee(bestForm, speakerId, castIds);
+    if (targetY === null) {
+      out += bestForm;
+    } else {
+      out += officialAllowedForms(speakerId, targetY)[0]!;
+    }
+    cursor = bestIdx + bestForm.length;
+  }
+  return out;
+}
+
+function inferUnambiguousAddressee(
+  form: string,
+  speakerId: number,
+  castIds: ReadonlySet<number>,
+): number | null {
+  const ownerX = EXCLUSIVE_FORM_OWNER.get(form);
+  if (ownerX === undefined || ownerX === speakerId) return null;
+  const possibleY: number[] = [];
+  for (const y of castIds) {
+    if (y === speakerId || y === ownerX) continue;
+    const allowed = officialAllowedForms(speakerId, y);
+    if (allowed.length === 0) continue;
+    if (allowed.includes(form)) continue;
+    possibleY.push(y);
+  }
+  // Exactly one possible addressee target Y in cast — otherwise ambiguous, keep text as-is.
+  if (possibleY.length !== 1) return null;
+  return possibleY[0]!;
+}
+
 function lintDuoSentinel(state: LintState, beat: SayBeat, index: number): void {
   const parts = splitDisplayName(beat.displayName);
   if (parts.length === 2 && beat.speakerId !== DUO_SPEAKER_ID) {
@@ -897,6 +1186,7 @@ export function lintStoryScript(
   const beatIds = new Set(story.beats.map((beat) => beat.id));
 
   lintStoryAssets(state, story, options);
+  const castIds = new Set(story.appearCharacters.map((actor) => actor.characterId));
 
   story.beats.forEach((beat, index) => {
     const context = { beatId: beat.id, beatIndex: index };
@@ -1074,6 +1364,8 @@ export function lintStoryScript(
     lintMidlineMotionSafety(state, beat, index, language);
     lintPronouns(state, beat, index, language);
     lintHonorifics(state, beat, index, language);
+    lintNonCastSpeaker(state, beat, index, castIds);
+    lintNonCastNameCall(state, beat, index, castIds);
     lintDuoSentinel(state, beat, index);
     lintZeroGap(state, beat, index);
 
@@ -1279,6 +1571,259 @@ function collapseNewlines(body: string, maxNewlines = LINE_LIMITS.maxNewlines): 
   return `${head} ${tail}`.trim();
 }
 
+function normalizeMonologueLipSyncMode(body: string, mode: LipSyncMode): LipSyncMode {
+  const wrapped = isWrappedMonologue(body);
+  if (wrapped && mode !== 2) return 2;
+  if (!wrapped && mode === 2) return 1;
+  return mode;
+}
+
+const SENTENCE_END_CHARS = '。！？!?」』';
+
+/** Split one visual row into segments of at most `width` codepoints without losing non-whitespace chars. */
+function splitVisualRowByWidth(row: string, width: number): string[] {
+  const chars = Array.from(row);
+  const n = chars.length;
+  if (n === 0) return [];
+  if (n <= width) return row.trim() === '' ? [] : [row];
+
+  const breakAfter: boolean[] = new Array<boolean>(n).fill(false);
+  for (let i = 0; i < n; i += 1) {
+    const ch = chars[i]!;
+    if (ch === '…') {
+      if (chars[i + 1] !== '…') breakAfter[i] = true; // keep `……` cluster together
+    } else if (SENTENCE_END_CHARS.includes(ch)) {
+      breakAfter[i] = true;
+    }
+  }
+
+  const out: string[] = [];
+  let pos = 0;
+  while (pos < n) {
+    if (n - pos <= width) {
+      const tail = chars.slice(pos).join('').trim();
+      if (tail !== '') out.push(tail);
+      break;
+    }
+    let cut = -1;
+    const maxIdx = Math.min(n - 1, pos + width - 1);
+    for (let i = pos; i <= maxIdx; i += 1) {
+      if (breakAfter[i]) cut = i + 1;
+    }
+    if (cut <= pos) cut = Math.min(n, pos + width); // hard cut on unpunctuated overlong run
+    const piece = chars.slice(pos, cut).join('').trim();
+    if (piece !== '') out.push(piece);
+    pos = cut;
+  }
+  return out;
+}
+
+function withoutTextOverride(voice: SayBeat['voice']): SayBeat['voice'] {
+  if (voice === undefined || voice.textOverride === undefined) return voice;
+  const copy = { ...voice };
+  delete copy.textOverride;
+  return copy;
+}
+
+/**
+ * Deterministically split an over-long `say` beat into consecutive `say` beats:
+ * - Each piece has no newline and `charCount(piece.body) <= LINE_LIMITS.{cn,jp}RowWarn`
+ *   so it cannot re-trigger `LINE_BREAK_MAX` or `LINE_LEN_*` thresholds.
+ * - Non-whitespace character sequence is 100% preserved (never deletes dialogue words).
+ * - Piece 0 keeps `beat.id` (so `choice.targetBeatId` links stay valid) and `motions`;
+ *   new pieces get `${beat.id}__p1`, `${beat.id}__p2`, ... deduped against `usedIds`.
+ * - Only the last piece keeps original `waitAfterSec` (others get `0`).
+ * - `textOverride` is cleared on all pieces so full-sentence JP audio is never replayed
+ *   verbatim per piece (pieces enter `revise` dirty retranslation via new/changed beats).
+ * - Returns `null` when no visual row exceeds width (caller keeps beat unchanged).
+ */
+export function splitOverlongSayBeat(
+  beat: SayBeat,
+  language: StoryLanguage,
+  usedIds?: Set<string>,
+): SayBeat[] | null {
+  const width = language === 'jp' ? LINE_LIMITS.jpRowWarn : LINE_LIMITS.cnRowWarn;
+  const rows = beat.body.split('\n');
+  if (!rows.some((row) => charCount(row) > width)) return null;
+
+  const segments: string[] = [];
+  for (const row of rows) segments.push(...splitVisualRowByWidth(row, width));
+  if (segments.length <= 1) return null;
+
+  const idPool = usedIds ?? new Set<string>([beat.id]);
+  const cleanVoice = withoutTextOverride(beat.voice);
+  const pieces: SayBeat[] = [];
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const segBody = segments[i]!;
+    let segId = beat.id;
+    if (i > 0) {
+      segId = `${beat.id}__p${i}`;
+      let bump = 0;
+      while (idPool.has(segId)) {
+        bump += 1;
+        segId = `${beat.id}__p${i}_${bump}`;
+      }
+      idPool.add(segId);
+    }
+    const piece: SayBeat = {
+      ...beat,
+      id: segId,
+      body: segBody,
+      lipSyncMode: normalizeMonologueLipSyncMode(segBody, beat.lipSyncMode),
+      motions: i === 0 ? beat.motions : [],
+      ...(i < segments.length - 1
+        ? { waitAfterSec: 0 }
+        : beat.waitAfterSec !== undefined
+          ? { waitAfterSec: beat.waitAfterSec }
+          : {}),
+    };
+    if (cleanVoice === undefined) delete piece.voice;
+    else piece.voice = cleanVoice;
+    if (i > 0 && piece.inlineSound !== undefined) delete piece.inlineSound;
+    pieces.push(piece);
+  }
+  return pieces;
+}
+
+// ---------------------------------------------------------------------------
+// Typography hygiene (`♫` -> `♪` note normalization + ellipsis ratio cap)
+// ---------------------------------------------------------------------------
+
+const LEADING_PARENS_RE = /^(?:\s*(?:（[^（）]*）|\([^()]*\)))/;
+
+function splitLeadingParens(body: string): { parens: string; rest: string } {
+  let offset = 0;
+  while (offset < body.length) {
+    const m = body.slice(offset).match(LEADING_PARENS_RE);
+    if (m === null || m[0].length === 0) break;
+    offset += m[0].length;
+  }
+  return { parens: body.slice(0, offset), rest: body.slice(offset) };
+}
+
+function startsWithEllipsis(s: string): boolean {
+  return s.startsWith('…') || s.startsWith('...');
+}
+
+function hasLeadingEllipsis(body: string): boolean {
+  return startsWithEllipsis(splitLeadingParens(body).rest);
+}
+
+function hasAnyEllipsis(body: string): boolean {
+  return body.includes('…') || body.includes('...');
+}
+
+function isProtectedEllipsisBeat(beat: SayBeat): boolean {
+  if (isSilenceBeat(beat.body)) return true;
+  const cueRe = /sad|cry|shame|fear|anx|worry|trembl/i;
+  for (const m of beat.motions) {
+    if (cueRe.test(m.expressionName) || cueRe.test(m.motionName)) return true;
+  }
+  const parenContent = (beat.body.match(/（[^（）]*）|\([^()]*\)/g) ?? []).join(' ');
+  if (/小声|犹豫|迟疑|难过|伤心|哭|害怕|紧张|不安|害羞|怯|悲伤|怯场/.test(parenContent)) {
+    return true;
+  }
+  const cap = beat.voice?.ttsCaption ?? '';
+  if (/ためら|怯|震|泣|切な|不安/.test(cap)) return true;
+  return false;
+}
+
+/**
+ * Typography cleanup applied at the tail of deterministic repair:
+ * 1. `♫` → `♪` normalization (`MUSIC_NOTE_SANITIZE`). B `ttsText.ts` treats `♪` as an
+ *    intentional upbeat emotion cue, so canonical `♪` is preserved, never deleted.
+ * 2. Ellipsis ratio cap (`ELLIPSIS_RATIO_CAP`): when >20% of `say` lines start with
+ *    `……`/`...` (after leading parentheticals) or >25% contain ellipses, strip leading
+ *    ellipsis clusters from non-hesitant/non-sad/non-anxious lines with spoken remainder
+ *    until ratios fall within bounds. Idempotent by reaching a fixed point in one pass.
+ */
+export function sanitizeDialogueTypography(beats: readonly StoryBeat[]): {
+  readonly beats: StoryBeat[];
+  readonly musicNoteFixed: boolean;
+  readonly ellipsisFixed: boolean;
+} {
+  const nextBeats = [...beats];
+  let musicNoteFixed = false;
+  let ellipsisFixed = false;
+
+  const sayIndices: number[] = [];
+  for (let i = 0; i < nextBeats.length; i += 1) {
+    const b = nextBeats[i];
+    if (b === undefined || b.kind !== 'say') continue;
+    sayIndices.push(i);
+    if (b.body.includes('♫')) {
+      nextBeats[i] = { ...b, body: b.body.replace(/♫/g, '♪') };
+      musicNoteFixed = true;
+    }
+  }
+
+  const total = sayIndices.length;
+  if (total === 0) {
+    return { beats: [...beats], musicNoteFixed: false, ellipsisFixed: false };
+  }
+
+  const ratios = (): { lead: number; any: number } => {
+    let lead = 0;
+    let any = 0;
+    for (const idx of sayIndices) {
+      const b = nextBeats[idx] as SayBeat;
+      if (hasLeadingEllipsis(b.body)) lead += 1;
+      if (hasAnyEllipsis(b.body)) any += 1;
+    }
+    return { lead: lead / total, any: any / total };
+  };
+
+  let r = ratios();
+  if (r.lead > 0.2 || r.any > 0.25) {
+    // Candidates: non-protected say lines with leading ellipsis; single-ellipsis lines first.
+    const decorated = sayIndices
+      .map((beatIdx) => ({ beatIdx, b: nextBeats[beatIdx] as SayBeat }))
+      .filter(({ b }) => !isProtectedEllipsisBeat(b) && hasLeadingEllipsis(b.body))
+      .map(({ beatIdx, b }) => {
+        const { rest } = splitLeadingParens(b.body);
+        const afterLead = rest.replace(/^(?:…+|\.{3,})\s*/, '');
+        const multi = hasAnyEllipsis(afterLead);
+        return { beatIdx, multi };
+      });
+    decorated.sort((a, b) => Number(a.multi) - Number(b.multi) || a.beatIdx - b.beatIdx);
+
+    const stripLeadingAt = (beatIdx: number): boolean => {
+      const cur = nextBeats[beatIdx] as SayBeat;
+      const { parens, rest } = splitLeadingParens(cur.body);
+      const nextRest = rest.replace(/^(?:…+|\.{3,})\s*/, '');
+      const nextBody = `${parens}${nextRest}`.trim();
+      if (nextBody === '' || nextBody === cur.body) return false;
+      // Preserve leading parenthetical spacing cleanly.
+      nextBeats[beatIdx] = { ...cur, body: `${parens}${nextRest}` };
+      return true;
+    };
+
+    for (const { beatIdx } of decorated) {
+      r = ratios();
+      if (r.lead <= 0.2 && r.any <= 0.25) break;
+      if (stripLeadingAt(beatIdx)) ellipsisFixed = true;
+    }
+
+    // Fallback when any-ellipsis ratio still exceeds 0.25 (lines with multiple ellipses).
+    r = ratios();
+    if (r.any > 0.25) {
+      for (const { beatIdx } of decorated) {
+        r = ratios();
+        if (r.any <= 0.25) break;
+        const cur = nextBeats[beatIdx] as SayBeat;
+        const stripped = cur.body.replace(/(?:…+|\.{3,})\s*/g, '').trim();
+        if (stripped !== '' && stripped !== cur.body) {
+          nextBeats[beatIdx] = { ...cur, body: stripped };
+          ellipsisFixed = true;
+        }
+      }
+    }
+  }
+
+  return { beats: nextBeats, musicNoteFixed, ellipsisFixed };
+}
+
 /**
  * Apply the deterministic (non-LLM) fixes named in the linter hints:
  * monologue lip-sync, newline collapse, motion dedup, zero-gap wait
@@ -1291,6 +1836,8 @@ export function repairStoryScriptDeterministically(
 ): DeterministicRepairResult {
   const applied: string[] = [];
   const beatIds = new Set(story.beats.map((beat) => beat.id));
+  const language = resolveLintLanguage(story, options);
+  const castIds = new Set(story.appearCharacters.map((actor) => actor.characterId));
   let idCounter = 0;
   const mintId = (base: string): string => {
     let candidate = `${base}-wait`;
@@ -1425,19 +1972,10 @@ export function repairStoryScriptDeterministically(
 
     let next: SayBeat = { ...beat };
 
-    const wrapped = isWrappedMonologue(next.body);
-    if (wrapped && next.lipSyncMode !== 2) {
+    const monoMode = normalizeMonologueLipSyncMode(next.body, next.lipSyncMode);
+    if (monoMode !== next.lipSyncMode) {
       applied.push(`MONOLOGUE_LIPSYNC:${next.id}`);
-      next = { ...next, lipSyncMode: 2 };
-    } else if (!wrapped && next.lipSyncMode === 2) {
-      applied.push(`MONOLOGUE_LIPSYNC:${next.id}`);
-      next = { ...next, lipSyncMode: 1 };
-    }
-
-    const collapsed = collapseNewlines(next.body);
-    if (collapsed !== next.body) {
-      applied.push(`LINE_BREAK_MAX:${next.id}`);
-      next = { ...next, body: collapsed };
+      next = { ...next, lipSyncMode: monoMode };
     }
 
     const parts = splitDisplayName(next.displayName);
@@ -1478,7 +2016,41 @@ export function repairStoryScriptDeterministically(
       next = { ...next, motions };
     }
 
-    repaired.push(next);
+    // Conservative misname repair on JP text only (never mangles CN subtitle bodies).
+    const jpTarget = language === 'jp' ? next.body : (next.voice?.textOverride ?? '');
+    if (jpTarget !== '') {
+      const replacedText = replaceMisplacedHonorific(jpTarget, next.speakerId, castIds);
+      if (replacedText !== jpTarget) {
+        applied.push(`VOICE_HONORIFICS:misname:${next.id}`);
+        if (language === 'jp') {
+          next = { ...next, body: replacedText };
+        } else if (next.voice !== undefined) {
+          next = { ...next, voice: { ...next.voice, textOverride: replacedText } };
+        }
+      }
+    }
+
+    const pieces = splitOverlongSayBeat(next, language, beatIds);
+    if (pieces !== null && pieces.length > 1) {
+      applied.push(`LINE_BREAK_SPLIT:${next.id}`);
+      for (const piece of pieces) repaired.push(piece);
+    } else {
+      const collapsed = collapseNewlines(next.body);
+      if (collapsed !== next.body) {
+        applied.push(`LINE_BREAK_MAX:${next.id}`);
+        next = { ...next, body: collapsed };
+      }
+      repaired.push(next);
+    }
+  }
+
+  const typo = sanitizeDialogueTypography(repaired);
+  if (typo.musicNoteFixed) applied.push('MUSIC_NOTE_SANITIZE');
+  if (typo.ellipsisFixed) applied.push('ELLIPSIS_RATIO_CAP');
+
+  // Cheap fixed-point early return: when nothing was repaired return original story reference.
+  if (applied.length === 0) {
+    return { story, applied };
   }
 
   return {
@@ -1486,7 +2058,7 @@ export function repairStoryScriptDeterministically(
       ...story,
       initial: nextInitial,
       appearCharacters: nextAppearCharacters,
-      beats: repaired,
+      beats: typo.beats,
     },
     applied,
   };

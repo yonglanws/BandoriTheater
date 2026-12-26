@@ -255,6 +255,42 @@ function overlapsRanges(start: number, end: number, ranges: readonly AbsentRange
  * Terms are matched longest-first so a masked full name blocks its shorter
  * given-name substring from falsely forcing the character onstage.
  */
+const ASCII_LETTER_RE = /[a-zA-Z]/;
+
+function escapeRegExpLiteral(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Find non-overlapping occurrences of a mention term. Terms containing Latin letters
+ * use ASCII word boundaries (`(?<![a-zA-Z])…(?![a-zA-Z])`) + case-insensitive `gi` so
+ * English given names like `Ran` match `"Ran said"`/`"Ran!"`/`"ran"` but never
+ * `"the grand plan for orange juice"` or `"Rana"`. Pure CJK terms keep `indexOf` matching.
+ */
+function findMentionTermOccurrences(
+  prompt: string,
+  term: string,
+): Array<{ start: number; end: number }> {
+  const out: Array<{ start: number; end: number }> = [];
+  if (term.length === 0) return out;
+  if (ASCII_LETTER_RE.test(term)) {
+    const re = new RegExp(`(?<![a-zA-Z])${escapeRegExpLiteral(term)}(?![a-zA-Z])`, 'gi');
+    for (const m of prompt.matchAll(re)) {
+      const start = m.index ?? 0;
+      out.push({ start, end: start + m[0].length });
+    }
+    return out;
+  }
+  let from = 0;
+  for (;;) {
+    const index = prompt.indexOf(term, from);
+    if (index < 0) break;
+    from = index + term.length;
+    out.push({ start: index, end: index + term.length });
+  }
+  return out;
+}
+
 export function computeAbsentRanges(
   prompt: string,
   terms: readonly string[],
@@ -264,14 +300,10 @@ export function computeAbsentRanges(
   const ranges: AbsentRange[] = [];
   for (const term of sorted) {
     if (term.length < 2) continue;
-    let from = 0;
-    for (;;) {
-      const index = prompt.indexOf(term, from);
-      if (index < 0) break;
-      from = index + term.length;
-      const before = prompt.slice(Math.max(0, index - prefixWindow), index);
+    for (const { start, end } of findMentionTermOccurrences(prompt, term)) {
+      const before = prompt.slice(Math.max(0, start - prefixWindow), start);
       if (ABSENT_MENTION_PREFIX_RE.test(before)) {
-        ranges.push({ start: index, end: index + term.length, text: term });
+        ranges.push({ start, end, text: term });
       }
     }
   }
@@ -357,17 +389,12 @@ export function extractPromptMentionedModels(
 
   const hits: MentionHit[] = [];
   for (const entry of termEntries) {
-    let from = 0;
-    for (;;) {
-      const index = prompt.indexOf(entry.term, from);
-      if (index < 0) break;
-      from = index + entry.term.length;
-      const end = index + entry.term.length;
+    for (const { start, end } of findMentionTermOccurrences(prompt, entry.term)) {
       hits.push({
         characterId: entry.characterId,
-        start: index,
+        start,
         end,
-        absent: overlapsRanges(index, end, absentRanges),
+        absent: overlapsRanges(start, end, absentRanges),
       });
     }
   }

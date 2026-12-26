@@ -224,6 +224,34 @@ const KNOWN_CN_NAMES: readonly { readonly id: number; readonly name: string }[] 
   return rows;
 })();
 
+/**
+ * Map only unique (`count === 1`) CN given names of length >= 2 (`香澄` → 1); given
+ * names shared by multiple characters are omitted so they never bind to one person.
+ * Mirrors the `aliasCounts === 1` principle in `characters.ts`.
+ */
+export function buildUniqueCnGivenMap(
+  profiles: readonly { readonly id: number; readonly name: { readonly cn: string } }[],
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  const candidates: Array<{ key: string; id: number }> = [];
+  for (const p of profiles) {
+    const cnGiven = p.name.cn
+      .trim()
+      .split(/[\s\u3000]+/)
+      .pop();
+    if (cnGiven && cnGiven.length >= 2) {
+      const k = cnGiven.toLowerCase();
+      candidates.push({ key: k, id: p.id });
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+  }
+  const out = new Map<string, number>();
+  for (const { key, id } of candidates) {
+    if (counts.get(key) === 1 && !out.has(key)) out.set(key, id);
+  }
+  return out;
+}
+
 const NAME_TO_ID_MAP: ReadonlyMap<string, number> = (() => {
   const map = new Map<string, number>();
   for (const p of CHARACTER_PROFILES) {
@@ -231,15 +259,9 @@ const NAME_TO_ID_MAP: ReadonlyMap<string, number> = (() => {
     map.set(p.name.jp.replace(/[\s\u3000]+/g, '').toLowerCase(), p.id);
     map.set(p.name.en.toLowerCase(), p.id);
     map.set(p.name.en.replace(/[\s\u3000]+/g, '').toLowerCase(), p.id);
-    const cnGiven = p.name.cn
-      .trim()
-      .split(/[\s\u3000]+/)
-      .pop();
-    if (cnGiven && cnGiven.length >= 2) {
-      // Avoid overwriting if ambiguous (rare)
-      const k = cnGiven.toLowerCase();
-      if (!map.has(k)) map.set(k, p.id);
-    }
+  }
+  for (const [k, id] of buildUniqueCnGivenMap(CHARACTER_PROFILES)) {
+    if (!map.has(k)) map.set(k, id);
   }
   for (const [k, id] of Object.entries(EXTRA_CHARACTER_NAME_MAP)) {
     map.set(k.replace(/[\s\u3000]+/g, '').toLowerCase(), id);
@@ -247,12 +269,17 @@ const NAME_TO_ID_MAP: ReadonlyMap<string, number> = (() => {
   return map;
 })();
 
-function inferCharacterId(name: string, fileStem: string): number | undefined {
+const hanCharCount = (value: string): number => (value.match(/\p{Script=Han}/gu) ?? []).length;
+
+export function inferCharacterId(name: string, fileStem: string): number | undefined {
   const candidates = [fileStem, name];
+  // Pass 1: exact name matches (including `KNOWN_CN_NAMES` extras) always win first.
   for (const candidate of candidates) {
     const exact = candidate.replace(/[\s\u3000]+/g, '').toLowerCase();
     const direct = NAME_TO_ID_MAP.get(exact);
     if (direct !== undefined) return direct;
+    const exactKnown = KNOWN_CN_NAMES.find((k) => k.name.toLowerCase() === exact);
+    if (exactKnown !== undefined) return exactKnown.id;
 
     // Split `CHU²（珠手知由）` or `奥泽美咲（米歇尔）` into outer + parenthetical parts
     const outer = normalizePersonaName(candidate);
@@ -267,7 +294,9 @@ function inferCharacterId(name: string, fileStem: string): number | undefined {
       if (innerHit !== undefined) return innerHit;
     }
   }
+  // Pass 2: substring fallback only for full names with >= 3 Han characters.
   for (const { id, name: known } of KNOWN_CN_NAMES) {
+    if (hanCharCount(known) < 3) continue;
     if (fileStem.includes(known) || name.includes(known)) return id;
   }
   return undefined;

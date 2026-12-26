@@ -6,7 +6,11 @@
  * Zero external SDKs: a single injectable `fetch` (plus an injectable `sleep`
  * and an optional scripted `mock`) keeps the whole module hermetic in tests.
  */
-import type { AiConfig, StageModelOverride } from '../../common/configSchema.js';
+import {
+  AI_MAX_TOKENS_MAX,
+  type AiConfig,
+  type StageModelOverride,
+} from '../../common/configSchema.js';
 
 // ---------------------------------------------------------------------------
 // Messages & config
@@ -40,10 +44,16 @@ export interface LlmClientConfig {
   maxTokens?: number;
   /** `'auto'` sends `response_format: json_object` and drops it on 400/422. */
   jsonMode?: 'auto' | 'off';
-  /** Per-stage primary model override (string or `{ model, fallbackModels, temperature, maxTokens }`, plus `'*'` wildcard). */
+  /** Per-stage primary model override (string or `{ model, fallbackModels, temperature, maxTokens, extraBody, reasoningEffort }`, plus `'*'` wildcard). */
   stageModels?: Readonly<Record<string, StageModelOverride>>;
   /** Extra HTTP headers. */
   headers?: Readonly<Record<string, string>>;
+  /** Global OpenAI extra root fields (merged below `modelExtraBody` and stage `extraBody`). */
+  extraBody?: Readonly<Record<string, unknown>>;
+  /** Per-model OpenAI extra root fields (merged below stage `extraBody`). */
+  modelExtraBody?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** Global reasoning effort tier (`''` deletes `reasoning_effort`). */
+  reasoningEffort?: string;
 }
 
 export interface LlmRequest {
@@ -59,6 +69,12 @@ export interface LlmRequest {
   signal?: AbortSignal;
   /** Stable cache key for provider-side prompt caching. */
   promptCacheKey?: string;
+  /** Request-level extra fields merged after global/model/stage `extraBody`. */
+  extraBody?: Readonly<Record<string, unknown>>;
+  /** Explicit request reasoning effort (highest priority; `''` omits the field). */
+  reasoningEffort?: string;
+  /** Explicit Gemini `generationConfig.thinkingConfig` object. */
+  thinkingConfig?: Readonly<Record<string, unknown>>;
 }
 
 export interface LlmUsage {
@@ -363,6 +379,56 @@ function readNumber(value: unknown, fallback = 0): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
+const UNSAFE_EXTRA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** Shallow-copy own enumerable keys while dropping prototype-polluting keys. */
+function cleanExtraObject(value: unknown): Record<string, unknown> {
+  const rec = readRecord(value);
+  if (rec === null) return {};
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(rec)) {
+    if (UNSAFE_EXTRA_KEYS.has(key)) continue;
+    out[key] = val;
+  }
+  return out;
+}
+
+function lookupOwnRecord(
+  table: Readonly<Record<string, unknown>> | undefined,
+  key: string,
+): Record<string, unknown> | null {
+  if (table === undefined || !Object.hasOwn(table, key)) return null;
+  return readRecord((table as Record<string, unknown>)[key]);
+}
+
+function sanitizeStageOverride(raw: unknown): {
+  model?: string;
+  fallbackModels?: readonly string[];
+  temperature?: number;
+  maxTokens?: number;
+  extraBody?: Record<string, unknown>;
+  reasoningEffort?: string;
+} | null {
+  if (typeof raw === 'string') return raw.length > 0 ? { model: raw } : null;
+  const rec = readRecord(raw);
+  if (rec === null) return null; // functions, arrays, null ignored
+  const out: NonNullable<ReturnType<typeof sanitizeStageOverride>> = {};
+  if (typeof rec['model'] === 'string' && rec['model'] !== '') out.model = rec['model'];
+  if (Array.isArray(rec['fallbackModels'])) {
+    const fbs = rec['fallbackModels'].filter((m): m is string => typeof m === 'string' && m !== '');
+    if (fbs.length > 0) out.fallbackModels = fbs;
+  }
+  if (typeof rec['temperature'] === 'number' && Number.isFinite(rec['temperature'])) {
+    out.temperature = rec['temperature'];
+  }
+  if (typeof rec['maxTokens'] === 'number' && Number.isFinite(rec['maxTokens'])) {
+    out.maxTokens = rec['maxTokens'];
+  }
+  if (readRecord(rec['extraBody']) !== null) out.extraBody = cleanExtraObject(rec['extraBody']);
+  if (typeof rec['reasoningEffort'] === 'string') out.reasoningEffort = rec['reasoningEffort'];
+  return out;
+}
+
 export class LlmClient {
   private readonly config: Required<
     Pick<
@@ -422,13 +488,29 @@ export class LlmClient {
     fallbackModels?: readonly string[];
     temperature?: number;
     maxTokens?: number;
+    extraBody?: Record<string, unknown>;
+    reasoningEffort?: string;
   } {
-    const raw =
-      (stage !== undefined ? this.config.stageModels?.[stage] : undefined) ??
-      this.config.stageModels?.['*'];
-    if (raw === undefined) return {};
-    if (typeof raw === 'string') return { model: raw };
-    return raw;
+    const table = this.config.stageModels;
+    if (table === undefined) return {};
+
+    const candidates: string[] = [];
+    if (stage !== undefined && stage !== '') {
+      candidates.push(stage);
+      const noAgent = stage.replace(/^agent-/, '');
+      if (noAgent !== stage) candidates.push(noAgent);
+      const base = noAgent.replace(/-(?:retry|repair)$/, '');
+      if (base !== noAgent && base !== '') candidates.push(base);
+    }
+
+    for (const key of [...candidates, '*']) {
+      // Own-property lookup only: prototype keys (`constructor`, `__proto__`, etc.) never match.
+      if (!Object.hasOwn(table, key)) continue;
+      const raw: unknown = (table as Record<string, unknown>)[key];
+      const clean = sanitizeStageOverride(raw);
+      if (clean !== null) return clean;
+    }
+    return {};
   }
 
   /** Model chain for a stage: stage override → primary → `fallbackModels`, de-duplicated. */
@@ -520,11 +602,22 @@ export class LlmClient {
   }
 
   /** Complete a chat request through the model chain (mock-aware). */
-  async complete(request: LlmRequest): Promise<LlmResponse> {
+  async complete(
+    request: LlmRequest,
+    internalOptions?: { readonly startModelOffset?: number },
+  ): Promise<LlmResponse> {
     if (request.signal?.aborted) throw new LlmAbortError();
     const ov = this.stageOverrideFor(request.stage);
+    const mergedReqExtra: Record<string, unknown> = {
+      ...cleanExtraObject(ov.extraBody),
+      ...cleanExtraObject(request.extraBody),
+    };
     const effectiveRequest: LlmRequest = {
       ...request,
+      ...(Object.keys(mergedReqExtra).length > 0 ? { extraBody: mergedReqExtra } : {}),
+      ...(request.reasoningEffort === undefined && ov.reasoningEffort !== undefined
+        ? { reasoningEffort: ov.reasoningEffort }
+        : {}),
       ...(request.temperature === undefined && ov.temperature !== undefined
         ? { temperature: ov.temperature }
         : {}),
@@ -536,7 +629,11 @@ export class LlmClient {
       effectiveRequest.models !== undefined && effectiveRequest.models.length > 0
         ? [...effectiveRequest.models]
         : this.chainFor(effectiveRequest.stage);
-    const models = chain.length > 0 ? chain : [this.config.model || 'mock-model'];
+    const baseModels = chain.length > 0 ? chain : [this.config.model || 'mock-model'];
+    const rawOffset = Math.floor(internalOptions?.startModelOffset ?? 0);
+    const offset = ((rawOffset % baseModels.length) + baseModels.length) % baseModels.length;
+    const models =
+      offset === 0 ? baseModels : [...baseModels.slice(offset), ...baseModels.slice(0, offset)];
 
     if (this.mock !== undefined) {
       return this.completeWithMock(models, effectiveRequest);
@@ -590,16 +687,37 @@ export class LlmClient {
    * Complete and parse a JSON payload.
    *
    * Rejects `finishReason: 'length' | 'MAX_TOKENS'` responses so truncated
-   * scripts cannot silently lose tail beats via bracket salvage, and retries
-   * once on `LlmJsonError` before failing.
+   * scripts cannot silently lose tail beats via bracket salvage. On truncation
+   * or JSON parse failure, retries once with `maxTokens * 1.5` (capped at
+   * `AI_MAX_TOKENS_MAX`) starting from the NEXT model in the chain (wrapping
+   * deterministically when the chain is exhausted).
    */
   async completeJson<T = unknown>(
     request: LlmRequest,
   ): Promise<{ data: T; response: LlmResponse }> {
-    const req = { ...request, json: request.json ?? true };
+    const req: LlmRequest = { ...request, json: request.json ?? true };
+    const baseMaxTokens =
+      req.maxTokens ?? this.stageOverrideFor(req.stage).maxTokens ?? this.config.maxTokens;
+    const retryMaxTokens = Math.min(AI_MAX_TOKENS_MAX, Math.round(baseMaxTokens * 1.5));
+    const chain =
+      req.models !== undefined && req.models.length > 0
+        ? [...req.models]
+        : this.chainFor(req.stage);
+
     let lastError: unknown;
+    let lastResponseModel: string | undefined;
     for (let tryIndex = 0; tryIndex < 2; tryIndex += 1) {
-      const response = await this.complete(req);
+      const tryReq: LlmRequest = tryIndex === 0 ? req : { ...req, maxTokens: retryMaxTokens };
+      let startModelOffset: number | undefined;
+      if (tryIndex === 1 && chain.length > 0) {
+        const usedIdx = lastResponseModel !== undefined ? chain.indexOf(lastResponseModel) : -1;
+        startModelOffset = usedIdx >= 0 ? (usedIdx + 1) % chain.length : 1 % chain.length;
+      }
+      const response = await this.complete(
+        tryReq,
+        startModelOffset === undefined ? undefined : { startModelOffset },
+      );
+      lastResponseModel = response.model;
       if (response.finishReason === 'length' || response.finishReason === 'MAX_TOKENS') {
         lastError = new LlmJsonError(
           `LLM response truncated (finishReason=${response.finishReason})`,
@@ -705,7 +823,15 @@ export class LlmClient {
     request: LlmRequest,
     jsonMode: boolean,
   ): { url: string; init: RequestInit } {
+    // Merge extra fields at the root FIRST (global < modelExtraBody < stage/request extraBody),
+    // then write protected core fields so `extraBody` can never hijack `model`/`messages`.
+    const mergedExtra: Record<string, unknown> = {
+      ...cleanExtraObject(this.config.extraBody),
+      ...cleanExtraObject(lookupOwnRecord(this.config.modelExtraBody, model)),
+      ...cleanExtraObject(request.extraBody),
+    };
     const body: Record<string, unknown> = {
+      ...mergedExtra,
       model,
       messages: request.messages.map((message) => ({
         role: message.role,
@@ -715,6 +841,21 @@ export class LlmClient {
       max_tokens: request.maxTokens ?? this.config.maxTokens,
       stream: false,
     };
+
+    // `reasoning_effort` priority: explicit request/stage > merged extraBody > global config;
+    // an empty string deletes the field entirely.
+    const extraEffort = mergedExtra['reasoning_effort'];
+    const chosenEffort =
+      request.reasoningEffort ??
+      (typeof extraEffort === 'string' ? extraEffort : undefined) ??
+      this.config.reasoningEffort;
+    if (chosenEffort !== undefined) {
+      if (chosenEffort.trim() === '') delete body['reasoning_effort'];
+      else body['reasoning_effort'] = chosenEffort;
+    } else if (extraEffort !== undefined) {
+      delete body['reasoning_effort'];
+    }
+
     if (jsonMode) body['response_format'] = { type: 'json_object' };
     if (request.promptCacheKey !== undefined) body['prompt_cache_key'] = request.promptCacheKey;
 
@@ -752,6 +893,44 @@ export class LlmClient {
       maxOutputTokens: request.maxTokens ?? this.config.maxTokens,
     };
     if (jsonMode) generationConfig['responseMimeType'] = 'application/json';
+
+    // Gemini only accepts generationConfig/thinkingConfig style fields — merge
+    // `extraBody.generationConfig` and `extraBody.thinkingConfig` there instead of
+    // emitting OpenAI-only root fields (which would trigger HTTP 400).
+    const mergedExtra: Record<string, unknown> = {
+      ...cleanExtraObject(this.config.extraBody),
+      ...cleanExtraObject(lookupOwnRecord(this.config.modelExtraBody, model)),
+      ...cleanExtraObject(request.extraBody),
+    };
+    const extraGenCfg = cleanExtraObject(mergedExtra['generationConfig']);
+    Object.assign(generationConfig, extraGenCfg);
+    if (jsonMode) generationConfig['responseMimeType'] = 'application/json';
+
+    const baseTc = cleanExtraObject(generationConfig['thinkingConfig']);
+    const overrideTc = cleanExtraObject(request.thinkingConfig ?? mergedExtra['thinkingConfig']);
+    const mergedTc: Record<string, unknown> = { ...baseTc, ...overrideTc };
+
+    // Map `reasoning_effort` onto Gemini `thinkingBudget` when no explicit budget is set.
+    const rawEffort =
+      request.reasoningEffort ??
+      (typeof mergedExtra['reasoning_effort'] === 'string'
+        ? (mergedExtra['reasoning_effort'] as string)
+        : this.config.reasoningEffort);
+    if (typeof rawEffort === 'string' && rawEffort.trim() !== '') {
+      const effortKey = rawEffort.trim().toLowerCase();
+      const budgets: Record<string, number> = {
+        none: 0,
+        minimal: 0,
+        low: 1024,
+        medium: 8192,
+        high: 24576,
+      };
+      if (Object.hasOwn(budgets, effortKey) && mergedTc['thinkingBudget'] === undefined) {
+        mergedTc['thinkingBudget'] = budgets[effortKey];
+      }
+    }
+    if (Object.keys(mergedTc).length > 0) generationConfig['thinkingConfig'] = mergedTc;
+    else delete generationConfig['thinkingConfig'];
 
     const body: Record<string, unknown> = { contents, generationConfig };
     if (systemParts.length > 0) {
@@ -862,6 +1041,9 @@ export function createLlmClient(ai: AiConfig, deps: LlmClientDeps = {}): LlmClie
       timeoutMs: ai.timeoutMs,
       maxRetries: ai.maxRetries,
       stageModels: ai.stageModels,
+      ...(ai.extraBody !== undefined ? { extraBody: ai.extraBody } : {}),
+      ...(ai.modelExtraBody !== undefined ? { modelExtraBody: ai.modelExtraBody } : {}),
+      ...(ai.reasoningEffort !== undefined ? { reasoningEffort: ai.reasoningEffort } : {}),
     },
     deps,
   );

@@ -115,13 +115,18 @@ export type AssetsConfig = z.infer<typeof AssetsConfigSchema>;
 export const AI_PIPELINES = ['staged', 'agent', 'single'] as const;
 export type AiPipeline = (typeof AI_PIPELINES)[number];
 
+/** Upper cap for `ai.maxTokens` and `completeJson` retry token growth. */
+export const AI_MAX_TOKENS_MAX = 65_536;
+
 export const StageModelOverrideSchema = z.union([
   z.string().min(1),
   z.object({
     model: z.string().min(1).optional(),
     fallbackModels: z.array(z.string().min(1)).optional(),
     temperature: z.number().min(0).max(2).optional(),
-    maxTokens: z.number().int().min(128).max(65_536).optional(),
+    maxTokens: z.number().int().min(128).max(AI_MAX_TOKENS_MAX).optional(),
+    extraBody: z.record(z.string(), z.unknown()).optional(),
+    reasoningEffort: z.string().max(32).optional(),
   }),
 ]);
 export type StageModelOverride = z.infer<typeof StageModelOverrideSchema>;
@@ -137,9 +142,15 @@ export const AiConfigSchema = z.object({
   enablePolish: z.boolean().default(true),
   enableVoiceDirection: z.boolean().default(true),
   enableDirectorReview: z.boolean().default(true),
-  maxTokens: z.number().int().min(512).max(65_536).default(16_384),
+  maxTokens: z.number().int().min(512).max(AI_MAX_TOKENS_MAX).default(16_384),
   timeoutMs: z.number().int().min(5_000).max(600_000).default(180_000),
   maxRetries: z.number().int().min(0).max(6).default(2),
+  /** Global extra OpenAI-compatible root fields (YAML config). */
+  extraBody: z.record(z.string(), z.unknown()).optional(),
+  /** Per-model extra OpenAI-compatible root fields (shallow-merged over `extraBody`). */
+  modelExtraBody: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
+  /** Global reasoning effort tier (`low`/`medium`/`high`, `''` omits). */
+  reasoningEffort: z.string().max(32).optional(),
 });
 export type AiConfig = z.infer<typeof AiConfigSchema>;
 

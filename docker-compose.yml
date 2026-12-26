@@ -39,6 +39,12 @@ services:
       BANDORI_CACHE_DIR: /app/cache
       BANDORI_OUTPUT_DIR: /app/output
       MALLOC_ARENA_MAX: '2'
+      # V8 old-space heap cap (~50% of mem_limit 8g = 4g); leaves ~4g RSS for
+      # Chromium renderers, ffmpeg and Rust pipe buffers. --max-old-space-size only
+      # caps V8 old-space (not Buffer/ArrayBuffer/Rust Vec/child RSS), so it works
+      # together with browser recycle, memory guardrail and pipe backpressure.
+      # If you lower mem_limit, lower NODE_OPTIONS --max-old-space-size to match (~50%).
+      NODE_OPTIONS: ${NODE_OPTIONS:---max-old-space-size=4096}
       # BANDORI_GPU_PROFILE: auto             # auto | nvidia | intel | amd | cpu
       # BANDORI_MEMORY_PROFILE: balanced      # low | balanced | high
     volumes:

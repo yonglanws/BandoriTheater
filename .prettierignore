@@ -13,3 +13,5 @@ package-lock.json
 *.tsbuildinfo
 # Prettier has no Dockerfile parser — keep `prettier --check .` green.
 Dockerfile
+# Byte-identical cross-repo golden vectors (sha256 locked; never reformat).
+test-vectors/

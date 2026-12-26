@@ -84,7 +84,7 @@ export { ALIMITER_SUFFIX };
 export { sanitizedSubprocessEnv };
 import { PARALLEL_SEGMENT_MIN_FRAMES, shouldUseParallelSegments } from './segmentCoordinator.js';
 
-const MAX_VIDEO_SECONDS = 900; // 15 min safety cap per single export job.
+export const MAX_VIDEO_SECONDS = 900; // 15 min safety cap per single export job.
 
 const STATIC_MIME: Readonly<Record<string, string>> = {
   '.html': 'text/html; charset=utf-8',

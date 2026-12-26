@@ -502,3 +502,58 @@ describe('RustExporter.concatMix NAPI ffmpegPath two-arg contract', () => {
     expect(spy.mock.calls[0]?.[1]).toBe('/opt/custom/ffmpeg');
   });
 });
+
+// ---------------------------------------------------------------------------
+// P0-6 non-divisor FPS stepping (24 / 25 / 30 / 60 fps -> 60 Hz story clock)
+// ---------------------------------------------------------------------------
+
+import { readFileSync as readTextSync } from 'node:fs';
+import { storyFrameForVideoFrame, storyStepsForVideoFrame } from '../../src/common/timing.js';
+
+describe('P0-6 story steps per video frame (24/25/30/60 fps)', () => {
+  it('differential sums reach exactly 600 story steps at the end of 10s and match storyFrameForVideoFrame per frame', () => {
+    for (const fps of [24, 25, 30, 60]) {
+      let cumulative = 0;
+      for (let vf = 0; vf < 10 * fps; vf += 1) {
+        cumulative += storyStepsForVideoFrame(vf, fps);
+        expect(cumulative).toBe(storyFrameForVideoFrame(vf + 1, fps));
+      }
+      expect(cumulative, `fps=${fps}`).toBe(600);
+      expect(storyFrameForVideoFrame(10 * fps, fps)).toBe(600);
+    }
+  });
+
+  it('segment startFrame=500 fast-forward equals sequential steps and segment inner loop matches sequential frames', () => {
+    for (const fps of [24, 25, 30, 60]) {
+      // Sequential before video frame vf (adapter pattern: vf=0 stays at 0, else step(vf-1)).
+      let seqBeforeFrame = 0;
+      const seqPositions: number[] = [0];
+      for (let vf = 1; vf <= 700; vf += 1) {
+        seqBeforeFrame += storyStepsForVideoFrame(vf - 1, fps);
+        seqPositions.push(seqBeforeFrame);
+        expect(seqBeforeFrame).toBe(storyFrameForVideoFrame(vf, fps));
+      }
+      // Segment fast-forward from story frame 0 to seg.startFrame = 500.
+      const startFrame = 500;
+      const fastForwardSteps = storyFrameForVideoFrame(startFrame, fps);
+      expect(fastForwardSteps).toBe(seqPositions[startFrame]);
+      // Inner segment loop steps storyStepsForVideoFrame(seg.startFrame + f - 1) for f > 0.
+      let segPos = fastForwardSteps;
+      for (let f = 0; f < 100; f += 1) {
+        if (f > 0) segPos += storyStepsForVideoFrame(startFrame + f - 1, fps);
+        expect(segPos).toBe(seqPositions[startFrame + f]);
+      }
+    }
+  });
+
+  it('adapter.ts uses storyStepsForVideoFrame / storyFrameForVideoFrame with no fixed 60/fps step constant', () => {
+    const adapterSrc = readTextSync(
+      path.join(__dirname, '..', '..', 'src', 'host', 'export', 'adapter.ts'),
+      'utf8',
+    );
+    expect(adapterSrc).not.toContain('storyStepsPerVideoFrame');
+    expect(adapterSrc).not.toMatch(/Math\.round\(\s*60\s*\/\s*video\.fps\s*\)/);
+    expect(adapterSrc).toContain('storyStepsForVideoFrame(');
+    expect(adapterSrc).toContain('storyFrameForVideoFrame(');
+  });
+});

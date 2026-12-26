@@ -356,6 +356,9 @@ export class StoryPlayer implements RenderDriver {
   private backgroundAssetById = new Map<string, ResolvedBackgroundAsset>();
   private currentBackgroundId = '';
   private backgroundCrossfade: BackgroundCrossfade | null = null;
+  private lastGoodBackgroundTexture: Texture | null = null;
+  private failedBackgroundIds = new Set<string>();
+  private warnedBackgroundIds = new Set<string>();
 
   private currentLayout: StageLayoutEntry[] = [];
   private currentSpeakerIds: number[] = [];
@@ -610,6 +613,9 @@ export class StoryPlayer implements RenderDriver {
     this.clearFadeComposites();
     this.characterLayer.removeChildren();
     this.backgroundTextures.clear();
+    this.failedBackgroundIds = new Set<string>();
+    this.warnedBackgroundIds = new Set<string>();
+    this.lastGoodBackgroundTexture = null;
     this.backgroundAssetById = new Map(Object.entries(resolvedAssets.backgrounds));
     this.currentBackgroundId = '';
     this.backgroundCrossfade = null;
@@ -641,7 +647,7 @@ export class StoryPlayer implements RenderDriver {
     this.lastError = undefined;
     this.videoFrame = 0;
 
-    // Preload backgrounds (failures fall back to a white texture).
+    // Preload backgrounds (failures fall back to last good texture or dark placeholder, never white).
     const backgroundIds = new Set<string>([story.initial.bgId]);
     for (const beat of story.beats) {
       if (beat.kind === 'effect' && beat.effectType === 7 && beat.stringValSub) {
@@ -651,12 +657,15 @@ export class StoryPlayer implements RenderDriver {
     await Promise.all(
       [...backgroundIds].map(async (bgId) => {
         const asset = resolvedAssets.backgrounds[bgId];
-        if (!asset) return;
+        if (!asset) {
+          this.failedBackgroundIds.add(bgId);
+          return;
+        }
         try {
           const texture = await Assets.load<Texture>(asset.imageUrl);
           this.backgroundTextures.set(bgId, texture);
         } catch {
-          this.backgroundTextures.set(bgId, Texture.WHITE);
+          this.failedBackgroundIds.add(bgId);
         }
       }),
     );
@@ -768,35 +777,86 @@ export class StoryPlayer implements RenderDriver {
     sprite.visible = true;
   }
 
+  private applyBackgroundWithTint(
+    sprite: Sprite,
+    texture: Texture,
+    asset: ResolvedBackgroundAsset | undefined,
+    tint: number,
+  ): void {
+    this.applyBackgroundSprite(sprite, texture, asset);
+    sprite.tint = tint;
+  }
+
+  private warnBackgroundOnce(bgId: string, detail: string): void {
+    const warned = (this.warnedBackgroundIds ??= new Set<string>());
+    if (warned.has(bgId)) return;
+    warned.add(bgId);
+    console.warn(`[StoryPlayer] background ${bgId}: ${detail}`);
+  }
+
+  private backgroundFallback(bgId: string, reason: string): { texture: Texture; tint: number } {
+    if (this.lastGoodBackgroundTexture != null) {
+      this.warnBackgroundOnce(bgId, `${reason}; keeping last good background texture`);
+      return { texture: this.lastGoodBackgroundTexture, tint: 0xffffff };
+    }
+    // Dark tint on the white pixel texture gives a solid dark placeholder without DOM canvas.
+    this.warnBackgroundOnce(bgId, `${reason}; using dark placeholder texture`);
+    return { texture: Texture.WHITE, tint: 0x1a1f28 };
+  }
+
+  private async loadBackgroundTexture(bgId: string): Promise<Texture | undefined> {
+    const cached = this.backgroundTextures.get(bgId);
+    if (cached !== undefined) return cached;
+    const failed = (this.failedBackgroundIds ??= new Set<string>());
+    if (failed.has(bgId)) return undefined;
+    const asset = this.backgroundAssetById.get(bgId);
+    if (asset === undefined) {
+      failed.add(bgId);
+      return undefined;
+    }
+    try {
+      const texture = await Assets.load<Texture>(asset.imageUrl);
+      this.backgroundTextures.set(bgId, texture);
+      return texture;
+    } catch {
+      failed.add(bgId);
+      return undefined;
+    }
+  }
+
   private async setBackground(bgId: string, crossfadeMs: number): Promise<void> {
     if (bgId === this.currentBackgroundId && this.backgroundCrossfade === null) return;
-    let texture = this.backgroundTextures.get(bgId);
-    if (texture === undefined) {
+    const loaded = await this.loadBackgroundTexture(bgId);
+    if (loaded !== undefined) {
       const asset = this.backgroundAssetById.get(bgId);
-      if (asset !== undefined) {
-        try {
-          texture = await Assets.load<Texture>(asset.imageUrl);
-        } catch {
-          texture = Texture.WHITE;
-        }
-      } else {
-        texture = Texture.WHITE;
-      }
-      this.backgroundTextures.set(bgId, texture);
+      this.lastGoodBackgroundTexture = loaded;
+      this.applyBackgroundWithTint(this.bgCurrent, loaded, asset, 0xffffff);
+      this.currentBackgroundId = bgId;
+    } else {
+      const fallback = this.backgroundFallback(bgId, 'load failed or asset unknown');
+      this.applyBackgroundWithTint(this.bgCurrent, fallback.texture, undefined, fallback.tint);
     }
-    const asset = this.backgroundAssetById.get(bgId);
-    this.applyBackgroundSprite(this.bgCurrent, texture, asset);
     this.bgCurrent.alpha = 1;
     this.bgNext.alpha = 0;
-    this.currentBackgroundId = bgId;
     this.backgroundCrossfade = null;
     void crossfadeMs;
   }
 
   private beginBackgroundCrossfade(bgId: string, startMs: number, durationMs: number): void {
-    const texture = this.backgroundTextures.get(bgId) ?? Texture.WHITE;
+    const texture = this.backgroundTextures.get(bgId);
+    if (texture === undefined) {
+      // Never crossfade to white for a missing/failed background: keep current/last good.
+      const fallback = this.backgroundFallback(bgId, 'crossfade target not loaded');
+      if (this.lastGoodBackgroundTexture === null) {
+        this.applyBackgroundWithTint(this.bgCurrent, fallback.texture, undefined, fallback.tint);
+        this.bgCurrent.alpha = 1;
+      }
+      this.bgNext.alpha = 0;
+      this.backgroundCrossfade = null;
+      return;
+    }
     const asset = this.backgroundAssetById.get(bgId);
-    this.applyBackgroundSprite(this.bgNext, texture, asset);
+    this.applyBackgroundWithTint(this.bgNext, texture, asset, 0xffffff);
     this.bgNext.alpha = 0;
     this.backgroundCrossfade = { bgId, startMs, durationMs };
   }
@@ -811,12 +871,14 @@ export class StoryPlayer implements RenderDriver {
     this.bgNext.alpha = progress;
     if (progress >= 1) {
       this.bgCurrent.texture = this.bgNext.texture;
+      this.bgCurrent.tint = this.bgNext.tint;
       this.bgCurrent.width = this.bgNext.width;
       this.bgCurrent.height = this.bgNext.height;
       this.bgCurrent.position.copyFrom(this.bgNext.position);
       this.bgCurrent.alpha = 1;
       this.bgNext.alpha = 0;
       this.currentBackgroundId = crossfade.bgId;
+      this.lastGoodBackgroundTexture = this.bgNext.texture;
       this.backgroundCrossfade = null;
     }
   }

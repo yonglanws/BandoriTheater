@@ -162,9 +162,23 @@ export const GbpLayoutRawSchema = z.object({
 });
 export type GbpLayoutRaw = z.infer<typeof GbpLayoutRawSchema>;
 
-/** All 5 keys of `specialEffectData[i]` (effect types 1..16). */
+/**
+ * Coerce numeric-string `effectType` (`"3"` → `3`) while letting invalid values
+ * fall through to `.catch(-1)` so one bad effect never rejects the whole Base object.
+ */
+const gbpEffectTypeInput = (value: unknown): unknown => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (trimmed === '') return Number.NaN;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : Number.NaN;
+  }
+  return value;
+};
+
+/** All 5 keys of `specialEffectData[i]` (effect types 1..16 checked at snippet mapping). */
 export const GbpSpecialEffectRawSchema = z.object({
-  effectType: z.number().int().min(1).max(16),
+  effectType: z.preprocess(gbpEffectTypeInput, z.number().int().catch(-1)),
   stringVal: z.string().default(''),
   stringValSub: z.string().default(''),
   duration: z.number().default(0),
@@ -789,6 +803,12 @@ export function importGbpScenario(
         const effect = specialEffectData[ref];
         if (!effect) {
           warnings.push(`snippets[${index}]: dangling specialEffectData[${ref}] — skipped.`);
+          break;
+        }
+        if (!isGbpEffectType(effect.effectType)) {
+          warnings.push(
+            `snippets[${index}]: specialEffectData[${ref}] unsupported effectType ${String(effect.effectType)} — skipped.`,
+          );
           break;
         }
         if (delay > 0) {

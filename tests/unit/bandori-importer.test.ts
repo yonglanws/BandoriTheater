@@ -909,33 +909,34 @@ describe('importGbpScenario — quirks and fallbacks', () => {
     expect(StoryScriptSchema.safeParse(result.story).success).toBe(true);
   });
 
-  it('rejects structurally invalid input and out-of-range effect types', () => {
+  it('rejects structurally invalid input (out-of-range effectType is skipped with warning)', () => {
     expect(() => importGbpScenario('<html></html>')).toThrow();
     expect(() => importGbpScenario({ Base: { snippets: 'nope' } })).toThrow();
-    expect(() =>
-      importGbpScenario({
+    expect(() => importGbpScenario({ Base: { specialEffectData: 'not-an-array' } })).toThrow(
+      /Invalid GBP scenario Base object/,
+    );
+    // P2-2: out-of-range effectType (0/17/-1/non-numeric) skips only that effect with a
+    // warning and never throws away the whole episode import.
+    for (const bad of [
+      { effectType: 17, duration: 0 },
+      {
+        effectType: 0,
+        stringVal: '',
+        stringValSub: '',
+        duration: 0,
+        animationTriggerName: '',
+      },
+    ]) {
+      const result = importGbpScenario({
         Base: {
           snippets: [snippet(GBP_SNIPPET_ACTIONS.specialEffect, 0)],
-          specialEffectData: [{ effectType: 17, duration: 0 }],
+          specialEffectData: [bad],
         },
-      }),
-    ).toThrow();
-    expect(() =>
-      importGbpScenario({
-        Base: {
-          snippets: [{ actionType: 6, progressType: 1, referenceIndex: 0, delay: 0 }],
-          specialEffectData: [
-            {
-              effectType: 17,
-              stringVal: '',
-              stringValSub: '',
-              duration: 0,
-              animationTriggerName: '',
-            },
-          ],
-        },
-      }),
-    ).toThrow(/Invalid GBP scenario Base object/);
+      });
+      expect(result.story.beats.some((b) => b.kind === 'effect')).toBe(false);
+      expect(result.warnings.some((w) => w.includes('specialEffectData[0]'))).toBe(true);
+      expect(StoryScriptSchema.safeParse(result.story).success).toBe(true);
+    }
   });
 
   it('honours import options (id / title / language / era / default costume)', () => {

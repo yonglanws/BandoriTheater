@@ -345,7 +345,7 @@ describe('TTS config, auth header, cache key, WAV envelope, and story revision',
       fetchImpl: async (_url, init) => {
         const headers = init?.headers as Record<string, string> | undefined;
         seenAuth = headers?.['authorization'];
-        return new Response(makePcmWav(440, 0.2), {
+        return new Response(new Uint8Array(makePcmWav(440, 0.2)), {
           status: 200,
           headers: { 'content-type': 'audio/wav' },
         });

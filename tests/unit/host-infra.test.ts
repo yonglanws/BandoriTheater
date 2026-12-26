@@ -251,7 +251,12 @@ describe('config/loader secret redaction', () => {
       server: { ...DEFAULT_CONFIG.server, apiKey: 'server-secret', host: '0.0.0.0' },
       ai: { ...DEFAULT_CONFIG.ai, apiKey: 'llm-secret', baseUrl: 'https://user:pass@llm.local/v1' },
       tts: { ...DEFAULT_CONFIG.tts, apiKey: 'tts-secret', baseUrl: 'https://tts.local' },
-      rag: { ...DEFAULT_CONFIG.rag, embeddingBaseUrl: 'https://emb.local:8080/v1' },
+      rag: {
+        ...DEFAULT_CONFIG.rag,
+        embeddingBaseUrl: 'https://emb.local:8080/v1',
+        embeddingApiKey: 'emb-secret',
+        rerankApiKey: 'rerank-secret',
+      },
     };
 
     const summary = safeConfigSummary(config);

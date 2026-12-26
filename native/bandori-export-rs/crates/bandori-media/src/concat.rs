@@ -167,6 +167,11 @@ pub fn run_concat_mix(ffmpeg_path: &str, spec: &ConcatMixSpec) -> Result<ConcatM
         });
     }
     finalize_partial(&partial, &spec.out_path)?;
+    // Self-generated default manifest is scratch state; never delete an
+    // explicit caller-supplied `list_path`.
+    if spec.list_path.is_none() {
+        let _ = std::fs::remove_file(&list_path);
+    }
 
     let bytes = std::fs::metadata(&spec.out_path).map(|m| m.len()).unwrap_or(0);
     Ok(ConcatMixReport {

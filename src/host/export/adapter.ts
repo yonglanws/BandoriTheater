@@ -23,6 +23,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, promises as fs } from 'node:fs';
 import { createServer, type Server } from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 
 import { WebSocket } from 'ws';
@@ -52,7 +53,7 @@ import {
   type EncoderFamily,
 } from './ffmpeg.js';
 import { computeVowelAwareEnvelope } from '../../renderer/live2d/lipSyncEnvelope.js';
-import { createRustExporter, type RustExporterMode } from './rustExporter.js';
+import { createRustExporter, type RustExporter, type RustExporterMode } from './rustExporter.js';
 import { PARALLEL_SEGMENT_MIN_FRAMES, shouldUseParallelSegments } from './segmentCoordinator.js';
 
 const MAX_VIDEO_SECONDS = 900; // 15 min safety cap per single export job.
@@ -620,24 +621,69 @@ export function runProcess(
   });
 }
 
-function writeStdin(proc: ChildProcess, chunk: Buffer): Promise<void> {
+/**
+ * Write one chunk to a child stdin, handling backpressure.
+ *
+ * Races `drain` against stream `'error'`/`'close'`, child `'exit'`/`'close'` and
+ * optional `signal` abort, cleaning up every listener on settle so cancelling
+ * when FFmpeg stops reading stdin rejects promptly (never hangs on drain).
+ */
+export function writeStdin(proc: ChildProcess, chunk: Buffer, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortReason(signal));
   const stdin = proc.stdin;
   if (stdin === null || stdin.destroyed) {
     return Promise.reject(new Error('ffmpeg stdin closed unexpectedly'));
   }
-  if (stdin.write(chunk)) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const onDrain = (): void => {
-      stdin.off('error', onErr);
-      resolve();
-    };
-    const onErr = (err: Error): void => {
+  let written: boolean;
+  try {
+    written = stdin.write(chunk);
+  } catch (error) {
+    return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+  }
+  if (signal?.aborted) return Promise.reject(abortReason(signal));
+  if (written) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const cleanup = (): void => {
       stdin.off('drain', onDrain);
-      reject(err);
+      stdin.off('error', onErr);
+      stdin.off('close', onStreamClose);
+      proc.off('exit', onProcExit);
+      proc.off('close', onProcExit);
+      signal?.removeEventListener('abort', onAbort);
     };
+    const finish = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn();
+    };
+    const onDrain = (): void => finish(() => resolve());
+    const onErr = (err: Error): void => finish(() => reject(err));
+    const onStreamClose = (): void =>
+      finish(() => reject(new Error('ffmpeg stdin closed while draining')));
+    const onProcExit = (code: number | null): void =>
+      finish(() => reject(new Error(`ffmpeg exited (${code ?? 'signal'}) while writing stdin`)));
+    const onAbort = (): void => finish(() => reject(abortReason(signal)));
     stdin.once('drain', onDrain);
     stdin.once('error', onErr);
+    stdin.once('close', onStreamClose);
+    proc.once('exit', onProcExit);
+    proc.once('close', onProcExit);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
   });
+}
+
+/** Rename `src` to `dest`, falling back to copy+unlink across drives (`EXDEV`). */
+async function moveFile(src: string, dest: string): Promise<void> {
+  try {
+    await fs.rename(src, dest);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+    await fs.copyFile(src, dest);
+    await fs.rm(src, { force: true });
+  }
 }
 
 function mergeVideoConfig(base: VideoConfig, patch: ExportRequest['video']): VideoConfig {
@@ -673,6 +719,21 @@ export interface ExtendedExportAdapterContext extends ExportAdapterContext {
   readonly oneshotRegistry?: OneshotBangRegistry | null;
 }
 
+/** Optional dependency overrides for deterministic adapter tests (all default to real impls). */
+export interface ExportBridgeAdapterDeps {
+  readonly launchBrowser?: (options: {
+    chromePath?: string;
+    devShmMinMb: number;
+    windowSize: { width: number; height: number };
+    extraArgs: string[];
+  }) => Promise<DirectChromiumBrowser>;
+  readonly spawnProcess?: typeof spawn;
+  readonly createCdpClient?: (wsUrl: string) => PageCdpClient;
+  readonly devToolsFetch?: typeof fetch;
+  readonly rustExporter?: RustExporter | null;
+  readonly mkdtemp?: (prefix: string) => Promise<string>;
+}
+
 function resolveDefaultSdkUrl(config: BandoriConfig, cwd: string, cacheRoot: string): string {
   const abs = path.resolve(cwd, config.render.cubism2SdkPath);
   if (isPathInside(toPosixPath(cacheRoot), toPosixPath(abs))) return cacheUrlFor(cacheRoot, abs);
@@ -691,6 +752,7 @@ function resolveDefaultFontUrl(config: BandoriConfig, cwd: string, cacheRoot: st
 
 export async function createExportBridgeAdapter(
   context: ExtendedExportAdapterContext,
+  deps: ExportBridgeAdapterDeps = {},
 ): Promise<ExportBridgeAdapter> {
   const { config, cacheRoot, outputDir, rendererDir, logger } = context;
   const cwd = process.cwd();
@@ -714,15 +776,26 @@ export async function createExportBridgeAdapter(
   const tts = context.tts ?? new TtsClient({ config: config.tts, cacheDir: cacheRoot });
   const oneshotRegistry = context.oneshotRegistry ?? null;
 
-  const rustExporter = config.export.useRustExporter
-    ? createRustExporter({
-        useRustNapi: config.export.useRustNapi,
-        ...(config.export.rustNapiPath.trim() === ''
-          ? {}
-          : { napiPath: config.export.rustNapiPath }),
-        ...(config.export.rustCliPath.trim() === '' ? {} : { cliPath: config.export.rustCliPath }),
-      })
-    : null;
+  const rustExporter =
+    deps.rustExporter !== undefined
+      ? deps.rustExporter
+      : config.export.useRustExporter
+        ? createRustExporter({
+            useRustNapi: config.export.useRustNapi,
+            ...(config.export.rustNapiPath.trim() === ''
+              ? {}
+              : { napiPath: config.export.rustNapiPath }),
+            ...(config.export.rustCliPath.trim() === ''
+              ? {}
+              : { cliPath: config.export.rustCliPath }),
+          })
+        : null;
+
+  const spawnChild: typeof spawn = deps.spawnProcess ?? spawn;
+  const devToolsFetch: typeof fetch = deps.devToolsFetch ?? fetch;
+  const makeJobTempDir = deps.mkdtemp ?? ((prefix: string) => fs.mkdtemp(prefix));
+  const makeCdpClient = (wsUrl: string): PageCdpClient =>
+    deps.createCdpClient !== undefined ? deps.createCdpClient(wsUrl) : new PageCdpClient(wsUrl);
 
   let mode: RustExporterMode = 'none';
   let rustAvailable = false;
@@ -779,12 +852,17 @@ export async function createExportBridgeAdapter(
     if (shouldUseSwiftShader(video, process.env)) {
       extraArgs.push('--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader');
     }
-    browserPromise = DirectChromiumBrowser.launch({
+    const launchOptions = {
       chromePath: config.render.chromePath.trim() === '' ? undefined : config.render.chromePath,
       devShmMinMb: config.render.devShmMinMb,
       windowSize: { width: video.width, height: video.height },
       extraArgs,
-    })
+    };
+    const launchPromise =
+      deps.launchBrowser !== undefined
+        ? deps.launchBrowser(launchOptions)
+        : DirectChromiumBrowser.launch(launchOptions);
+    browserPromise = launchPromise
       .then((launched) => {
         if (disposed) {
           void launched.close().catch(() => undefined);
@@ -832,12 +910,17 @@ export async function createExportBridgeAdapter(
 
       const stem = safeFileStem(jobId);
       await fs.mkdir(outputDir, { recursive: true });
+      // All intermediate video/mux/segment/concat/TTS files live in a private
+      // per-job temp dir outside `outputDir` and are removed as one unit in
+      // `finally` after every child process has been stopped.
+      const jobTempDir = await makeJobTempDir(path.join(os.tmpdir(), `bandori-export-${stem}-`));
       const finalMp4Name = `${stem}.mp4`;
       const finalMp4Path = path.join(outputDir, finalMp4Name);
       const diagName = `${stem}.diagnostics.json`;
       const diagPath = path.join(outputDir, diagName);
-      const tempVideoPath = path.join(outputDir, `.tmp-${stem}-video.mp4`);
-      const tempMuxPath = path.join(outputDir, `.tmp-${stem}-mux.mp4`);
+      const tempVideoPath = path.join(jobTempDir, `${stem}-video.mp4`);
+      const tempMuxPath = path.join(jobTempDir, `${stem}-mux.mp4`);
+      const segDir = path.join(jobTempDir, 'segments');
       const tempFiles: string[] = [tempVideoPath, tempMuxPath];
 
       const story: StoryScript = structuredClone(request.story);
@@ -1064,7 +1147,7 @@ export async function createExportBridgeAdapter(
               }
               const idHash = createHash('sha256').update(beat.id).digest('hex').slice(0, 10);
               const safePart = safeFileStem(beat.id).slice(0, 40) || 'line';
-              const wavPath = path.join(outputDir, `.tmp-${stem}-tts-${safePart}-${idHash}.wav`);
+              const wavPath = path.join(jobTempDir, `tts-${safePart}-${idHash}.wav`);
               tempFiles.push(wavPath);
               await fs.writeFile(wavPath, res.audio);
               const env = parseWavEnvelopeFromBuffer(res.audio, video.fps);
@@ -1103,7 +1186,7 @@ export async function createExportBridgeAdapter(
         const chrome = await ensureBrowser(video);
         const pageUrl = `${srv.baseUrl}/?cubism2SdkUrl=${encodeURIComponent(sdkUrl)}`;
         const newTargetUrl = `http://127.0.0.1:${chrome.port}/json/new?about%3Ablank`;
-        const targetResp = await fetch(newTargetUrl, { method: 'PUT', signal });
+        const targetResp = await devToolsFetch(newTargetUrl, { method: 'PUT', signal });
         if (!targetResp.ok) {
           throw new Error(`DevTools PUT /json/new failed with HTTP ${targetResp.status}`);
         }
@@ -1113,21 +1196,29 @@ export async function createExportBridgeAdapter(
         }
         targetId = target.id;
 
-        cdp = new PageCdpClient(target.webSocketDebuggerUrl);
-        await cdp.open();
-        await cdp.send('Runtime.enable');
-        await cdp.send('Emulation.setDeviceMetricsOverride', {
-          width: video.width,
-          height: video.height,
-          deviceScaleFactor: 1,
-          mobile: false,
-        });
-        await cdp.send('Page.navigate', { url: pageUrl });
+        cdp = makeCdpClient(target.webSocketDebuggerUrl);
+        await cdp.open({ signal });
+        await cdp.send('Runtime.enable', {}, { signal });
+        await cdp.send(
+          'Emulation.setDeviceMetricsOverride',
+          {
+            width: video.width,
+            height: video.height,
+            deviceScaleFactor: 1,
+            mobile: false,
+          },
+          { signal },
+        );
+        await cdp.send('Page.navigate', { url: pageUrl }, { signal });
 
         let bridgeReady = false;
         for (let attempt = 0; attempt < 80; attempt += 1) {
           throwIfAborted(signal);
-          if (await cdp.eval<boolean>('Boolean(window.__BANDORI_THEATER__)')) {
+          if (
+            await cdp.eval<boolean>('Boolean(window.__BANDORI_THEATER__)', {
+              signal,
+            })
+          ) {
             bridgeReady = true;
             break;
           }
@@ -1150,11 +1241,13 @@ export async function createExportBridgeAdapter(
             bridgeToken: context.bridgeToken,
             preferredPixelFormat: 'yuv420p',
           })})`,
+          { timeoutMs: INIT_CDP_TIMEOUT_MS, signal },
         );
 
         if (Object.keys(envelopes).length > 0) {
           await cdp.eval(
             `window.__BANDORI_THEATER_AUDIO__?.setVoiceEnvelopes(${JSON.stringify(envelopes)})`,
+            { signal },
           );
         }
 
@@ -1167,6 +1260,7 @@ export async function createExportBridgeAdapter(
         };
         const loadRes = await cdp.eval<{ estimatedFrames: number }>(
           `window.__BANDORI_THEATER__.loadStory(${JSON.stringify(story)}, ${JSON.stringify(resolvedAssets)})`,
+          { timeoutMs: INIT_CDP_TIMEOUT_MS, signal },
         );
         const estimatedTotalFrames = Math.max(
           1,
@@ -1261,7 +1355,7 @@ export async function createExportBridgeAdapter(
               let prescanCdp: PageCdpClient | null = null;
               let prescanTargetId: string | null = null;
               try {
-                const psResp = await fetch(newTargetUrl, { method: 'PUT', signal });
+                const psResp = await devToolsFetch(newTargetUrl, { method: 'PUT', signal });
                 if (!psResp.ok) {
                   throw new Error(`Pre-scan /json/new HTTP ${psResp.status}`);
                 }
@@ -1273,20 +1367,28 @@ export async function createExportBridgeAdapter(
                 if (!psTarget.id || !psTarget.webSocketDebuggerUrl) {
                   throw new Error('Pre-scan target missing debugger URL');
                 }
-                prescanCdp = new PageCdpClient(psTarget.webSocketDebuggerUrl);
-                await prescanCdp.open();
-                await prescanCdp.send('Runtime.enable');
-                await prescanCdp.send('Emulation.setDeviceMetricsOverride', {
-                  width: video.width,
-                  height: video.height,
-                  deviceScaleFactor: 1,
-                  mobile: false,
-                });
-                await prescanCdp.send('Page.navigate', { url: pageUrl });
+                prescanCdp = makeCdpClient(psTarget.webSocketDebuggerUrl);
+                await prescanCdp.open({ signal });
+                await prescanCdp.send('Runtime.enable', {}, { signal });
+                await prescanCdp.send(
+                  'Emulation.setDeviceMetricsOverride',
+                  {
+                    width: video.width,
+                    height: video.height,
+                    deviceScaleFactor: 1,
+                    mobile: false,
+                  },
+                  { signal },
+                );
+                await prescanCdp.send('Page.navigate', { url: pageUrl }, { signal });
                 let psReady = false;
                 for (let a = 0; a < 80; a += 1) {
                   throwIfAborted(signal);
-                  if (await prescanCdp.eval<boolean>('Boolean(window.__BANDORI_THEATER__)')) {
+                  if (
+                    await prescanCdp.eval<boolean>('Boolean(window.__BANDORI_THEATER__)', {
+                      signal,
+                    })
+                  ) {
                     psReady = true;
                     break;
                   }
@@ -1304,25 +1406,31 @@ export async function createExportBridgeAdapter(
                     bridgeToken: context.bridgeToken,
                     preferredPixelFormat: 'yuv420p',
                   })})`,
+                  { timeoutMs: INIT_CDP_TIMEOUT_MS, signal },
                 );
                 if (Object.keys(envelopes).length > 0) {
                   await prescanCdp.eval(
                     `window.__BANDORI_THEATER_AUDIO__?.setVoiceEnvelopes(${JSON.stringify(envelopes)})`,
+                    { signal },
                   );
                 }
                 await prescanCdp.eval(
                   `window.__BANDORI_THEATER__.loadStory(${JSON.stringify(story)}, ${JSON.stringify(resolvedAssets)})`,
+                  { timeoutMs: INIT_CDP_TIMEOUT_MS, signal },
                 );
                 for (let vf = 0; vf < maxVideoFrames; vf += 1) {
                   throwIfAborted(signal);
                   if (vf > 0) {
                     const steps = storyStepsForVideoFrame(vf - 1, video.fps);
                     if (steps > 0) {
-                      await prescanCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${steps})`);
+                      await prescanCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${steps})`, {
+                        signal,
+                      });
                     }
                   }
                   const diag = await prescanCdp.eval<{ timings?: { beatIndex?: number } }>(
                     'window.__BANDORI_THEATER__.getDiagnostics()',
+                    { signal },
                   );
                   const bi = diag.timings?.beatIndex ?? 0;
                   recordBeatProgress(bi, Math.round((vf / video.fps) * 1000));
@@ -1345,11 +1453,12 @@ export async function createExportBridgeAdapter(
                 throw new Error('Parallel segment plan produced zero renderable frames');
               }
 
+              await fs.mkdir(segDir, { recursive: true });
               const renderOneSegment = async (
                 seg: RenderableSegment,
                 workerSignal: AbortSignal,
               ): Promise<{ path: string; frames: number }> => {
-                const segPath = path.join(outputDir, `.tmp-${stem}-seg-${seg.index}.mp4`);
+                const segPath = path.join(segDir, `seg-${seg.index}.mp4`);
                 tempFiles.push(segPath);
                 let segTargetId: string | null = null;
                 let segCdp: PageCdpClient | null = null;
@@ -1364,7 +1473,8 @@ export async function createExportBridgeAdapter(
                 };
                 workerSignal.addEventListener('abort', killSegFf, { once: true });
                 try {
-                  const segTargetResp = await fetch(newTargetUrl, {
+                  throwIfAborted(workerSignal);
+                  const segTargetResp = await devToolsFetch(newTargetUrl, {
                     method: 'PUT',
                     signal: workerSignal,
                   });
@@ -1379,20 +1489,28 @@ export async function createExportBridgeAdapter(
                   if (!segTarget.id || !segTarget.webSocketDebuggerUrl) {
                     throw new Error(`Segment ${seg.index} missing debugger URL`);
                   }
-                  segCdp = new PageCdpClient(segTarget.webSocketDebuggerUrl);
-                  await segCdp.open();
-                  await segCdp.send('Runtime.enable');
-                  await segCdp.send('Emulation.setDeviceMetricsOverride', {
-                    width: video.width,
-                    height: video.height,
-                    deviceScaleFactor: 1,
-                    mobile: false,
-                  });
-                  await segCdp.send('Page.navigate', { url: pageUrl });
+                  segCdp = makeCdpClient(segTarget.webSocketDebuggerUrl);
+                  await segCdp.open({ signal: workerSignal });
+                  await segCdp.send('Runtime.enable', {}, { signal: workerSignal });
+                  await segCdp.send(
+                    'Emulation.setDeviceMetricsOverride',
+                    {
+                      width: video.width,
+                      height: video.height,
+                      deviceScaleFactor: 1,
+                      mobile: false,
+                    },
+                    { signal: workerSignal },
+                  );
+                  await segCdp.send('Page.navigate', { url: pageUrl }, { signal: workerSignal });
                   let segBridgeReady = false;
                   for (let a = 0; a < 80; a += 1) {
                     throwIfAborted(workerSignal);
-                    if (await segCdp.eval<boolean>('Boolean(window.__BANDORI_THEATER__)')) {
+                    if (
+                      await segCdp.eval<boolean>('Boolean(window.__BANDORI_THEATER__)', {
+                        signal: workerSignal,
+                      })
+                    ) {
                       segBridgeReady = true;
                       break;
                     }
@@ -1412,22 +1530,31 @@ export async function createExportBridgeAdapter(
                       bridgeToken: context.bridgeToken,
                       preferredPixelFormat: 'yuv420p',
                     })})`,
+                    { timeoutMs: INIT_CDP_TIMEOUT_MS, signal: workerSignal },
                   );
                   if (Object.keys(envelopes).length > 0) {
                     await segCdp.eval(
                       `window.__BANDORI_THEATER_AUDIO__?.setVoiceEnvelopes(${JSON.stringify(envelopes)})`,
+                      { signal: workerSignal },
                     );
                   }
                   await segCdp.eval(
                     `window.__BANDORI_THEATER__.loadStory(${JSON.stringify(story)}, ${JSON.stringify(resolvedAssets)})`,
+                    { timeoutMs: INIT_CDP_TIMEOUT_MS, signal: workerSignal },
                   );
                   const targetStoryFrame = storyFrameForVideoFrame(seg.startFrame, video.fps);
                   if (targetStoryFrame > 0) {
-                    await segCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${targetStoryFrame})`);
+                    await segCdp.eval(
+                      `window.__BANDORI_THEATER__.stepFrames(${targetStoryFrame})`,
+                      {
+                        timeoutMs: INIT_CDP_TIMEOUT_MS,
+                        signal: workerSignal,
+                      },
+                    );
                   }
                   throwIfAborted(workerSignal);
                   let segErr = '';
-                  segFf = spawn(
+                  segFf = spawnChild(
                     ffmpegInfo.path,
                     [
                       '-y',
@@ -1462,6 +1589,8 @@ export async function createExportBridgeAdapter(
                     },
                   );
                   const ffChild = segFf;
+                  ffChild.stdin?.on('error', () => undefined);
+                  if (workerSignal.aborted) killSegFf();
                   segFf.stderr?.on('data', (c: Buffer) => {
                     segErr = (segErr + c.toString('utf8')).slice(-2_000);
                   });
@@ -1481,16 +1610,23 @@ export async function createExportBridgeAdapter(
                     if (f > 0) {
                       const steps = storyStepsForVideoFrame(seg.startFrame + f - 1, video.fps);
                       if (steps > 0) {
-                        await segCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${steps})`);
+                        await segCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${steps})`, {
+                          signal: workerSignal,
+                        });
                       }
                     }
-                    const shot = await segCdp.send('Page.captureScreenshot', {
-                      format: 'jpeg',
-                      quality: 92,
-                    });
+                    const shot = await segCdp.send(
+                      'Page.captureScreenshot',
+                      {
+                        format: 'jpeg',
+                        quality: 92,
+                      },
+                      { signal: workerSignal },
+                    );
                     await writeStdin(
                       ffChild,
                       Buffer.from(typeof shot['data'] === 'string' ? shot['data'] : '', 'base64'),
+                      workerSignal,
                     );
                     if (f % 15 === 0) {
                       report({
@@ -1525,11 +1661,14 @@ export async function createExportBridgeAdapter(
                 }
               };
 
+              // `childAbort` combines outer job cancellation with sibling failure:
+              // outer `signal` abort forwards into `childAbort` and any failed
+              // segment aborts `childAbort` to cancel its siblings immediately.
               const childAbort = new AbortController();
               const onOuterAbort = (): void => {
                 childAbort.abort(abortReason(signal));
               };
-              if (signal.aborted) throwIfAborted(signal);
+              throwIfAborted(signal);
               signal.addEventListener('abort', onOuterAbort, { once: true });
               let failed = false;
               let firstFailure: unknown;
@@ -1557,8 +1696,7 @@ export async function createExportBridgeAdapter(
                 if (outcome.status === 'fulfilled') segOutputs.push(outcome.value);
               }
 
-              const concatListPath = path.join(outputDir, `.tmp-${stem}-concat.ffconcat`);
-              tempFiles.push(concatListPath, `${tempVideoPath}.partial.mp4`);
+              const concatListPath = path.join(segDir, 'concat.ffconcat');
               await activeRust.concatMix(
                 {
                   outPath: tempVideoPath,
@@ -1581,6 +1719,19 @@ export async function createExportBridgeAdapter(
               `Parallel segment render failed, falling back to sequential: ${error instanceof Error ? error.message : String(error)}`,
               'parallel_segment_fallback',
             );
+          } finally {
+            // All segment tasks have already settled via `Promise.allSettled` (or
+            // never started). Remove segment intermediates and `.ffconcat` before
+            // any sequential fallback or rejection runs.
+            await fs
+              .rm(segDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+              .catch((rmError: unknown) => {
+                logger.warn(
+                  `[export] failed to remove parallel segment temp dir ${segDir}: ${
+                    rmError instanceof Error ? rmError.message : String(rmError)
+                  }`,
+                );
+              });
           }
         }
 
@@ -1591,12 +1742,13 @@ export async function createExportBridgeAdapter(
           }
           frameCount = 0;
           let ffStderr = '';
-          ffProc = spawn(ffmpegInfo.path, ffArgs, {
+          ffProc = spawnChild(ffmpegInfo.path, ffArgs, {
             stdio: ['pipe', 'ignore', 'pipe'],
             windowsHide: true,
             env: sanitizedSubprocessEnv(),
           });
           const ffChild = ffProc;
+          ffChild.stdin?.on('error', () => undefined);
           ffProc.stderr?.on('data', (chunk: Buffer) => {
             ffStderr = (ffStderr + chunk.toString('utf8')).slice(-2_000);
           });
@@ -1623,21 +1775,28 @@ export async function createExportBridgeAdapter(
               if (vf > 0) {
                 const steps = storyStepsForVideoFrame(vf - 1, video.fps);
                 if (steps > 0) {
-                  await mainCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${steps})`);
+                  await mainCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${steps})`, {
+                    signal,
+                  });
                 }
               }
               const diag = await mainCdp.eval<{ timings?: { beatIndex?: number } }>(
                 'window.__BANDORI_THEATER__.getDiagnostics()',
+                { signal },
               );
               const bi = diag.timings?.beatIndex ?? 0;
               recordBeatProgress(bi, Math.round((vf / video.fps) * 1000));
 
-              const shot = await mainCdp.send('Page.captureScreenshot', {
-                format: 'jpeg',
-                quality: 92,
-              });
+              const shot = await mainCdp.send(
+                'Page.captureScreenshot',
+                {
+                  format: 'jpeg',
+                  quality: 92,
+                },
+                { signal },
+              );
               const dataB64 = typeof shot['data'] === 'string' ? shot['data'] : '';
-              await writeStdin(ffChild, Buffer.from(dataB64, 'base64'));
+              await writeStdin(ffChild, Buffer.from(dataB64, 'base64'), signal);
               frameCount = vf + 1;
 
               if (vf % 15 === 0 || bi >= story.beats.length) {
@@ -1774,7 +1933,7 @@ export async function createExportBridgeAdapter(
               ambient = false,
             ): Promise<string> => {
               if (!ambient && srcPath.toLowerCase().endsWith('.wav')) return srcPath;
-              const wavTmp = path.join(outputDir, `.tmp-${stem}-pcm-${tag}.wav`);
+              const wavTmp = path.join(jobTempDir, `pcm-${safeFileStem(tag)}.wav`);
               tempFiles.push(wavTmp);
               await runProcess(
                 ffmpegInfo.path,
@@ -1844,7 +2003,7 @@ export async function createExportBridgeAdapter(
               if (ms === undefined) continue;
               rustVoice.push({ path: wav.path, atSec: ms / 1000, volume: 1.05 * wav.volume });
             }
-            const tempMixedWav = path.join(outputDir, `.tmp-${stem}-rust-mix.wav`);
+            const tempMixedWav = path.join(jobTempDir, 'rust-mix.wav');
             tempFiles.push(tempMixedWav);
             await activeRust.mixWav(
               {
@@ -1893,7 +2052,7 @@ export async function createExportBridgeAdapter(
               signal,
             );
             throwIfAborted(signal);
-            await fs.rename(tempMuxPath, finalMp4Path);
+            await moveFile(tempMuxPath, finalMp4Path);
             mixedByRust = true;
             phaseTimings['audioMixer'] = 1;
           } catch (error) {
@@ -1938,10 +2097,10 @@ export async function createExportBridgeAdapter(
           ];
           await runProcess(ffmpegInfo.path, muxArgs, signal);
           throwIfAborted(signal);
-          await fs.rename(tempMuxPath, finalMp4Path);
+          await moveFile(tempMuxPath, finalMp4Path);
         } else if (!mixedByRust) {
           throwIfAborted(signal);
-          await fs.rename(tempVideoPath, finalMp4Path);
+          await moveFile(tempVideoPath, finalMp4Path);
         }
         phaseTimings['muxMs'] = Date.now() - tMux;
 
@@ -1982,6 +2141,15 @@ export async function createExportBridgeAdapter(
         if (targetId !== null && browser !== null && !browser.isClosed) {
           await browser.devTools.closeTarget(targetId).catch(() => undefined);
         }
+        await fs
+          .rm(jobTempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+          .catch((rmError: unknown) => {
+            logger.warn(
+              `[export] failed to remove job temp dir ${jobTempDir}: ${
+                rmError instanceof Error ? rmError.message : String(rmError)
+              }`,
+            );
+          });
         for (const tmp of tempFiles) {
           for (let attempt = 0; attempt < 3; attempt += 1) {
             try {

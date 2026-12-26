@@ -139,7 +139,7 @@ interface FakeActor {
   seed: number;
   lipSyncMode: number;
   rms: number;
-  lastMotionGroup?: string;
+  lastMotionCue?: { group: string; index: number; startedAtMs: number };
   lastExpressionName?: string;
 }
 

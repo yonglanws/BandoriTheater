@@ -307,6 +307,8 @@ interface PendingMotionCue {
   readonly characterId: number;
   readonly motionName: string;
   readonly expressionName: string;
+  /** Source kind so mid-line `say` leftovers never wipe cross-beat delayed `layout` cues. */
+  readonly origin: 'say' | 'layout';
 }
 
 export class StoryPlayer implements RenderDriver {
@@ -814,7 +816,10 @@ export class StoryPlayer implements RenderDriver {
   private finishBeat(beat: StoryBeat): void {
     switch (beat.kind) {
       case 'say':
-        this.pendingMotions = [];
+        // Drop only expired un-fired mid-line `say` leftovers; keep future delayed cues.
+        this.pendingMotions = this.pendingMotions.filter(
+          (cue) => cue.origin !== 'say' || cue.triggerAtMs > this.clock.nowMs,
+        );
         if (beat.closeWindow && this.shouldCloseWindowAfterSay()) {
           this.setDialogueTargetVisible(false, this.clock.nowMs);
         }
@@ -877,7 +882,11 @@ export class StoryPlayer implements RenderDriver {
 
   private startSayBeat(beat: SayBeat): void {
     const nowMs = this.clock.nowMs;
-    this.pendingMotions = [];
+    // Only drop expired un-fired cues from the previous beat; preserve explicit
+    // future-due delayed cues (e.g. `layoutType: 0` at +0.5s).
+    this.pendingMotions = this.pendingMotions.filter(
+      (cue) => !(cue.origin === 'say' && cue.triggerAtMs <= nowMs),
+    );
     this.currentSpeakerId = beat.speakerId;
     this.currentSpeakerIds =
       beat.speakerId === DUO_SPEAKER_ID
@@ -894,11 +903,20 @@ export class StoryPlayer implements RenderDriver {
           characterId: motion.characterId,
           motionName: motion.motionName,
           expressionName: motion.expressionName,
+          origin: 'say',
         });
         continue;
       }
       if (motion.motionName.length > 0) {
-        this.live2d.playMotion(motion.characterId, motion.motionName, 0);
+        this.live2d.playMotion(
+          motion.characterId,
+          motion.motionName,
+          0,
+          false,
+          false,
+          undefined,
+          nowMs,
+        );
       }
       if (motion.expressionName.length > 0) {
         this.live2d.setExpression(motion.characterId, motion.expressionName);
@@ -948,9 +966,20 @@ export class StoryPlayer implements RenderDriver {
             characterId: beat.characterId,
             motionName: beat.motionName ?? '',
             expressionName: beat.expressionName ?? '',
+            origin: 'layout',
           });
         } else {
-          if (beat.motionName) this.live2d.playMotion(beat.characterId, beat.motionName, 0, true);
+          if (beat.motionName) {
+            this.live2d.playMotion(
+              beat.characterId,
+              beat.motionName,
+              0,
+              true,
+              false,
+              undefined,
+              nowMs,
+            );
+          }
           if (beat.expressionName) {
             this.live2d.setExpression(beat.characterId, beat.expressionName);
           }
@@ -976,7 +1005,17 @@ export class StoryPlayer implements RenderDriver {
         if (!alreadyOnStage) {
           this.live2d.beginFadeIn(beat.characterId, nowMs, Math.min(200, speedMs));
           if (beat.motionName) {
-            this.live2d.playMotion(beat.characterId, beat.motionName, 0, true, true);
+            this.live2d.playMotion(
+              beat.characterId,
+              beat.motionName,
+              0,
+              true,
+              true,
+              undefined,
+              nowMs,
+            );
+          } else {
+            this.live2d.playMotion(beat.characterId, 'idle01', 0, true, true, undefined, nowMs);
           }
           if (beat.expressionName) {
             this.live2d.setExpression(beat.characterId, beat.expressionName, true);
@@ -1011,7 +1050,17 @@ export class StoryPlayer implements RenderDriver {
                 }
               : {}),
           });
-          if (beat.motionName) this.live2d.playMotion(beat.characterId, beat.motionName, 0);
+          if (beat.motionName) {
+            this.live2d.playMotion(
+              beat.characterId,
+              beat.motionName,
+              0,
+              false,
+              false,
+              undefined,
+              nowMs,
+            );
+          }
           if (beat.expressionName) this.live2d.setExpression(beat.characterId, beat.expressionName);
         } else {
           this.cast.set(beat.characterId, {
@@ -1022,7 +1071,18 @@ export class StoryPlayer implements RenderDriver {
           });
           this.live2d.beginFadeIn(beat.characterId, nowMs, TIMINGS_MS.figEnter);
           if (beat.motionName) {
-            this.live2d.playMotion(beat.characterId, beat.motionName, 0, true, true);
+            this.live2d.playMotion(
+              beat.characterId,
+              beat.motionName,
+              0,
+              true,
+              true,
+              undefined,
+              nowMs,
+            );
+          } else {
+            // Fresh entrance without a body motion: hold neutral standing pose immediately.
+            this.live2d.playMotion(beat.characterId, 'idle01', 0, true, true, undefined, nowMs);
           }
           if (beat.expressionName) {
             this.live2d.setExpression(beat.characterId, beat.expressionName, true);
@@ -1363,13 +1423,36 @@ export class StoryPlayer implements RenderDriver {
         else waiting.push(cue);
       }
       this.pendingMotions = waiting;
+      // Coalesce same-frame due cues per character: start at most ONE body motion
+      // (last valid due body cue) with `force`, and apply one final non-default
+      // expression independently so expressions never get lost in the merge.
+      const readyByChar = new Map<number, PendingMotionCue[]>();
       for (const cue of ready) {
-        if (cue.motionName.length > 0) {
-          this.live2d.playMotion(cue.characterId, cue.motionName, 0, true);
+        const list = readyByChar.get(cue.characterId);
+        if (list === undefined) readyByChar.set(cue.characterId, [cue]);
+        else list.push(cue);
+      }
+      for (const [characterId, groupCues] of readyByChar) {
+        const bodyCues = groupCues.filter((cue) => cue.motionName.length > 0);
+        const chosenBody = bodyCues[bodyCues.length - 1];
+        if (chosenBody !== undefined) {
+          this.live2d.playMotion(
+            characterId,
+            chosenBody.motionName,
+            0,
+            true,
+            false,
+            undefined,
+            nowMs,
+          );
         }
         // Keep deliberate opening expression alive instead of resetting to blank `default` mid-sentence.
-        if (cue.expressionName.length > 0 && cue.expressionName !== 'default') {
-          this.live2d.setExpression(cue.characterId, cue.expressionName);
+        const nonDefaultExprCues = groupCues.filter(
+          (cue) => cue.expressionName.length > 0 && cue.expressionName !== 'default',
+        );
+        const chosenExpr = nonDefaultExprCues[nonDefaultExprCues.length - 1];
+        if (chosenExpr !== undefined) {
+          this.live2d.setExpression(characterId, chosenExpr.expressionName);
         }
       }
     }
@@ -1815,7 +1898,7 @@ export class StoryPlayer implements RenderDriver {
         round(blink.amount, 2),
         round(breathing.paramBreath, 2),
         round(mouthOpenValue(actor.lipSyncMode, actor.rms), 2),
-        actor.lastMotionGroup ?? '',
+        actor.lastMotionCue ? `${actor.lastMotionCue.group}:${actor.lastMotionCue.index}` : '',
         actor.lastExpressionName ?? '',
       ];
     });

@@ -65,11 +65,21 @@ export interface Cubism4ModuleLike {
   };
 }
 
+/** Optional telemetry hook for runtime motion start failures (non-breaking extension). */
+export interface MotionRuntimeEvent {
+  readonly type: 'motion-load-failed';
+  readonly characterId: number;
+  readonly group: string;
+  readonly index: number;
+  readonly message: string;
+}
+
 export interface Live2dLoadOptions {
   /** Force the clean-room placeholder (tests / missing SDK). */
   readonly forcePlaceholder?: boolean;
   readonly baseScale?: number;
   readonly onWarning?: (message: string) => void;
+  readonly onMotionEvent?: (event: MotionRuntimeEvent) => void;
 }
 
 export interface Live2dLoadResult {
@@ -351,7 +361,8 @@ export interface Live2dActorState {
   dimFilter?: { matrix: number[] } | null;
   hookAttached?: boolean;
   instantNextMotion?: boolean;
-  lastMotionGroup?: string;
+  /** Last CONFIRMED started motion cue on the runtime's virtual clock (never pre-written on failure). */
+  lastMotionCue?: { group: string; index: number; startedAtMs: number };
   lastExpressionName?: string;
 }
 
@@ -430,8 +441,19 @@ const FIXED_STEP_MS = 1000 / 60;
  * Calm gesture playback speed calibrated for BanG Dream! CN storytelling.
  * Native `.mtn` clips run 3.5–4.9 s; 0.78× keeps head/arm gestures graceful
  * and cohesive instead of feeling rushed or jerky during rapid dialogue cuts.
+ * Kept as the default multiplier; an explicit `speed` passed to `playMotion`
+ * (or motion cue data) overrides it per motion instance without changing this constant.
  */
 export const DEFAULT_MOTION_SPEED = 0.78;
+
+/** Scale elapsed `.mtn` playback time by `speed` (default `DEFAULT_MOTION_SPEED`). */
+export function scaleMotionElapsedMs(
+  elapsedMs: number,
+  speed: number = DEFAULT_MOTION_SPEED,
+): number {
+  const mult = Number.isFinite(speed) && speed > 0 ? speed : DEFAULT_MOTION_SPEED;
+  return Math.max(0, elapsedMs) * mult;
+}
 
 /**
  * Shared virtual clock read by Cubism 2.1's `UtSystem.getUserTimeMSec()`.
@@ -544,6 +566,13 @@ export class Live2dStageRuntime {
   private readonly actors = new Map<number, Live2dActorState>();
   private readonly loadOptions: Live2dLoadOptions;
   private lastFrameMs: number | null = null;
+  /** Deterministic per-runtime virtual clock (ms), never wall-clock Date.now/performance.now. */
+  private clockNowMs = 0;
+  private motionStartSeq = 0;
+  private readonly latestMotionTokenByChar = new Map<number, number>();
+  private readonly motionSpeeds = new WeakMap<object, number>();
+  private readonly motionMeta = new WeakMap<object, { durationMs: number }>();
+  private readonly pendingSpeedByKey = new Map<string, number>();
 
   constructor(options: Live2dLoadOptions = {}) {
     this.loadOptions = options;
@@ -609,137 +638,10 @@ export class Live2dStageRuntime {
         };
       }
       // GBP names idle clips `idle01` (not `idle`); bind it so finished
-      // gestures ease into natural breathing instead of snapping to T-pose.
+      // gestures ease into natural breathing instead of dropping back to `idle01`.
       const mm = internalModel.motionManager;
       if (mm !== undefined) {
-        const idleGroup =
-          mm.definitions !== undefined && 'idle01' in mm.definitions ? 'idle01' : undefined;
-        if (mm.groups !== undefined && idleGroup !== undefined) {
-          mm.groups.idle = idleGroup;
-        }
-        // Real GBP holds a gesture's final keyframe (blink + breathing + lip-sync)
-        // until the next motion cue arrives instead of dropping back to `idle01`.
-        if (mm.state !== undefined) {
-          mm.state.shouldRequestIdleMotion = () => false;
-        }
-        // Soften expression blends (`default <-> kime01 <-> smile01`) and fix
-        // upstream `pixi-live2d-display-lipsyncpatch` bug: Cubism 2
-        // `Live2DExpression.updateParamExe` ignores `calc` ("add"/"mult"/"set")
-        // and calls `setParamFloat(id, val * weight)`, which lets
-        // `default.exp.json` (`PARAM_EYE_L_OPEN=1 mult`) overwrite `.mtn` blinks
-        // and closed-eye acting (e.g. Rui `nf01`).
-        const em = mm.expressionManager;
-        if (em !== undefined && typeof em.createExpression === 'function') {
-          const origCreateExpr = em.createExpression.bind(em);
-          em.createExpression = (data: unknown, definition: unknown) => {
-            const expr = origCreateExpr(data, definition);
-            expr.setFadeIn?.(500);
-            expr.setFadeOut?.(500);
-            if (Array.isArray(expr.params)) {
-              const exprParams = expr.params;
-              expr.updateParamExe = (coreModel, _timeMSec, weight) => {
-                const cm = coreModel as {
-                  getParamFloat?: (id: string) => number;
-                  setParamFloat?: (id: string, value: number) => void;
-                  addToParamFloat?: (id: string, value: number) => void;
-                  multParamFloat?: (id: string, value: number) => void;
-                };
-                if (typeof cm.setParamFloat !== 'function') return;
-                for (const param of exprParams) {
-                  if (param.calc === 'mult') {
-                    const factor = 1 + (param.val - 1) * weight;
-                    if (typeof cm.multParamFloat === 'function') {
-                      cm.multParamFloat(param.id, factor);
-                    } else if (typeof cm.getParamFloat === 'function') {
-                      cm.setParamFloat(param.id, cm.getParamFloat(param.id) * factor);
-                    }
-                  } else if (param.calc === 'set') {
-                    const cur =
-                      typeof cm.getParamFloat === 'function'
-                        ? cm.getParamFloat(param.id)
-                        : param.val;
-                    cm.setParamFloat(param.id, cur + (param.val - cur) * weight);
-                  } else if (typeof cm.addToParamFloat === 'function') {
-                    cm.addToParamFloat(param.id, param.val * weight);
-                  } else if (typeof cm.getParamFloat === 'function') {
-                    cm.setParamFloat(param.id, cm.getParamFloat(param.id) + param.val * weight);
-                  }
-                }
-              };
-            }
-            return expr;
-          };
-        }
-        // Preserve native GBP `.mtn` `$fadein=1000` / `$fadeout=1000` crossfades.
-        // Cubism 2.1 (`live2d.min.js`) ignores per-parameter `$fadein:PARAM_*`
-        // tags and uses only global fadeIn/fadeOut — slashing them below 850 ms
-        // makes whole-body pose switches snap abruptly in a few frames.
-        if (typeof mm.createMotion === 'function') {
-          const origCreate = mm.createMotion.bind(mm);
-          mm.createMotion = (data: ArrayBuffer, group: string, definition: unknown) => {
-            const motion = origCreate(data, group, definition);
-            const native = parseMtnFadeDurations(data);
-            const isIdle = group === (mm.groups?.idle ?? 'idle01');
-            const parsedIn =
-              native.fadeIn !== undefined && native.fadeIn >= 120 ? native.fadeIn : undefined;
-            const parsedOut =
-              native.fadeOut !== undefined && native.fadeOut >= 120 ? native.fadeOut : undefined;
-            const fadeIn = isIdle ? Math.max(parsedIn ?? 0, 1200) : Math.max(parsedIn ?? 1000, 850);
-            const fadeOut = isIdle
-              ? Math.max(parsedOut ?? 1000, 1000)
-              : Math.max(parsedOut ?? 1000, 850);
-            motion.setFadeIn?.(fadeIn);
-            motion.setFadeOut?.(fadeOut);
-            if (!isIdle) {
-              const realDurationMs = motion.getDurationMSec?.() ?? -1;
-              if (realDurationMs > 0 && typeof motion.updateParamExe === 'function') {
-                const origExec = motion.updateParamExe.bind(motion);
-                const entryStartMs = new WeakMap<object, number>();
-                const holdElapsedMs = Math.max(0, realDurationMs - 40);
-                motion.setLoop?.(false);
-                motion.getDurationMSec = () => -1;
-                motion.updateParamExe = (coreModel, timeMSec, weight, entry) => {
-                  let scaledTime = timeMSec;
-                  if (entry !== null && typeof entry === 'object') {
-                    let start = entryStartMs.get(entry);
-                    if (start === undefined) {
-                      start = timeMSec;
-                      entryStartMs.set(entry, start);
-                    }
-                    const elapsed = Math.max(0, timeMSec - start);
-                    const held = Math.min(elapsed * DEFAULT_MOTION_SPEED, holdElapsedMs);
-                    scaledTime = start + held;
-                  }
-                  origExec(coreModel, scaledTime, weight, entry);
-                };
-              }
-            }
-            return motion;
-          };
-        }
-        // Smooth crossfade: let MotionQueueManager blend previous -> next over
-        // native `.mtn` fadeOut/fadeIn instead of calling stopAllMotions().
-        // Only bypass fadeIn on the initial pose of a freshly-appearing hidden
-        // actor so she fades in already holding her pose rather than swinging up.
-        if (mm.queueManager !== undefined && typeof mm.queueManager.startMotion === 'function') {
-          const queueManager = mm.queueManager;
-          mm._startMotion = (motion: unknown, onFinish?: () => void) => {
-            const live = this.actors.get(asset.characterId);
-            if (motion !== null && typeof motion === 'object') {
-              const m = motion as MotionLike;
-              m.onFinishHandler = onFinish;
-              if (live?.instantNextMotion === true) {
-                live.instantNextMotion = false;
-                const savedFadeIn = m.getFadeIn?.();
-                m.setFadeIn?.(0);
-                const started = queueManager.startMotion?.(motion);
-                if (savedFadeIn !== undefined && savedFadeIn > 0) m.setFadeIn?.(savedFadeIn);
-                return started;
-              }
-            }
-            return queueManager.startMotion?.(motion);
-          };
-        }
+        this.attachMotionManagerHooks(mm, asset.characterId);
       }
       if (typeof internalModel.on === 'function') {
         hookAttached = true;
@@ -840,6 +742,8 @@ export class Live2dStageRuntime {
       actor.model.destroy?.();
     }
     this.actors.clear();
+    this.latestMotionTokenByChar.clear();
+    this.pendingSpeedByKey.clear();
   }
 
   /** Apply a computed `StageLayoutEntry` (logical 1280×720 px coordinates). */
@@ -965,11 +869,149 @@ export class Live2dStageRuntime {
     await Promise.all(tasks);
   }
 
+  /**
+   * Attach motion/expression crossfade, fade-duration and per-motion `speed`
+   * scaling hooks onto a Cubism 2 motion manager (called by `ensureModel`;
+   * extracted so unit tests can verify speed scaling without a GL context).
+   */
+  attachMotionManagerHooks(mm: InternalMotionManagerLike, characterId: number): void {
+    const idleGroup =
+      mm.definitions !== undefined && 'idle01' in mm.definitions ? 'idle01' : undefined;
+    if (mm.groups !== undefined && idleGroup !== undefined) {
+      mm.groups.idle = idleGroup;
+    }
+    // Real GBP holds a gesture's final keyframe (blink + breathing + lip-sync)
+    // until the next motion cue arrives instead of dropping back to `idle01`.
+    if (mm.state !== undefined) {
+      mm.state.shouldRequestIdleMotion = () => false;
+    }
+    const em = mm.expressionManager;
+    if (em !== undefined && typeof em.createExpression === 'function') {
+      const origCreateExpr = em.createExpression.bind(em);
+      em.createExpression = (data: unknown, definition: unknown) => {
+        const expr = origCreateExpr(data, definition);
+        expr.setFadeIn?.(500);
+        expr.setFadeOut?.(500);
+        if (Array.isArray(expr.params)) {
+          const exprParams = expr.params;
+          expr.updateParamExe = (coreModel, _timeMSec, weight) => {
+            const cm = coreModel as {
+              getParamFloat?: (id: string) => number;
+              setParamFloat?: (id: string, value: number) => void;
+              addToParamFloat?: (id: string, value: number) => void;
+              multParamFloat?: (id: string, value: number) => void;
+            };
+            if (typeof cm.setParamFloat !== 'function') return;
+            for (const param of exprParams) {
+              if (param.calc === 'mult') {
+                const factor = 1 + (param.val - 1) * weight;
+                if (typeof cm.multParamFloat === 'function') {
+                  cm.multParamFloat(param.id, factor);
+                } else if (typeof cm.getParamFloat === 'function') {
+                  cm.setParamFloat(param.id, cm.getParamFloat(param.id) * factor);
+                }
+              } else if (param.calc === 'set') {
+                const cur =
+                  typeof cm.getParamFloat === 'function' ? cm.getParamFloat(param.id) : param.val;
+                cm.setParamFloat(param.id, cur + (param.val - cur) * weight);
+              } else if (typeof cm.addToParamFloat === 'function') {
+                cm.addToParamFloat(param.id, param.val * weight);
+              } else if (typeof cm.getParamFloat === 'function') {
+                cm.setParamFloat(param.id, cm.getParamFloat(param.id) + param.val * weight);
+              }
+            }
+          };
+        }
+        return expr;
+      };
+    }
+    if (typeof mm.createMotion === 'function') {
+      const origCreate = mm.createMotion.bind(mm);
+      mm.createMotion = (data: ArrayBuffer, group: string, definition: unknown) => {
+        const motion = origCreate(data, group, definition);
+        if (motion === null || typeof motion !== 'object') return motion;
+        const native = parseMtnFadeDurations(data);
+        const isIdle = group === (mm.groups?.idle ?? 'idle01');
+        const parsedIn =
+          native.fadeIn !== undefined && native.fadeIn >= 120 ? native.fadeIn : undefined;
+        const parsedOut =
+          native.fadeOut !== undefined && native.fadeOut >= 120 ? native.fadeOut : undefined;
+        const fadeIn = isIdle ? Math.max(parsedIn ?? 0, 1200) : Math.max(parsedIn ?? 1000, 850);
+        const fadeOut = isIdle
+          ? Math.max(parsedOut ?? 1000, 1000)
+          : Math.max(parsedOut ?? 1000, 850);
+        motion.setFadeIn?.(fadeIn);
+        motion.setFadeOut?.(fadeOut);
+        const keyByGroupIndex = typeof definition === 'number' ? `${group}:${definition}` : group;
+        const initialSpeed =
+          this.pendingSpeedByKey.get(`${group}:${String(definition)}`) ??
+          this.pendingSpeedByKey.get(keyByGroupIndex) ??
+          this.pendingSpeedByKey.get(group) ??
+          DEFAULT_MOTION_SPEED;
+        this.motionSpeeds.set(motion, initialSpeed);
+        if (!isIdle) {
+          const realDurationMs = motion.getDurationMSec?.() ?? -1;
+          this.motionMeta.set(motion, { durationMs: realDurationMs });
+          if (realDurationMs > 0 && typeof motion.updateParamExe === 'function') {
+            const origExec = motion.updateParamExe.bind(motion);
+            const entryStartMs = new WeakMap<object, number>();
+            const holdElapsedMs = Math.max(0, realDurationMs - 40);
+            motion.setLoop?.(false);
+            motion.getDurationMSec = () => -1;
+            motion.updateParamExe = (coreModel, timeMSec, weight, entry) => {
+              let scaledTime = timeMSec;
+              if (entry !== null && typeof entry === 'object') {
+                let start = entryStartMs.get(entry);
+                if (start === undefined) {
+                  start = timeMSec;
+                  entryStartMs.set(entry, start);
+                }
+                const elapsed = Math.max(0, timeMSec - start);
+                const spd = this.motionSpeeds.get(motion) ?? DEFAULT_MOTION_SPEED;
+                const held = Math.min(scaleMotionElapsedMs(elapsed, spd), holdElapsedMs);
+                scaledTime = start + held;
+              }
+              origExec(coreModel, scaledTime, weight, entry);
+            };
+          }
+        }
+        return motion;
+      };
+    }
+    if (mm.queueManager !== undefined && typeof mm.queueManager.startMotion === 'function') {
+      const queueManager = mm.queueManager;
+      mm._startMotion = (motion: unknown, onFinish?: () => void) => {
+        const live = this.actors.get(characterId);
+        if (motion !== null && typeof motion === 'object') {
+          const m = motion as MotionLike;
+          m.onFinishHandler = onFinish;
+          if (live?.instantNextMotion === true) {
+            live.instantNextMotion = false;
+            const savedFadeIn = m.getFadeIn?.();
+            m.setFadeIn?.(0);
+            const started = queueManager.startMotion?.(motion);
+            if (savedFadeIn !== undefined && savedFadeIn > 0) m.setFadeIn?.(savedFadeIn);
+            return started;
+          }
+        }
+        return queueManager.startMotion?.(motion);
+      };
+    }
+  }
+
+  /** Set deterministic virtual clock time (ms) used by motion dedup windows. */
+  setVirtualTimeMs(nowMs: number): void {
+    if (!Number.isFinite(nowMs)) return;
+    this.clockNowMs = Math.max(0, nowMs);
+    setLive2dVirtualClock(this.clockNowMs);
+  }
+
   /** Drive deterministic fades, blink / breathing / mouth parameters with 60 Hz substeps. */
   updateFrame(nowMs: number): void {
     const startMs = this.lastFrameMs === null ? nowMs - FIXED_STEP_MS : this.lastFrameMs;
     const totalDelta = Math.max(0, Math.min(200, nowMs - startMs));
     this.lastFrameMs = nowMs;
+    this.clockNowMs = Math.max(0, nowMs);
 
     // Advance smooth character appearance/exit fades (matching real GBP CN).
     for (const actor of this.actors.values()) {
@@ -982,7 +1024,7 @@ export class Live2dStageRuntime {
           actor.fadeDurationMs = 0;
           if (actor.fadeTarget <= 0.005) {
             actor.model.visible = false;
-            actor.lastMotionGroup = undefined;
+            actor.lastMotionCue = undefined;
             actor.lastExpressionName = undefined;
           }
         }
@@ -1023,38 +1065,142 @@ export class Live2dStageRuntime {
 
   /**
    * Play a motion group on a loaded model (no-op for placeholders).
-   * Starts synchronously from `motionManager.motionGroups` when already
-   * preloaded so freshly-appearing actors never flash a frame-0 arms-down
-   * pose before the async `startMotion()` microtask resolves.
+   *
+   * Semantics:
+   * - Non-`force` dedup suppresses ONLY the same `(group, index)` within
+   *   `min(2500, clipDurationMs ?? 2500)` ms of its last CONFIRMED start on the
+   *   deterministic virtual clock (`nowMs` when supplied, else runtime clock).
+   * - `force` bypasses the short dedup window (used by explicit layout cues and
+   *   same-frame merged delayed dispatch). `instant` uses 0 fade-in.
+   * - `lastMotionCue` is NEVER pre-written: sync cached starts record on immediate
+   *   success; async `model.motion` records in `.then` only when its token is still
+   *   the actor's latest start token. Failures leave `lastMotionCue` untouched so
+   *   the next non-force request can retry, and emit `onMotionEvent`/`onWarning` once.
+   * - `speed` (optional positive multiplier) overrides `DEFAULT_MOTION_SPEED`
+   *   (0.78) for this motion instance.
    */
-  playMotion(characterId: number, group: string, index = 0, force = false, instant = false): void {
+  playMotion(
+    characterId: number,
+    group: string,
+    index = 0,
+    force = false,
+    instant = false,
+    speed?: number,
+    nowMs?: number,
+  ): void {
     const actor = this.actors.get(characterId);
-    if (actor === undefined || group.length === 0) return;
-    if (!force && actor.lastMotionGroup === group) return;
-    actor.lastMotionGroup = group;
-    if (instant) actor.instantNextMotion = true;
+    if (actor === undefined || group.length === 0 || actor.placeholder) return;
+    if (nowMs !== undefined && Number.isFinite(nowMs)) this.setVirtualTimeMs(nowMs);
+    const currentMs = nowMs !== undefined && Number.isFinite(nowMs) ? nowMs : this.clockNowMs;
+
+    const mm = (actor.model as unknown as { internalModel?: InternalModelLike }).internalModel
+      ?.motionManager;
+    const cached = mm?.motionGroups?.[group]?.[index];
+    let clipDurationMs: number | undefined;
+    if (cached !== null && cached !== undefined) {
+      const metaDur = this.motionMeta.get(cached)?.durationMs;
+      const rawDur =
+        metaDur !== undefined && metaDur > 0 ? metaDur : (cached.getDurationMSec?.() ?? 0);
+      if (rawDur > 0) clipDurationMs = rawDur;
+    }
+    const windowMs = Math.min(2500, clipDurationMs ?? 2500);
+    const prev = actor.lastMotionCue;
+    if (
+      !force &&
+      prev !== undefined &&
+      prev.group === group &&
+      prev.index === index &&
+      currentMs - prev.startedAtMs < windowMs
+    ) {
+      return;
+    }
+
+    const motionSpeed =
+      speed !== undefined && Number.isFinite(speed) && speed > 0 ? speed : DEFAULT_MOTION_SPEED;
+    const token = ++this.motionStartSeq;
+    this.latestMotionTokenByChar.set(characterId, token);
+
+    const reportFailure = (err: unknown): void => {
+      const detail = err instanceof Error ? err.message : String(err);
+      const message = `motion load failed for character ${characterId} (${group}[${index}]): ${detail}`;
+      this.loadOptions.onMotionEvent?.({
+        type: 'motion-load-failed',
+        characterId,
+        group,
+        index,
+        message,
+      });
+      this.loadOptions.onWarning?.(message);
+    };
+
     try {
-      const mm = (actor.model as unknown as { internalModel?: InternalModelLike }).internalModel
-        ?.motionManager;
-      const cached = mm?.motionGroups?.[group]?.[index];
       if (
         cached !== null &&
         cached !== undefined &&
         mm?.state?.start !== undefined &&
         mm._startMotion !== undefined
       ) {
+        this.motionSpeeds.set(cached, motionSpeed);
         if (mm.state.start(cached, group, index, 3)) {
+          if (instant) actor.instantNextMotion = true;
           mm.playing = true;
-          mm._startMotion(cached);
+          const started = mm._startMotion(cached);
+          if (started !== false) {
+            actor.lastMotionCue = { group, index, startedAtMs: currentMs };
+            return;
+          }
+          if (this.latestMotionTokenByChar.get(characterId) === token) {
+            actor.instantNextMotion = false;
+          }
+          reportFailure(new Error('motion queue manager rejected start'));
           return;
         }
+        // `state.start` returned false -> fall through to `model.motion` path below.
       }
-      const m = actor.model.motion?.(group, index, 3);
-      if (m && typeof (m as Promise<unknown>).catch === 'function') {
-        void (m as Promise<unknown>).catch(() => undefined);
+
+      if (typeof actor.model.motion !== 'function') {
+        reportFailure(new Error('model.motion is not available'));
+        return;
       }
-    } catch {
-      // Missing motion groups are non-fatal.
+      this.pendingSpeedByKey.set(`${group}:${index}`, motionSpeed);
+      this.pendingSpeedByKey.set(group, motionSpeed);
+      if (instant) actor.instantNextMotion = true;
+      const m = actor.model.motion(group, index, 3);
+      if (
+        m !== null &&
+        typeof m === 'object' &&
+        typeof (m as PromiseLike<unknown>).then === 'function'
+      ) {
+        void Promise.resolve(m as Promise<unknown>).then(
+          (result) => {
+            if (result === false) {
+              if (this.latestMotionTokenByChar.get(characterId) === token) {
+                actor.instantNextMotion = false;
+              }
+              reportFailure(new Error('model.motion resolved false (motion not started)'));
+              return;
+            }
+            if (this.latestMotionTokenByChar.get(characterId) !== token) return; // stale late resolve
+            actor.lastMotionCue = { group, index, startedAtMs: this.clockNowMs };
+          },
+          (err: unknown) => {
+            if (this.latestMotionTokenByChar.get(characterId) === token) {
+              actor.instantNextMotion = false;
+            }
+            reportFailure(err);
+          },
+        );
+      } else {
+        if (this.latestMotionTokenByChar.get(characterId) === token) {
+          actor.instantNextMotion = false;
+        }
+        reportFailure(new Error('model.motion returned no async completion handle'));
+      }
+    } catch (err) {
+      if (this.latestMotionTokenByChar.get(characterId) === token) {
+        actor.instantNextMotion = false;
+      }
+      reportFailure(err);
     }
   }
 

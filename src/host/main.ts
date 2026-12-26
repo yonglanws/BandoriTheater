@@ -373,6 +373,7 @@ export function buildStoryService(
     enableVoiceDirection?: boolean;
     enableDirectorReview?: boolean;
     cacheRoot?: string;
+    ttsVariant?: string;
   } = {},
 ): StoryService {
   const memoryStories = new Map<string, StoryScript>();
@@ -494,6 +495,7 @@ export function buildStoryService(
           enableVoiceDirection: aiOptions.enableVoiceDirection ?? false,
           enableDirectorReview: aiOptions.enableDirectorReview ?? false,
           ...(aiOptions.cacheRoot === undefined ? {} : { cacheRoot: aiOptions.cacheRoot }),
+          ...(aiOptions.ttsVariant === undefined ? {} : { ttsVariant: aiOptions.ttsVariant }),
           ...(signal === undefined ? {} : { signal }),
           ...(assetCache === undefined
             ? {}
@@ -571,6 +573,7 @@ export function buildStoryService(
         llm,
         ...(personas.length === 0 ? {} : { personas }),
         lintOptions,
+        ...(aiOptions.ttsVariant === undefined ? {} : { ttsVariant: aiOptions.ttsVariant }),
         ...(signal === undefined ? {} : { signal }),
       });
       throwIfRequestAborted(signal);
@@ -790,7 +793,7 @@ export async function createHostRuntime(options: HostRuntimeOptions = {}): Promi
       const resolvedOneshot = path.resolve(cwd, oneshotPath);
       oneshotRegistry = loadBangOneshotRegistry(resolvedOneshot);
       for (const characterId of oneshotRegistry.byCharacterId.keys()) {
-        const profile = oneshotRegistry.resolveVoice(characterId);
+        const profile = oneshotRegistry.resolveVoice(characterId, undefined, config.tts.variant);
         if (profile !== undefined) voices[characterId] = profile;
       }
       logger.info(
@@ -825,6 +828,7 @@ export async function createHostRuntime(options: HostRuntimeOptions = {}): Promi
       enableVoiceDirection: config.ai.enableVoiceDirection,
       enableDirectorReview: config.ai.enableDirectorReview,
       cacheRoot,
+      ttsVariant: config.tts.variant,
     },
   );
 

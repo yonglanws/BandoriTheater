@@ -9,6 +9,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { CHARACTER_PROFILES } from '../../common/bandori/characters.js';
+import { isIrodoriV5Mf } from './irodoriV5.js';
 import type { TtsVoiceProfile } from './ttsClient.js';
 
 export const ONESHOT_DEFAULT_RECIPE = 'main120_cap7' as const;
@@ -67,7 +68,11 @@ export interface OneshotBangRegistry {
   readonly loadedCount: number;
   /** `persona_id` keys from `persona_storage` that could not be mapped to a character ID. */
   readonly unmatchedPersonaIds: readonly string[];
-  resolveVoice(characterId: number, emotion?: string): TtsVoiceProfile | undefined;
+  resolveVoice(
+    characterId: number,
+    emotion?: string,
+    variant?: string,
+  ): TtsVoiceProfile | undefined;
 }
 
 /**
@@ -223,7 +228,11 @@ export function createBangOneshotRegistry(
     byCharacterId,
     loadedCount: byCharacterId.size,
     unmatchedPersonaIds,
-    resolveVoice(characterId: number, emotion = '平静'): TtsVoiceProfile | undefined {
+    resolveVoice(
+      characterId: number,
+      emotion = '平静',
+      variant?: string,
+    ): TtsVoiceProfile | undefined {
       const voice = byCharacterId.get(characterId);
       if (voice === undefined) return undefined;
       const caption = voice.emotions[emotion] ?? voice.emotions['平静'] ?? '';
@@ -231,7 +240,7 @@ export function createBangOneshotRegistry(
         characterId,
         refWav: voice.serverRefWav,
         caption,
-        numSteps: voice.numSteps,
+        numSteps: isIrodoriV5Mf(variant) ? Math.min(4, voice.numSteps) : voice.numSteps,
         cfgScaleSpeaker: voice.cfgScaleSpeaker,
         cfgScaleCaption: voice.cfgScaleCaption,
         cfgScaleText: voice.cfgScaleText,

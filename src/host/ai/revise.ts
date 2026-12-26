@@ -29,6 +29,7 @@ export interface TranslateDirtyRequest {
   readonly story: StoryScript;
   readonly beatIds: readonly string[];
   readonly signal?: AbortSignal;
+  readonly ttsVariant?: string;
 }
 
 export interface ReviseStoryOptions {
@@ -38,6 +39,7 @@ export interface ReviseStoryOptions {
   readonly personas?: readonly PersonaEntry[];
   readonly lintOptions?: BandoriLinterOptions;
   readonly signal?: AbortSignal;
+  readonly ttsVariant?: string;
   /**
    * Optional injected translator for dirty `say` beats. Defaults to B's
    * `attachJapaneseTtsDirection` (`ttsText.ts`, same function Pass 5 of
@@ -439,12 +441,14 @@ export async function reviseBandoriStory(options: ReviseStoryOptions): Promise<R
             story: strippedStory,
             beatIds: dirtyIds,
             ...(options.signal === undefined ? {} : { signal: options.signal }),
+            ...(options.ttsVariant === undefined ? {} : { ttsVariant: options.ttsVariant }),
           })
         : await attachJapaneseTtsDirection({
             llm,
             story: strippedStory,
             onlyBeatIds: dirtyIds,
             ...(options.signal === undefined ? {} : { signal: options.signal }),
+            ...(options.ttsVariant === undefined ? {} : { ttsVariant: options.ttsVariant }),
           }).then((res) => ({ story: res.story, failedBeatIds: res.failedBeatIds }));
 
       for (const b of translated.story.beats) {

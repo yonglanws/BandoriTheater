@@ -16,6 +16,12 @@ import path from 'node:path';
 import { DEFAULT_CONFIG, type TtsConfig, type TtsProvider } from '../../common/configSchema.js';
 import type { LipSyncMode } from '../../common/storySchema.js';
 import { DEFAULT_EMOTION_CAPTIONS } from '../ai/ttsText.js';
+import {
+  isIrodoriV5,
+  isIrodoriV5Mf,
+  resolveV5StyleCaption,
+  sanitizeV5TaggedText,
+} from './irodoriV5.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -61,7 +67,11 @@ export interface TtsVoiceProfile {
   readonly numSteps?: number;
   readonly cfgScaleSpeaker?: number;
   readonly cfgScaleCaption?: number;
+  readonly cfgScaleStyle?: number;
+  readonly cfgScaleTag?: number;
   readonly cfgScaleText?: number;
+  readonly speakerKvMinT?: number;
+  readonly tScheduleMode?: string;
 }
 
 export interface TtsSynthesisRequest {
@@ -76,6 +86,23 @@ export interface TtsSynthesisRequest {
   readonly caption?: string;
   readonly speed?: number;
   readonly specialScene?: boolean;
+  /** v5-Small-MF generation/chunking/clarity overrides (fall back to `config.tts`). */
+  readonly durationScale?: number;
+  readonly chunkMinChars?: number;
+  readonly chunkingEnabled?: boolean;
+  readonly continuationWav?: string;
+  readonly originalText?: string;
+  readonly numCandidates?: number;
+  readonly clarityStyleEnabled?: boolean;
+  readonly defaultStyleCaption?: string;
+  readonly cfgScaleSpeaker?: number;
+  readonly cfgScaleCaption?: number;
+  readonly cfgScaleStyle?: number;
+  readonly cfgScaleTag?: number;
+  readonly cfgScaleText?: number;
+  readonly speakerKvScale?: number;
+  readonly speakerKvMinT?: number;
+  readonly tScheduleMode?: string;
   /** Story beat lip-sync mode; `2` is bypassed by the pipeline. */
   readonly lipSyncMode?: LipSyncMode;
   readonly signal?: AbortSignal;
@@ -287,7 +314,11 @@ export interface TtsRequestPayload {
   readonly body: Record<string, unknown>;
 }
 
-export function buildTtsCacheKey(request: TtsSynthesisRequest, provider: TtsProvider): string {
+export function buildTtsCacheKey(
+  request: TtsSynthesisRequest,
+  provider: TtsProvider,
+  configOrVariant?: Partial<TtsConfig> | string,
+): string {
   const hash = createHash('sha256');
   hash.update(provider);
   hash.update('\0');
@@ -316,6 +347,42 @@ export function buildTtsCacheKey(request: TtsSynthesisRequest, provider: TtsProv
   );
   hash.update('\0');
   hash.update(request.specialScene === true ? 'special' : 'normal');
+  const variant = typeof configOrVariant === 'string' ? configOrVariant : configOrVariant?.variant;
+  if (isIrodoriV5(variant)) {
+    const mf = isIrodoriV5Mf(variant);
+    const cfg: Partial<TtsConfig> =
+      typeof configOrVariant === 'object' && configOrVariant !== null ? configOrVariant : {};
+    hash.update('\0');
+    hash.update(mf ? 'v5-mf' : 'v5-rf');
+    hash.update('\0');
+    hash.update(
+      [
+        request.durationScale ?? cfg.durationScale ?? '',
+        request.chunkMinChars ?? cfg.chunkMinChars ?? '',
+        request.chunkingEnabled ?? cfg.chunkingEnabled ?? '',
+        request.continuationWav ?? '',
+        request.originalText ?? '',
+        request.numCandidates ?? cfg.numCandidates ?? '',
+        request.clarityStyleEnabled ?? cfg.clarityStyleEnabled ?? '',
+        request.defaultStyleCaption ?? cfg.defaultStyleCaption ?? '',
+      ].join(','),
+    );
+    if (!mf) {
+      hash.update('\0');
+      hash.update(
+        [
+          request.cfgScaleSpeaker ?? request.voice?.cfgScaleSpeaker ?? '',
+          request.cfgScaleCaption ?? request.voice?.cfgScaleCaption ?? '',
+          request.cfgScaleStyle ?? request.voice?.cfgScaleStyle ?? '',
+          request.cfgScaleTag ?? request.voice?.cfgScaleTag ?? '',
+          request.cfgScaleText ?? request.voice?.cfgScaleText ?? '',
+          request.speakerKvScale ?? request.voice?.speakerKvScale ?? '',
+          request.speakerKvMinT ?? request.voice?.speakerKvMinT ?? '',
+          request.tScheduleMode ?? request.voice?.tScheduleMode ?? cfg.tScheduleMode ?? '',
+        ].join(','),
+      );
+    }
+  }
   return hash.digest('hex').slice(0, 32);
 }
 
@@ -350,6 +417,69 @@ export function buildTtsRequestPayload(
         media_type: 'wav',
         streaming_mode: false,
         speed_factor: speed,
+      },
+    };
+  }
+
+  if (isIrodoriV5(config.variant)) {
+    const mf = isIrodoriV5Mf(config.variant);
+    const styleCaption = resolveV5StyleCaption(resolveRequestCaption(request), {
+      clarityEnabled: request.clarityStyleEnabled ?? config.clarityStyleEnabled,
+      defaultStyleCaption: request.defaultStyleCaption ?? config.defaultStyleCaption,
+    });
+    const numSteps = mf
+      ? Math.min(4, Math.max(1, request.voice?.numSteps ?? 4))
+      : Math.min(40, Math.max(1, Math.round(request.voice?.numSteps ?? 24)));
+    const durationScale = request.durationScale ?? config.durationScale;
+    const chunkingEnabled = request.chunkingEnabled ?? config.chunkingEnabled;
+    const chunkMinChars = request.chunkMinChars ?? config.chunkMinChars;
+    const numCandidates = request.numCandidates ?? config.numCandidates;
+    const continuationWav = request.continuationWav?.trim() ?? '';
+    const originalText = request.originalText?.trim() ?? '';
+    const cfgScaleSpeaker = request.cfgScaleSpeaker ?? request.voice?.cfgScaleSpeaker;
+    const cfgScaleCaption = request.cfgScaleCaption ?? request.voice?.cfgScaleCaption;
+    const cfgScaleStyle = request.cfgScaleStyle ?? request.voice?.cfgScaleStyle;
+    const cfgScaleTag = request.cfgScaleTag ?? request.voice?.cfgScaleTag;
+    const cfgScaleText = request.cfgScaleText ?? request.voice?.cfgScaleText;
+    const speakerKvScale = request.speakerKvScale ?? request.voice?.speakerKvScale;
+    const speakerKvMinT = request.speakerKvMinT ?? request.voice?.speakerKvMinT;
+    const tScheduleMode =
+      (request.tScheduleMode ?? request.voice?.tScheduleMode ?? config.tScheduleMode)?.trim() ?? '';
+    return {
+      url: `${baseUrl}/v1/audio/speech`,
+      body: {
+        model: 'irodori-tts',
+        input: sanitizeV5TaggedText(request.text, { emotion: request.emotion }),
+        response_format: 'wav',
+        speed,
+        irodori: {
+          ...(request.voice?.refWavs && request.voice.refWavs.length > 0
+            ? { ref_wavs: request.voice.refWavs }
+            : { ref_wav: refWav }),
+          ...(styleCaption !== '' ? { style_caption: styleCaption } : {}),
+          num_steps: numSteps,
+          ...(!mf
+            ? {
+                ...(cfgScaleText !== undefined ? { cfg_scale_text: cfgScaleText } : {}),
+                ...(cfgScaleSpeaker !== undefined ? { cfg_scale_speaker: cfgScaleSpeaker } : {}),
+                ...(cfgScaleCaption !== undefined ? { cfg_scale_caption: cfgScaleCaption } : {}),
+                ...(cfgScaleStyle !== undefined ? { cfg_scale_style: cfgScaleStyle } : {}),
+                ...(cfgScaleTag !== undefined ? { cfg_scale_tag: cfgScaleTag } : {}),
+                ...(speakerKvScale !== undefined ? { speaker_kv_scale: speakerKvScale } : {}),
+                ...(speakerKvMinT !== undefined ? { speaker_kv_min_t: speakerKvMinT } : {}),
+                ...(tScheduleMode !== '' ? { t_schedule_mode: tScheduleMode } : {}),
+              }
+            : {}),
+          ...(durationScale !== undefined ? { duration_scale: durationScale } : {}),
+          ...(chunkingEnabled !== undefined ? { chunking_enabled: chunkingEnabled } : {}),
+          ...(chunkMinChars !== undefined ? { chunk_min_chars: chunkMinChars } : {}),
+          ...(numCandidates !== undefined && numCandidates > 1
+            ? { num_candidates: numCandidates }
+            : {}),
+          ...(continuationWav !== '' && originalText !== ''
+            ? { continuation_wav: continuationWav, original_text: originalText }
+            : {}),
+        },
       },
     };
   }
@@ -486,7 +616,7 @@ export class TtsClient {
     const payload = buildTtsRequestPayload(request, this.config);
     if (payload === null) return fallback('tts_disabled');
 
-    const cacheKey = buildTtsCacheKey(request, this.config.provider);
+    const cacheKey = buildTtsCacheKey(request, this.config.provider, this.config);
     const cachePath =
       this.cacheDir === null ? null : path.join(this.cacheDir, 'tts', `${cacheKey}.wav`);
 

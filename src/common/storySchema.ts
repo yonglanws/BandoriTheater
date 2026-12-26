@@ -494,6 +494,7 @@ export const VoiceCueSchema = z.object({
   voiceId: z.string().min(1),
   volume: z.number().min(0).max(1).default(1),
   textOverride: z.string().optional(),
+  emotion: z.string().optional(),
   ttsCaption: z.string().optional(),
   ttsSpeed: z.number().min(0.5).max(2).optional(),
   ttsSpecialScene: z.boolean().optional(),

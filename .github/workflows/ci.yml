@@ -72,3 +72,36 @@ jobs:
 
       - name: cargo test
         run: cargo test --manifest-path native/bandori-export-rs/Cargo.toml
+
+  napi-contract:
+    name: NAPI contract — real .node pipe / contract / panic tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.98'
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/bandori-export-rs
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Build release NAPI addon (.node)
+        run: npm run build:rust
+
+      - name: Run real NAPI contract, pipe and panic tests
+        env:
+          BANDORI_TEST_NAPI: '1'
+        run: npx vitest run tests/unit/napi-contract.test.ts tests/unit/napi-pipe.test.ts tests/unit/napi-panic.test.ts

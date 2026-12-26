@@ -354,6 +354,8 @@ export interface BridgeInitOptions {
   /** e.g. `"ws://127.0.0.1:<ephemeral>/bridge/rs-stream"`. */
   rsStreamUrl?: string;
   preferredPixelFormat: PreferredPixelFormat;
+  /** Loopback URL of precomputed 60 Hz lip-sync track JSON map, fetched once per story load. */
+  lipSyncTracksUrl?: string;
 }
 
 export interface BridgeInitResult {

@@ -15,6 +15,7 @@ import {
   installTheaterBridge,
   type RenderDriver,
 } from './capture/bridgeClient.js';
+import type { LipSyncTrackData } from '../common/rustTypes.js';
 import { StoryPlayer } from './player.js';
 import './theme/bandoriTheme.css';
 
@@ -74,10 +75,12 @@ export async function boot(): Promise<void> {
     globalThis as unknown as {
       __BANDORI_THEATER_AUDIO__?: {
         setVoiceEnvelopes: (envelopes: Record<string, { fps: number; rms: number[] }>) => void;
+        setVoiceTracks: (tracks: Record<string, LipSyncTrackData>) => void;
       };
     }
   ).__BANDORI_THEATER_AUDIO__ = {
     setVoiceEnvelopes: (envelopes) => player.setVoiceEnvelopes(envelopes),
+    setVoiceTracks: (tracks) => player.setVoiceTracks(tracks),
   };
   readBootGlobal().__BANDORI_READY__ = true;
 

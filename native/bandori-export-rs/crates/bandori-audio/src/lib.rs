@@ -16,8 +16,9 @@ pub use duck::{
     MONO_PAN_GAIN, SE_DUCK_GAIN, apply_duck_envelope, compute_duck_envelope, release_samples,
 };
 pub use lipsync::{
-    LIPSYNC_FLOOR, LIPSYNC_HZ, LIPSYNC_MIN_OPEN, decode_s16le, lip_sync_from_pcm,
-    lip_sync_from_samples, resample_to_fps, rms_envelope_60hz, shape_lipsync, smooth_envelope,
+    LIPSYNC_FLOOR, LIPSYNC_HZ, LIPSYNC_MIN_OPEN, LipSyncTrack, build_lip_sync_track, decode_s16le,
+    lip_sync_from_pcm, lip_sync_from_samples, resample_to_fps, rms_envelope_60hz, shape_lipsync,
+    smooth_envelope,
 };
 pub use mixer::{
     AudioClip, AudioCue, BgmCue, DEFAULT_CHANNELS, DEFAULT_FPS, DEFAULT_SAMPLE_RATE, MixAudioPlan,

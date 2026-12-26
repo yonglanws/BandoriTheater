@@ -14,18 +14,21 @@
  * ```
  */
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
 import type {
   BandoriNativeAddon,
   LipSyncEnvelope,
+  LipSyncTrackData,
   MixAudioPlanRequest,
   SegmentPlan,
   SegmentRange,
   VideoCodec,
 } from '../../common/rustTypes.js';
+import { decodeWavToMonoSamples } from '../../common/wavDecode.js';
+import { buildLipSyncTrackFromMono } from '../../renderer/live2d/lipSyncEnvelope.js';
 
 // ---------------------------------------------------------------------------
 // Constants / result shapes
@@ -641,6 +644,45 @@ export class RustExporter {
       ['lipsync', '--wav', wavPath, '--fps', String(fps)],
       options.signal,
     );
+  }
+
+  /** Precomputed drift-free 60 Hz lip-sync track (`NAPI` -> pure JS equivalent). */
+  async lipSyncTrackFromWav(
+    wavPath: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<LipSyncTrackData> {
+    throwIfSignalAborted(options.signal);
+    if (this.addon !== null) {
+      const json = this.addon.computeLipSyncTrackFromFile(wavPath);
+      throwIfSignalAborted(options.signal);
+      const parsed = parseJsonResult<{
+        values?: unknown;
+        frameMs?: unknown;
+        releaseStep?: unknown;
+      }>(json, 'lipSyncTrackFromWav');
+      if (Array.isArray(parsed.values)) {
+        const values = parsed.values.filter(
+          (v): v is number => typeof v === 'number' && Number.isFinite(v),
+        );
+        const frameMs =
+          typeof parsed.frameMs === 'number' && parsed.frameMs > 0 ? parsed.frameMs : 1000 / 60;
+        const releaseStep =
+          typeof parsed.releaseStep === 'number' &&
+          Number.isFinite(parsed.releaseStep) &&
+          parsed.releaseStep >= 0
+            ? Math.min(Math.floor(parsed.releaseStep), values.length)
+            : values.length;
+        return { values, frameMs, releaseStep };
+      }
+      throw new Error('bandori-export-rs returned invalid lip-sync track JSON');
+    }
+    const bytes = await fs.readFile(wavPath);
+    throwIfSignalAborted(options.signal);
+    const decoded = decodeWavToMonoSamples(bytes);
+    if (decoded === null) {
+      throw new Error(`Cannot decode WAV for lip-sync track: ${wavPath}`);
+    }
+    return buildLipSyncTrackFromMono(decoded.samples, decoded.sampleRate, 1);
   }
 
   /** `concat-mix` — lossless `-c:v copy` join + BT.709 VUI BSF + AAC mux. */

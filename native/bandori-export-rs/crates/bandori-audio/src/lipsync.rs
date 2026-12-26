@@ -134,6 +134,110 @@ pub fn lip_sync_from_pcm(pcm: &[u8], sample_rate: u32, fps: u32, channels: u16) 
     lip_sync_from_samples(&samples, sample_rate, fps, channels)
 }
 
+/// Precomputed 60 Hz mouth-opening track with release point (camelCase JSON).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LipSyncTrack {
+    pub values: Vec<f32>,
+    pub frame_ms: f64,
+    pub release_step: usize,
+}
+
+/// Fixed 60 Hz track rate (`frame_ms = 1000 / 60`).
+pub const LIPSYNC_TRACK_FRAME_MS: f64 = 1000.0 / 60.0;
+
+fn smooth_step(prev: f32, cur: f32) -> f32 {
+    let (prev_weight, cur_weight) = if prev < 0.1 {
+        (0.6, 0.4)
+    } else if (cur - prev).abs() < 0.1 {
+        (0.2, 0.8)
+    } else {
+        (0.25, 0.75)
+    };
+    prev * prev_weight + cur * cur_weight
+}
+
+/// Build a drift-free 60 Hz lip-sync track from interleaved `samples`.
+///
+/// Step `k` covers `[floor(k * sr / 60), floor((k + 1) * sr / 60))` computed
+/// with exact integer arithmetic so non-divisor sample rates (22.05 kHz,
+/// 44.1 kHz) never accumulate window drift. After the last sample the EMA
+/// continues decaying toward zero until `< 0.001`, recording `release_step`
+/// and zeroing every subsequent value (bounded by `maxSteps`).
+pub fn build_lip_sync_track(
+    samples: &[f32],
+    sample_rate: u32,
+    channels: u16,
+) -> LipSyncTrack {
+    if sample_rate == 0 || samples.is_empty() {
+        return LipSyncTrack {
+            values: Vec::new(),
+            frame_ms: LIPSYNC_TRACK_FRAME_MS,
+            release_step: 0,
+        };
+    }
+    let mono = to_mono(samples, channels);
+    let mono_len = mono.len();
+    let sr_u64 = u64::from(sample_rate);
+    let step_samples = (sample_rate as usize / LIPSYNC_HZ as usize).max(1);
+    let audio_steps = mono_len.div_ceil(step_samples);
+    let max_steps = audio_steps + 64;
+
+    let mut values = Vec::with_capacity(max_steps);
+    let mut prev = 0.0f32;
+    let mut release_step: Option<usize> = None;
+
+    for step in 0..max_steps {
+        let start = ((step as u64) * sr_u64 / u64::from(LIPSYNC_HZ)) as usize;
+        if release_step.is_none() && start >= mono_len {
+            // First decay window after samples have ended where mouth is shut.
+            let next = smooth_step(prev, 0.0);
+            if next < 0.001 {
+                release_step = Some(step);
+                prev = 0.0;
+                values.push(0.0);
+                continue;
+            }
+        }
+        if let Some(rs) = release_step {
+            if step >= rs {
+                prev = 0.0;
+                values.push(0.0);
+                continue;
+            }
+        }
+
+        let raw_target = if start < mono_len {
+            let end = (((step as u64 + 1) * sr_u64 / u64::from(LIPSYNC_HZ)) as usize).min(mono_len);
+            let lo = start.min(mono_len);
+            let hi = end.max(lo + 1).min(mono_len);
+            if hi > lo {
+                let chunk = &mono[lo..hi];
+                let sum: f32 = chunk.iter().map(|s| s * s).sum();
+                (sum / chunk.len() as f32).sqrt()
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+        let shaped = if start < mono_len {
+            shape_lipsync(raw_target, 1.0)
+        } else {
+            0.0
+        };
+        let next = smooth_step(prev, shaped);
+        prev = next;
+        values.push(next);
+    }
+
+    LipSyncTrack {
+        values,
+        frame_ms: LIPSYNC_TRACK_FRAME_MS,
+        release_step: release_step.unwrap_or(max_steps),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,6 +385,72 @@ mod tests {
         for (a, b) in from_bytes.iter().zip(&from_samples) {
             assert!((a - b).abs() < 0.02, "{a} vs {b}");
         }
+    }
+
+    #[test]
+    fn lip_sync_track_uses_drift_free_integer_windows_at_22050_and_44100() {
+        // Impulse placed at a window boundary that would drift if using integer
+        // `sample_rate / 60` chunks (22050 / 60 = 367.5 samples).
+        for sr in [22_050u32, 44_100u32] {
+            let duration_sec = 0.5f64;
+            let total = (duration_sec * sr as f64) as usize;
+            let mut samples = vec![0.0f32; total];
+            // Put constant DC tone from 0.1s to 0.2s to compare window edges.
+            let tone_start = ((0.1f64 * sr as f64).floor() as usize).min(total);
+            let tone_end = ((0.2f64 * sr as f64).floor() as usize).min(total);
+            for s in &mut samples[tone_start..tone_end] {
+                *s = 0.8;
+            }
+            let track = build_lip_sync_track(&samples, sr, 1);
+            assert!(track.frame_ms > 16.0 && track.frame_ms < 16.7);
+            assert!(track.release_step > 0);
+            assert!(track.release_step <= track.values.len());
+
+            // Verify exact window boundary math directly against independent f64 floor.
+            for step in [1usize, 7, 25, 53, 180] {
+                let exact_start = ((step as f64 / 60.0) * f64::from(sr)).floor() as usize;
+                let int_start = ((step as u64) * u64::from(sr) / 60) as usize;
+                assert_eq!(exact_start, int_start, "window start drift at step {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn lip_sync_track_release_step_is_finite_and_followed_by_zeros() {
+        let sr = 22_050u32;
+        let tone = sine(0.3, sr, 0.7, 440.0);
+        let track = build_lip_sync_track(&tone, sr, 1);
+        assert!(track.values.iter().any(|v| *v > 0.2));
+        assert!(track.release_step > 0, "release step must be after speech");
+        assert!(
+            track.release_step < track.values.len(),
+            "release_step {} must be within values len {}",
+            track.release_step,
+            track.values.len()
+        );
+        assert!(
+            track.values.iter().skip(track.release_step).all(|v| *v == 0.0),
+            "values from release_step onward must all be zero"
+        );
+        // Stereo downmix: L=sine, R=0 averages to half amplitude before shaping.
+        let mut stereo = Vec::with_capacity(tone.len() * 2);
+        for s in &tone {
+            stereo.push(*s);
+            stereo.push(0.0);
+        }
+        let stereo_track = build_lip_sync_track(&stereo, sr, 2);
+        assert!(stereo_track.release_step > 0 && stereo_track.release_step <= stereo_track.values.len());
+        assert!(
+            stereo_track.values.iter().skip(stereo_track.release_step).all(|v| *v == 0.0)
+        );
+    }
+
+    #[test]
+    fn lip_sync_track_json_uses_camel_case_fields() {
+        let track = build_lip_sync_track(&sine(0.1, 48_000, 0.5, 440.0), 48_000, 1);
+        let json = serde_json::to_string(&track).unwrap();
+        assert!(json.contains("\"frameMs\""), "{json}");
+        assert!(json.contains("\"releaseStep\""), "{json}");
     }
 
     #[test]

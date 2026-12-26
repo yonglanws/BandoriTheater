@@ -243,6 +243,20 @@ pub fn debug_panic_selftest() -> napi::Result<String> {
     })
 }
 
+/// Precomputed drift-free 60 Hz lip-sync track JSON `{ values, frameMs, releaseStep }`.
+#[napi]
+pub fn compute_lip_sync_track_from_file(path: String) -> napi::Result<String> {
+    catch_napi_panic(|| {
+        let data = read_wav_file(&path).map_err(js_error)?;
+        let track = bandori_audio::build_lip_sync_track(
+            &data.samples,
+            data.spec.sample_rate,
+            data.spec.channels,
+        );
+        to_json(&track).map_err(js_error)
+    })
+}
+
 // ---------------------------------------------------------------------------
 // pipe sessions
 // ---------------------------------------------------------------------------

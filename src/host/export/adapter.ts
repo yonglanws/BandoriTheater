@@ -53,7 +53,11 @@ import {
   vuiBsfForCodec,
   type EncoderFamily,
 } from './ffmpeg.js';
-import { computeVowelAwareEnvelope } from '../../renderer/live2d/lipSyncEnvelope.js';
+import {
+  buildLipSyncTrackFromMono,
+  type LipSyncTrackData,
+} from '../../renderer/live2d/lipSyncEnvelope.js';
+import { decodeWavToMonoSamples } from '../../common/wavDecode.js';
 import { createRustExporter, type RustExporter, type RustExporterMode } from './rustExporter.js';
 import { PARALLEL_SEGMENT_MIN_FRAMES, shouldUseParallelSegments } from './segmentCoordinator.js';
 
@@ -92,45 +96,38 @@ export interface WavEnvelope {
   readonly rms: number[];
 }
 
+/**
+ * Parse a RIFF/WAVE buffer (16/24/32-bit int PCM, 32-bit float, `0xFFFE`
+ * SubFormat) into channel-meaned windowed RMS keyframes. Never throws on
+ * malformed / unsupported / non-WAV input (e.g. `ID3` MP3) — returns an empty
+ * envelope with `durationSec: 0`. Honors `buf.byteOffset` and 2-byte chunk
+ * alignment. Linear RMS (no per-clip peak normalization) preserves relative
+ * amplitude between channels and formats.
+ */
 export function parseWavEnvelopeFromBuffer(buf: Uint8Array, fps = 30): WavEnvelope {
-  const nodeBuf = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength);
-  if (nodeBuf.byteLength < 44) return { fps, durationSec: 0, rms: [] };
-  let off = 12;
-  let sampleRate = 48_000;
-  let channels = 1;
-  let bits = 16;
-  let dataStart = 44;
-  let dataSize = Math.max(0, nodeBuf.byteLength - 44);
-  while (off + 8 <= nodeBuf.byteLength) {
-    const id = nodeBuf.toString('ascii', off, off + 4);
-    const sz = nodeBuf.readUInt32LE(off + 4);
-    if (id === 'fmt ' && off + 24 <= nodeBuf.byteLength) {
-      channels = Math.max(1, nodeBuf.readUInt16LE(off + 10));
-      sampleRate = Math.max(1, nodeBuf.readUInt32LE(off + 12));
-      bits = Math.max(8, nodeBuf.readUInt16LE(off + 22));
-    } else if (id === 'data') {
-      dataStart = off + 8;
-      dataSize = Math.min(sz, nodeBuf.byteLength - dataStart);
-      break;
+  const outFps = Number.isFinite(fps) && fps > 0 ? fps : 30;
+  const empty: WavEnvelope = { fps: outFps, durationSec: 0, rms: [] };
+  try {
+    const decoded = decodeWavToMonoSamples(buf);
+    if (decoded === null) return empty;
+    const { samples, sampleRate } = decoded;
+    if (sampleRate <= 0 || samples.length === 0) return empty;
+    const win = Math.max(1, Math.round(sampleRate / outFps));
+    const rms: number[] = [];
+    for (let start = 0; start < samples.length; start += win) {
+      const end = Math.min(samples.length, start + win);
+      let sumSq = 0;
+      for (let i = start; i < end; i += 1) {
+        const s = samples[i] ?? 0;
+        sumSq += s * s;
+      }
+      const v = Math.sqrt(sumSq / Math.max(1, end - start)) * 2;
+      rms.push(v >= 1 ? 1 : v);
     }
-    off += 8 + sz + (sz % 2);
+    return { fps: outFps, durationSec: samples.length / sampleRate, rms };
+  } catch {
+    return empty;
   }
-  const bytesPerSample = Math.max(1, Math.floor(bits / 8));
-  const frameStride = bytesPerSample * channels;
-  const totalSamples = Math.floor(dataSize / frameStride);
-  if (totalSamples <= 0) return { fps, durationSec: 0, rms: [] };
-
-  const mono = new Float32Array(totalSamples);
-  for (let i = 0; i < totalSamples; i += 1) {
-    const sampleOffset = dataStart + i * frameStride;
-    if (bytesPerSample === 2 && sampleOffset + 2 <= nodeBuf.byteLength) {
-      mono[i] = nodeBuf.readInt16LE(sampleOffset) / 32768;
-    } else if (bytesPerSample === 4 && sampleOffset + 4 <= nodeBuf.byteLength) {
-      mono[i] = nodeBuf.readFloatLE(sampleOffset);
-    }
-  }
-  const env = computeVowelAwareEnvelope(mono, sampleRate, { fps });
-  return { fps: env.fps, durationSec: env.durationSec, rms: [...env.rms] };
 }
 
 // ---------------------------------------------------------------------------
@@ -139,6 +136,9 @@ export function parseWavEnvelopeFromBuffer(buf: Uint8Array, fps = 30): WavEnvelo
 
 interface StaticServer {
   readonly baseUrl: string;
+  /** Register in-memory JSON served at `/export-tracks/<key>`; returns the path. */
+  serveJson(key: string, body: unknown): string;
+  removeJson(key: string): void;
   close(): Promise<void>;
 }
 
@@ -160,6 +160,7 @@ async function resolveSafeStatic(rootDir: string, rel: string): Promise<string |
 
 function startLoopbackAssetServer(rendererDir: string, cacheRoot: string): Promise<StaticServer> {
   return new Promise((resolve, reject) => {
+    const memoryJson = new Map<string, string>();
     const server: Server = createServer((req, res) => {
       let urlPath = '/';
       try {
@@ -167,6 +168,20 @@ function startLoopbackAssetServer(rendererDir: string, cacheRoot: string): Promi
       } catch {
         res.writeHead(400);
         res.end('bad path');
+        return;
+      }
+      if (urlPath.startsWith('/export-tracks/')) {
+        const body = memoryJson.get(urlPath);
+        if (body === undefined) {
+          res.writeHead(404);
+          res.end('not found');
+          return;
+        }
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+        });
+        res.end(body);
         return;
       }
       const isCache = urlPath.startsWith('/cache/');
@@ -198,8 +213,17 @@ function startLoopbackAssetServer(rendererDir: string, cacheRoot: string): Promi
       const port = typeof addr === 'object' && addr !== null ? addr.port : 0;
       resolve({
         baseUrl: `http://127.0.0.1:${port}`,
+        serveJson: (key, body) => {
+          const storeKey = `/export-tracks/${key}`;
+          memoryJson.set(storeKey, JSON.stringify(body));
+          return `/export-tracks/${encodeURIComponent(key)}`;
+        },
+        removeJson: (key) => {
+          memoryJson.delete(`/export-tracks/${key}`);
+        },
         close: () =>
           new Promise<void>((res) => {
+            memoryJson.clear();
             server.close(() => res());
             server.closeAllConnections?.();
           }),
@@ -929,6 +953,7 @@ export async function createExportBridgeAdapter(
       let targetId: string | null = null;
       let ffProc: ChildProcess | null = null;
       let ffExitPromise: Promise<void> | null = null;
+      let tracksCleanup: { srv: StaticServer; key: string } | null = null;
 
       try {
         // ---- Phase 1: materialize referenced Bestdori assets --------------
@@ -1105,9 +1130,10 @@ export async function createExportBridgeAdapter(
 
         // ---- Phase 2: optional TTS synthesis + RMS envelopes --------------
         const tTts = Date.now();
-        const envelopes: Record<string, { fps: number; rms: number[] }> = Object.create(
-          null,
-        ) as Record<string, { fps: number; rms: number[] }>;
+        const lipSyncTracks: Record<string, LipSyncTrackData> = Object.create(null) as Record<
+          string,
+          LipSyncTrackData
+        >;
         const voiceWavs = new Map<string, { path: string; durationSec: number; volume: number }>();
         let ttsUnconfiguredVoiceLines = 0;
         let ttsUnconfiguredVoiceCharacterIds: number[] = [];
@@ -1205,7 +1231,24 @@ export async function createExportBridgeAdapter(
               await fs.writeFile(wavPath, res.audio);
               const env = parseWavEnvelopeFromBuffer(res.audio, video.fps);
               if (env.durationSec > 0.05) {
-                envelopes[beat.id] = { fps: env.fps, rms: env.rms };
+                let track: LipSyncTrackData | null = null;
+                if (
+                  rustExporter !== null &&
+                  typeof rustExporter.lipSyncTrackFromWav === 'function'
+                ) {
+                  try {
+                    track = await rustExporter.lipSyncTrackFromWav(wavPath, { signal });
+                  } catch {
+                    track = null;
+                  }
+                }
+                if (track === null) {
+                  const decoded = decodeWavToMonoSamples(res.audio);
+                  if (decoded !== null && decoded.samples.length > 0) {
+                    track = buildLipSyncTrackFromMono(decoded.samples, decoded.sampleRate, 1);
+                  }
+                }
+                if (track !== null) lipSyncTracks[beat.id] = track;
                 voiceWavs.set(beat.id, {
                   path: wavPath,
                   durationSec: env.durationSec,
@@ -1236,6 +1279,27 @@ export async function createExportBridgeAdapter(
         throwIfAborted(signal);
 
         const srv = await ensureStaticServer();
+        let lipSyncTracksUrl: string | undefined;
+        if (Object.keys(lipSyncTracks).length > 0) {
+          const trackKey = createHash('sha256')
+            .update(`${jobTempDir}:${startedMs}:${Math.random()}`)
+            .digest('hex')
+            .slice(0, 24);
+          const trackPath = srv.serveJson(trackKey, lipSyncTracks);
+          lipSyncTracksUrl = `${srv.baseUrl}${trackPath}`;
+          tracksCleanup = { srv, key: trackKey };
+        }
+        const bridgeInitPayload = {
+          width: video.width,
+          height: video.height,
+          fps: video.fps,
+          pboRingSize: config.render.pboRingSize,
+          cubism2SdkUrl: sdkUrl,
+          fontUrl,
+          bridgeToken: context.bridgeToken,
+          preferredPixelFormat: 'yuv420p',
+          ...(lipSyncTracksUrl === undefined ? {} : { lipSyncTracksUrl }),
+        };
         const chrome = await ensureBrowser(video);
         const pageUrl = `${srv.baseUrl}/?cubism2SdkUrl=${encodeURIComponent(sdkUrl)}`;
         const newTargetUrl = `http://127.0.0.1:${chrome.port}/json/new?about%3Ablank`;
@@ -1283,26 +1347,10 @@ export async function createExportBridgeAdapter(
           webglRenderer: string;
           cubism2Loaded: boolean;
           cubism4Loaded: boolean;
-        }>(
-          `window.__BANDORI_THEATER__.init(${JSON.stringify({
-            width: video.width,
-            height: video.height,
-            fps: video.fps,
-            pboRingSize: config.render.pboRingSize,
-            cubism2SdkUrl: sdkUrl,
-            fontUrl,
-            bridgeToken: context.bridgeToken,
-            preferredPixelFormat: 'yuv420p',
-          })})`,
-          { timeoutMs: INIT_CDP_TIMEOUT_MS, signal },
-        );
-
-        if (Object.keys(envelopes).length > 0) {
-          await cdp.eval(
-            `window.__BANDORI_THEATER_AUDIO__?.setVoiceEnvelopes(${JSON.stringify(envelopes)})`,
-            { signal },
-          );
-        }
+        }>(`window.__BANDORI_THEATER__.init(${JSON.stringify(bridgeInitPayload)})`, {
+          timeoutMs: INIT_CDP_TIMEOUT_MS,
+          signal,
+        });
 
         const resolvedAssets: ResolvedAssetMap = {
           characters,
@@ -1449,24 +1497,9 @@ export async function createExportBridgeAdapter(
                 }
                 if (!psReady) throw new Error('Pre-scan renderer bridge did not become ready');
                 await prescanCdp.eval(
-                  `window.__BANDORI_THEATER__.init(${JSON.stringify({
-                    width: video.width,
-                    height: video.height,
-                    fps: video.fps,
-                    pboRingSize: config.render.pboRingSize,
-                    cubism2SdkUrl: sdkUrl,
-                    fontUrl,
-                    bridgeToken: context.bridgeToken,
-                    preferredPixelFormat: 'yuv420p',
-                  })})`,
+                  `window.__BANDORI_THEATER__.init(${JSON.stringify(bridgeInitPayload)})`,
                   { timeoutMs: INIT_CDP_TIMEOUT_MS, signal },
                 );
-                if (Object.keys(envelopes).length > 0) {
-                  await prescanCdp.eval(
-                    `window.__BANDORI_THEATER_AUDIO__?.setVoiceEnvelopes(${JSON.stringify(envelopes)})`,
-                    { signal },
-                  );
-                }
                 await prescanCdp.eval(
                   `window.__BANDORI_THEATER__.loadStory(${JSON.stringify(story)}, ${JSON.stringify(resolvedAssets)})`,
                   { timeoutMs: INIT_CDP_TIMEOUT_MS, signal },
@@ -1573,24 +1606,9 @@ export async function createExportBridgeAdapter(
                     throw new Error(`Segment ${seg.index} renderer bridge timeout`);
                   }
                   await segCdp.eval(
-                    `window.__BANDORI_THEATER__.init(${JSON.stringify({
-                      width: video.width,
-                      height: video.height,
-                      fps: video.fps,
-                      pboRingSize: config.render.pboRingSize,
-                      cubism2SdkUrl: sdkUrl,
-                      fontUrl,
-                      bridgeToken: context.bridgeToken,
-                      preferredPixelFormat: 'yuv420p',
-                    })})`,
+                    `window.__BANDORI_THEATER__.init(${JSON.stringify(bridgeInitPayload)})`,
                     { timeoutMs: INIT_CDP_TIMEOUT_MS, signal: workerSignal },
                   );
-                  if (Object.keys(envelopes).length > 0) {
-                    await segCdp.eval(
-                      `window.__BANDORI_THEATER_AUDIO__?.setVoiceEnvelopes(${JSON.stringify(envelopes)})`,
-                      { signal: workerSignal },
-                    );
-                  }
                   await segCdp.eval(
                     `window.__BANDORI_THEATER__.loadStory(${JSON.stringify(story)}, ${JSON.stringify(resolvedAssets)})`,
                     { timeoutMs: INIT_CDP_TIMEOUT_MS, signal: workerSignal },
@@ -2196,6 +2214,10 @@ export async function createExportBridgeAdapter(
           diagnosticsUrl: `/api/v1/download/${diagName}`,
         };
       } finally {
+        if (tracksCleanup !== null) {
+          tracksCleanup.srv.removeJson(tracksCleanup.key);
+          tracksCleanup = null;
+        }
         await stopChild(ffProc, ffExitPromise);
         cdp?.close();
         if (targetId !== null && browser !== null && !browser.isClosed) {

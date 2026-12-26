@@ -39,6 +39,7 @@ import {
   type EffectBeat,
   type EmotionIconBeat,
   type LayoutBeat,
+  type LipSyncMode,
   type SayBeat,
   type StageSlot,
   type StoryBeat,
@@ -74,6 +75,7 @@ import {
   type GpuYuvFormat,
 } from './engine/gpuYuv420.js';
 import { VirtualClock } from './engine/virtualClock.js';
+import { sampleLipSyncTrackAtStep, type LipSyncTrackData } from './live2d/lipSyncEnvelope.js';
 import { Live2dStageRuntime, type Live2dActorState } from './live2d/live2dRuntime.js';
 import {
   LOGICAL_STAGE_HEIGHT,
@@ -333,6 +335,7 @@ export class StoryPlayer implements RenderDriver {
   private readonly cast = new Map<number, CastMember>();
   private readonly fadeComposites = new Map<number, { rt: RenderTexture; sprite: Sprite }>();
   private readonly voiceEnvelopes = new Map<string, { fps: number; rms: number[] }>();
+  private voiceTracks: Map<string, LipSyncTrackData> = new Map();
   private readonly backgroundTextures = new Map<string, Texture>();
   private backgroundAssetById = new Map<string, ResolvedBackgroundAsset>();
   private currentBackgroundId = '';
@@ -528,6 +531,7 @@ export class StoryPlayer implements RenderDriver {
     this.effects.reset();
     this.camera.reset(0);
     this.live2d.clear();
+    this.voiceTracks = new Map();
     this.cast.clear();
     this.clearFadeComposites();
     this.characterLayer.removeChildren();
@@ -621,6 +625,21 @@ export class StoryPlayer implements RenderDriver {
     this.overlay.hideTelop();
     this.overlay.setFlashbackLetterbox(false);
     this.overlay.clearEmotionIcon();
+
+    // Fetch the precomputed 60 Hz lip-sync track table ONCE per story over the
+    // loopback asset server (never via multi-MB `cdp.eval` JSON literals).
+    const tracksUrl = this.initOptions?.lipSyncTracksUrl;
+    if (typeof tracksUrl === 'string' && tracksUrl.length > 0) {
+      try {
+        const res = await fetch(tracksUrl);
+        if (res.ok) {
+          const data = (await res.json()) as Record<string, LipSyncTrackData> | null;
+          if (data !== null && typeof data === 'object') this.setVoiceTracks(data);
+        }
+      } catch {
+        // Unreachable track table -> legacy envelope / procedural fallback below.
+      }
+    }
 
     this.enterBeat(0);
     this.updateVisuals(this.clock.nowMs);
@@ -802,8 +821,9 @@ export class StoryPlayer implements RenderDriver {
         for (const id of this.currentSpeakerIds.length > 0
           ? this.currentSpeakerIds
           : [this.currentSpeakerId]) {
-          if (id > 0) this.live2d.setLipSync(id, beat.lipSyncMode, 0);
+          if (id > 0 && id !== DUO_SPEAKER_ID) this.setActorMouth(id, beat.lipSyncMode, 0, false);
         }
+        this.clearInactiveMouths();
         break;
       case 'titleCard':
       case 'choice':
@@ -885,8 +905,11 @@ export class StoryPlayer implements RenderDriver {
       }
     }
     for (const id of this.currentSpeakerIds) {
-      this.live2d.setLipSync(id, beat.lipSyncMode, 0);
+      if (id > 0 && id !== DUO_SPEAKER_ID) {
+        this.setActorMouth(id, beat.lipSyncMode, 0, beat.lipSyncMode === 2);
+      }
     }
+    this.clearInactiveMouths(new Set(this.currentSpeakerIds));
 
     this.refreshStageLayout();
 
@@ -1391,31 +1414,64 @@ export class StoryPlayer implements RenderDriver {
     const beat = story?.beats[this.beatIndex];
     const elapsedMs = this.beatElapsedMs();
 
-    if (beat?.kind === 'say' && this.dialogueVisible) {
-      const visibleChars = typewriterVisibleChars(
-        beat.body.length,
-        elapsedMs,
-        TIMINGS_MS.typewriterDefaultMsPerChar,
-      );
-      this.lastRenderedTypewriterChars = visibleChars;
-      this.overlay.setTypewriterChars(visibleChars);
-      const waiting = visibleChars >= beat.body.length;
+    if (beat?.kind === 'say') {
+      let waiting = false;
+      if (this.dialogueVisible) {
+        const visibleChars = typewriterVisibleChars(
+          beat.body.length,
+          elapsedMs,
+          TIMINGS_MS.typewriterDefaultMsPerChar,
+        );
+        this.lastRenderedTypewriterChars = visibleChars;
+        this.overlay.setTypewriterChars(visibleChars);
+        waiting = visibleChars >= beat.body.length;
+      }
+
+      // Lip-sync is NOT gated on `dialogueVisible` (monologue / hidden window
+      // still voice); it IS a pure stateless function of `(beatFrame, track)` so
+      // sequential stepping and `stepFrames` fast-forward match bit-exactly.
+      const activeIds = new Set<number>();
       const speakerIds =
         this.currentSpeakerIds.length > 0 ? this.currentSpeakerIds : [this.currentSpeakerId];
-      const env = this.voiceEnvelopes.get(beat.id);
       for (const id of speakerIds) {
-        if (id <= 0) continue;
-        let rms = 0;
-        if (beat.lipSyncMode === 1) {
-          if (env !== undefined && env.fps > 0 && env.rms.length > 0) {
-            const idx = Math.floor((elapsedMs / 1000) * env.fps);
-            rms = idx >= 0 && idx < env.rms.length ? (env.rms[idx] ?? 0) : 0;
-          } else if (!waiting) {
-            rms = pseudoLipSyncRms(nowMs, beat.speakerId || id);
-          }
+        if (id <= 0 || id === DUO_SPEAKER_ID) continue;
+        activeIds.add(id);
+        if (beat.lipSyncMode === 2) {
+          // Internal monologue: voice plays, mouth stays explicitly shut (value 0).
+          this.setActorMouth(id, 2, 0, true);
+          continue;
         }
-        this.live2d.setLipSync(id, beat.lipSyncMode, mouthOpenValue(beat.lipSyncMode, rms));
+        if (beat.lipSyncMode !== 1) {
+          this.setActorMouth(id, beat.lipSyncMode, 0, false);
+          continue;
+        }
+        const track = this.voiceTracks?.get(beat.id);
+        if (track !== undefined) {
+          const v = sampleLipSyncTrackAtStep(track, this.beatFrame);
+          this.setActorMouth(id, 1, v === null ? 0 : mouthOpenValue(1, v), v !== null);
+          continue;
+        }
+        const env = this.voiceEnvelopes?.get(beat.id);
+        if (env !== undefined && env.fps > 0 && env.rms.length > 0) {
+          const idx = Math.floor((this.beatFrame * env.fps) / 60);
+          if (idx >= 0 && idx < env.rms.length) {
+            this.setActorMouth(id, 1, mouthOpenValue(1, env.rms[idx] ?? 0), true);
+          } else {
+            this.setActorMouth(id, 1, 0, false);
+          }
+          continue;
+        }
+        if (!waiting) {
+          const seed =
+            beat.speakerId > 0 && beat.speakerId !== DUO_SPEAKER_ID ? beat.speakerId : id;
+          this.setActorMouth(id, 1, mouthOpenValue(1, pseudoLipSyncRms(nowMs, seed)), true);
+        } else {
+          this.setActorMouth(id, 1, 0, false);
+        }
       }
+      this.clearInactiveMouths(activeIds);
+    } else {
+      this.clearInactiveMouths();
     }
 
     if (beat?.kind === 'telop') {
@@ -1826,6 +1882,37 @@ export class StoryPlayer implements RenderDriver {
     this.voiceEnvelopes.clear();
     for (const [beatId, env] of Object.entries(envelopes)) {
       this.voiceEnvelopes.set(beatId, env);
+    }
+  }
+
+  /** Register precomputed 60 Hz lip-sync tracks keyed by `say` beat id. */
+  setVoiceTracks(tracks: Record<string, LipSyncTrackData>): void {
+    const next = new Map<string, LipSyncTrackData>();
+    for (const [beatId, track] of Object.entries(tracks)) {
+      if (track !== null && typeof track === 'object' && Array.isArray(track.values)) {
+        next.set(beatId, track);
+      }
+    }
+    this.voiceTracks = next;
+  }
+
+  private setActorMouth(id: number, mode: LipSyncMode, value: number, active: boolean): void {
+    this.live2d.setLipSync(id, mode, value, active);
+    const actor = this.live2d.get(id);
+    if (actor !== undefined) {
+      actor.lipSyncMode = mode;
+      actor.rms = value;
+      actor.mouthActive = active;
+    }
+  }
+
+  private clearInactiveMouths(activeIds?: ReadonlySet<number>): void {
+    for (const actor of this.live2d.list()) {
+      if (activeIds !== undefined && activeIds.has(actor.characterId)) continue;
+      if (actor.mouthActive !== true) continue;
+      actor.mouthActive = false;
+      actor.rms = 0;
+      this.live2d.setLipSync(actor.characterId, actor.lipSyncMode, 0, false);
     }
   }
 

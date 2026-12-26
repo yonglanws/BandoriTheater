@@ -104,6 +104,15 @@ export interface LipSyncEnvelope {
   values: number[];
 }
 
+/** Precomputed 60 Hz mouth-opening track (`compute_lip_sync_track_from_file`). */
+export interface LipSyncTrackData {
+  readonly values: readonly number[];
+  /** Frame interval in ms (`1000 / 60`). */
+  readonly frameMs: number;
+  /** 60 Hz frame index from which the mouth is fully released (all values >= index are 0). */
+  readonly releaseStep: number;
+}
+
 /**
  * NAPI-RS addon surface — camelCase, async `AsyncTask` methods return Promises.
  *
@@ -126,6 +135,8 @@ export interface BandoriNativeAddon {
   computeLipSyncFromPcm(pcm: Uint8Array, sampleRate: number, fps: number): number[];
   computeLipSyncFromFile(path: string, fps: number): number[];
   computeLipSyncFromBytes(bytes: Uint8Array, ext: string, fps: number): number[];
+  /** Returns JSON string `{ values, frameMs, releaseStep }` (`LipSyncTrackData`). */
+  computeLipSyncTrackFromFile(path: string): string;
   /** Returns a `sessionHandle` (defaults `crf = 30`, `dedup = true`). */
   openPipeSession(optsJson: string): number;
   writePipeFrameAsync(handle: number, frame: Uint8Array, repeatCount?: number): Promise<number>;
@@ -156,6 +167,7 @@ export const REQUIRED_NAPI_EXPORTS = [
   'computeLipSyncFromPcm',
   'computeLipSyncFromFile',
   'computeLipSyncFromBytes',
+  'computeLipSyncTrackFromFile',
   'openPipeSession',
   'writePipeFrameAsync',
   'repeatPipeFrameAsync',

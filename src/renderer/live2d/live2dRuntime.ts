@@ -336,7 +336,8 @@ export interface Live2dActorState {
   readonly seed: number;
   lipSyncMode: LipSyncMode;
   rms: number;
-  smoothedMouth: number;
+  /** When true, `beforeModelUpdate` writes the mouth param directly (no 2nd EMA); otherwise mouth is left to `.mtn`/expressions. */
+  mouthActive: boolean;
   baseX: number;
   baseY: number;
   baseScale: number;
@@ -749,22 +750,6 @@ export class Live2dStageRuntime {
           const nowMs = live2dVirtualNowMs;
           const blink = sampleBlink(nowMs, live.seed);
           const breathing = sampleBreathing(nowMs, live.seed);
-          const targetMouth = mouthOpenValue(live.lipSyncMode, live.rms);
-          if (live.lipSyncMode !== 1) {
-            live.smoothedMouth += (0 - live.smoothedMouth) * 0.45;
-            if (live.smoothedMouth < 0.004) live.smoothedMouth = 0;
-          } else {
-            const rate =
-              live.smoothedMouth < 0.1
-                ? 0.58
-                : Math.abs(targetMouth - live.smoothedMouth) < 0.1
-                  ? 0.24
-                  : targetMouth > live.smoothedMouth
-                    ? 0.48
-                    : 0.26;
-            live.smoothedMouth += (targetMouth - live.smoothedMouth) * rate;
-            if (targetMouth <= 0 && live.smoothedMouth < 0.004) live.smoothedMouth = 0;
-          }
           const eyeId = isC2 ? BLINK_PARAM_LEFT_C2 : BLINK_PARAM_LEFT_C4;
           const currentEye = getCoreParam(live.model, eyeId);
           // Do not fight or double-close eyes that `.mtn` keyframes already shut.
@@ -773,7 +758,16 @@ export class Live2dStageRuntime {
             setCoreParam(live.model, eyeId, eyeOpen);
             setCoreParam(live.model, isC2 ? BLINK_PARAM_RIGHT_C2 : BLINK_PARAM_RIGHT_C4, eyeOpen);
           }
-          setCoreParam(live.model, isC2 ? MOUTH_PARAM_C2 : MOUTH_PARAM_C4, live.smoothedMouth);
+          // Only touch the mouth while this actor's voice is actively driving it.
+          // Smoothing is precomputed in the 60 Hz track (stateless value); when
+          // `mouthActive === false` leave mouth curves to `.mtn` / expressions.
+          if (live.mouthActive === true) {
+            setCoreParam(
+              live.model,
+              isC2 ? MOUTH_PARAM_C2 : MOUTH_PARAM_C4,
+              mouthOpenValue(live.lipSyncMode, live.rms),
+            );
+          }
           setCoreParam(live.model, isC2 ? BREATH_PARAM_C2 : BREATH_PARAM_C4, breathing.paramBreath);
         });
       }
@@ -786,7 +780,7 @@ export class Live2dStageRuntime {
       seed: (asset.characterId * 2654435761) >>> 0,
       lipSyncMode: 1,
       rms: 0,
-      smoothedMouth: 0,
+      mouthActive: false,
       baseX: 0,
       baseY: 0,
       baseScale: this.loadOptions.baseScale ?? 1,
@@ -818,7 +812,7 @@ export class Live2dStageRuntime {
       seed: (characterId * 2654435761) >>> 0,
       lipSyncMode: 1,
       rms: 0,
-      smoothedMouth: 0,
+      mouthActive: false,
       baseX: 0,
       baseY: 0,
       baseScale: this.loadOptions.baseScale ?? 1,
@@ -922,11 +916,12 @@ export class Live2dStageRuntime {
   }
 
   /** Set per-actor lip-sync inputs (mode 2 keeps the mouth closed). */
-  setLipSync(characterId: number, mode: LipSyncMode, rms: number): void {
+  setLipSync(characterId: number, mode: LipSyncMode, rms: number, mouthActive?: boolean): void {
     const actor = this.actors.get(characterId);
     if (actor === undefined) return;
     actor.lipSyncMode = mode;
     actor.rms = rms;
+    if (mouthActive !== undefined) actor.mouthActive = mouthActive;
   }
 
   /**
@@ -1015,7 +1010,9 @@ export class Live2dStageRuntime {
         const isC2 = actor.runtime === 'cubism2';
         setCoreParam(actor.model, isC2 ? BLINK_PARAM_LEFT_C2 : BLINK_PARAM_LEFT_C4, eyeOpen);
         setCoreParam(actor.model, isC2 ? BLINK_PARAM_RIGHT_C2 : BLINK_PARAM_RIGHT_C4, eyeOpen);
-        setCoreParam(actor.model, isC2 ? MOUTH_PARAM_C2 : MOUTH_PARAM_C4, mouth);
+        if (actor.mouthActive === true) {
+          setCoreParam(actor.model, isC2 ? MOUTH_PARAM_C2 : MOUTH_PARAM_C4, mouth);
+        }
         setCoreParam(actor.model, isC2 ? BREATH_PARAM_C2 : BREATH_PARAM_C4, breathing.paramBreath);
       }
       if (actor.placeholder) {

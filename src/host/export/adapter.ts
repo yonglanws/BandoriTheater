@@ -45,6 +45,11 @@ import { isPathInside, toPosixPath } from '../../common/pathUtils.js';
 import type { ExportAdapterContext, ExportBridgeAdapter } from '../main.js';
 import { AssetCache, BestdoriClient, loadCatalog } from '../assets/index.js';
 import { DirectChromiumBrowser } from '../pool/chromiumLauncher.js';
+import {
+  evaluateMemoryGuardrail,
+  isMemoryGuardrailSatisfied,
+  type MemoryGuardrailSnapshot,
+} from '../pool/renderPool.js';
 import { TtsClient, type OneshotBangRegistry, type TtsVoiceProfile } from '../tts/index.js';
 import {
   backendPixelFormat,
@@ -595,6 +600,54 @@ export function computeRenderableSegments(
   return out;
 }
 
+/** Hard per-job segment concurrency ceiling for single-task tab/ffmpeg fan-out. */
+export const MAX_SINGLE_JOB_SEGMENT_JOBS = 4;
+
+/** Clamp configured `exportJobs` into `[1, hardCap]` (`min(exportJobs, 4)` by default). */
+export function resolveSegmentJobBudget(
+  exportJobs: number,
+  hardCap: number = MAX_SINGLE_JOB_SEGMENT_JOBS,
+): number {
+  const cap = Number.isFinite(hardCap)
+    ? Math.max(1, Math.floor(hardCap))
+    : MAX_SINGLE_JOB_SEGMENT_JOBS;
+  if (!Number.isFinite(exportJobs)) return 1;
+  return Math.max(1, Math.min(Math.floor(exportJobs), cap));
+}
+
+/**
+ * Order-preserving bounded `Promise.allSettled`: at most `concurrency` workers
+ * in flight at once, every item still settles, output order matches input order.
+ */
+export async function runBoundedAllSettled<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<Array<PromiseSettledResult<R>>> {
+  const list = [...items];
+  const results: Array<PromiseSettledResult<R>> = new Array<PromiseSettledResult<R>>(list.length);
+  if (list.length === 0) return results;
+  const limit = Math.max(1, Math.min(list.length, Math.floor(concurrency) || 1));
+  let nextIndex = 0;
+
+  const runWorker = async (): Promise<void> => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= list.length) return;
+      const item = list[index]!;
+      try {
+        results[index] = { status: 'fulfilled', value: await worker(item, index) };
+      } catch (reason) {
+        results[index] = { status: 'rejected', reason };
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: limit }, () => runWorker()));
+  return results;
+}
+
 /** Kill a child (process tree on Windows) and wait (bounded) until it releases file handles on its exit. */
 async function stopChild(
   proc: ChildProcess | null,
@@ -802,6 +855,8 @@ export interface ExportBridgeAdapterDeps {
   readonly mkdtemp?: (prefix: string) => Promise<string>;
   /** Timeout budget per external audio/mux ffmpeg command (default 10 min). */
   readonly ffmpegCommandTimeoutMs?: number;
+  /** Injectable memory snapshot probe for the parallel segment memory guardrail (tests). */
+  readonly memoryProbe?: () => MemoryGuardrailSnapshot;
 }
 
 function resolveDefaultSdkUrl(config: BandoriConfig, cwd: string, cacheRoot: string): string {
@@ -974,580 +1029,699 @@ export async function createExportBridgeAdapter(
   const sdkUrl = resolveDefaultSdkUrl(config, cwd, cacheRoot);
   const fontUrl = resolveDefaultFontUrl(config, cwd, cacheRoot);
 
-  return {
-    mode,
-    available: rustAvailable,
-    ...(rustVersion === undefined ? {} : { version: rustVersion }),
-    async execute(request, execCtx) {
-      const { jobId, signal, report } = execCtx;
-      const startedMs = Date.now();
-      const warnings: string[] = [];
-      const phaseTimings: Record<string, number> = {};
-      const video = mergeVideoConfig(config.video, request.video);
-      const ffmpegInfo = resolveFfmpeg({
-        env:
-          video.ffmpegPath.trim() === ''
-            ? process.env
-            : { ...process.env, BANDORI_FFMPEG_PATH: video.ffmpegPath.trim() },
+  let activeTasks = 0;
+  let completedSinceBrowserRestart = 0;
+  let restartPending = false;
+
+  const maybeRecycleBrowser = async (): Promise<void> => {
+    const rawEvery = Number(config.render.browserRecycleExports);
+    const recycleEvery = Number.isFinite(rawEvery) && rawEvery > 0 ? Math.floor(rawEvery) : 0;
+    if (recycleEvery > 0 && completedSinceBrowserRestart >= recycleEvery) restartPending = true;
+    if (!restartPending || activeTasks !== 0) return;
+    await withBrowserLock(async () => {
+      // Re-check inside lock: a new execute() may have started while we queued.
+      if (activeTasks !== 0 || !restartPending) return;
+      const target = browser;
+      browser = null;
+      completedSinceBrowserRestart = 0;
+      restartPending = false;
+      if (target !== null) await target.close().catch(() => undefined);
+    });
+  };
+
+  const runExportJob: ExportBridgeAdapter['execute'] = async (request, execCtx) => {
+    const { jobId, signal, report } = execCtx;
+    const startedMs = Date.now();
+    const warnings: string[] = [];
+    const phaseTimings: Record<string, number> = {};
+    const video = mergeVideoConfig(config.video, request.video);
+    const ffmpegInfo = resolveFfmpeg({
+      env:
+        video.ffmpegPath.trim() === ''
+          ? process.env
+          : { ...process.env, BANDORI_FFMPEG_PATH: video.ffmpegPath.trim() },
+    });
+    if (ffmpegInfo === null) {
+      throw new Error('FFmpeg binary not found: set BANDORI_FFMPEG_PATH or install ffmpeg on PATH');
+    }
+
+    const warn = (message: string, code?: string): void => {
+      warnings.push(message);
+      report({ type: 'warning', message, ...(code === undefined ? {} : { code }) });
+    };
+
+    const stem = safeFileStem(jobId);
+    await fs.mkdir(outputDir, { recursive: true });
+    // All intermediate video/mux/segment/concat/TTS files live in a private
+    // per-job temp dir outside `outputDir` and are removed as one unit in
+    // `finally` after every child process has been stopped.
+    const jobTempDir = await makeJobTempDir(path.join(os.tmpdir(), `bandori-export-${stem}-`));
+    const finalMp4Name = `${stem}.mp4`;
+    const finalMp4Path = path.join(outputDir, finalMp4Name);
+    const diagName = `${stem}.diagnostics.json`;
+    const diagPath = path.join(outputDir, diagName);
+    const tempVideoPath = path.join(jobTempDir, `${stem}-video.mp4`);
+    const tempMuxPath = path.join(jobTempDir, `${stem}-mux.mp4`);
+    const segDir = path.join(jobTempDir, 'segments');
+    const tempFiles: string[] = [tempVideoPath, tempMuxPath];
+
+    const story: StoryScript = structuredClone(request.story);
+    let cdp: PageCdpClient | null = null;
+    let targetId: string | null = null;
+    let ffProc: ChildProcess | null = null;
+    let ffExitPromise: Promise<void> | null = null;
+    let tracksCleanup: { srv: StaticServer; key: string } | null = null;
+
+    try {
+      // ---- Phase 1: materialize referenced Bestdori assets --------------
+      const tAssets = Date.now();
+      report({
+        type: 'phase',
+        phase: 'assets',
+        message: 'Fetching Live2D, backgrounds, and audio',
       });
-      if (ffmpegInfo === null) {
-        throw new Error(
-          'FFmpeg binary not found: set BANDORI_FFMPEG_PATH or install ffmpeg on PATH',
-        );
+      throwIfAborted(signal);
+
+      const catalog = await loadCatalog(catalogDir).catch(() => ({
+        bands: [],
+        characters: [],
+        outfits: [],
+        backgrounds: [],
+        bgm: [],
+        se: [],
+        summary: {
+          counts: {
+            bands: 0,
+            characters: 0,
+            outfits: 0,
+            backgrounds: 0,
+            bgm: 0,
+            se: 0,
+            models: 0,
+          },
+          regions: [],
+          lastSyncedAt: null,
+        },
+      }));
+
+      const characters: Record<string, ResolvedCharacterAsset> = {};
+      for (const actor of story.appearCharacters) {
+        throwIfAborted(signal);
+        try {
+          const bundle = await assetCache.ensureLive2dBundle(actor.costumeType, {
+            characterId: actor.characterId,
+            signal,
+          });
+          characters[String(actor.characterId)] = {
+            characterId: actor.characterId,
+            costumeType: actor.costumeType,
+            bundleKey: actor.costumeType,
+            runtime: 'cubism2',
+            modelJsonUrl: cacheUrlFor(cacheRoot, bundle.modelJsonAbsolutePath),
+            textureUrls: [],
+            motionNames: [...bundle.manifest.motions],
+            expressionNames: [...bundle.manifest.expressions],
+            idleExpressionName: 'default',
+            ...(actor.displayName === undefined ? {} : { displayName: actor.displayName }),
+            ...(actor.accentColor === undefined ? {} : { accentColor: actor.accentColor }),
+          };
+        } catch (error) {
+          throwIfAborted(signal);
+          warn(
+            `Live2D bundle unavailable for ${actor.costumeType}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            'asset_missing',
+          );
+        }
       }
 
-      const warn = (message: string, code?: string): void => {
-        warnings.push(message);
-        report({ type: 'warning', message, ...(code === undefined ? {} : { code }) });
-      };
-
-      const stem = safeFileStem(jobId);
-      await fs.mkdir(outputDir, { recursive: true });
-      // All intermediate video/mux/segment/concat/TTS files live in a private
-      // per-job temp dir outside `outputDir` and are removed as one unit in
-      // `finally` after every child process has been stopped.
-      const jobTempDir = await makeJobTempDir(path.join(os.tmpdir(), `bandori-export-${stem}-`));
-      const finalMp4Name = `${stem}.mp4`;
-      const finalMp4Path = path.join(outputDir, finalMp4Name);
-      const diagName = `${stem}.diagnostics.json`;
-      const diagPath = path.join(outputDir, diagName);
-      const tempVideoPath = path.join(jobTempDir, `${stem}-video.mp4`);
-      const tempMuxPath = path.join(jobTempDir, `${stem}-mux.mp4`);
-      const segDir = path.join(jobTempDir, 'segments');
-      const tempFiles: string[] = [tempVideoPath, tempMuxPath];
-
-      const story: StoryScript = structuredClone(request.story);
-      let cdp: PageCdpClient | null = null;
-      let targetId: string | null = null;
-      let ffProc: ChildProcess | null = null;
-      let ffExitPromise: Promise<void> | null = null;
-      let tracksCleanup: { srv: StaticServer; key: string } | null = null;
-
-      try {
-        // ---- Phase 1: materialize referenced Bestdori assets --------------
-        const tAssets = Date.now();
-        report({
-          type: 'phase',
-          phase: 'assets',
-          message: 'Fetching Live2D, backgrounds, and audio',
-        });
+      const bgIds = new Set<string>([story.initial.bgId]);
+      for (const beat of story.beats) {
+        if (beat.kind === 'effect' && beat.effectType === 7) {
+          const nextBg = (beat.stringValSub || beat.stringVal).trim();
+          if (nextBg.length > 0) bgIds.add(nextBg);
+        }
+      }
+      const backgrounds: Record<string, ResolvedBackgroundAsset> = {};
+      for (const bgId of bgIds) {
         throwIfAborted(signal);
-
-        const catalog = await loadCatalog(catalogDir).catch(() => ({
-          bands: [],
-          characters: [],
-          outfits: [],
-          backgrounds: [],
-          bgm: [],
-          se: [],
-          summary: {
-            counts: {
-              bands: 0,
-              characters: 0,
-              outfits: 0,
-              backgrounds: 0,
-              bgm: 0,
-              se: 0,
-              models: 0,
-            },
-            regions: [],
-            lastSyncedAt: null,
-          },
-        }));
-
-        const characters: Record<string, ResolvedCharacterAsset> = {};
-        for (const actor of story.appearCharacters) {
+        try {
+          const asset = await assetCache.ensureBackground(bgId, { signal });
+          const meta = catalog.backgrounds.find((entry) => entry.bgId === bgId);
+          backgrounds[bgId] = {
+            bgId,
+            bundleKey: meta?.bundleKey ?? asset.localPath.split('/').slice(0, 2).join('/'),
+            imageUrl: cacheUrlFor(cacheRoot, asset.absolutePath),
+            width: 1024,
+            height: 1024,
+            anamorphic: true,
+            displayAspectRatio: video.backgroundDisplayAspect,
+          };
+        } catch (error) {
           throwIfAborted(signal);
+          warn(
+            `Background unavailable for ${bgId}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            'asset_missing',
+          );
+        }
+      }
+
+      const bgmIds = new Set<string>();
+      if (!isSilenceBgm(story.initial.bgm) && story.initial.bgm) {
+        bgmIds.add(story.initial.bgm);
+      }
+      for (const beat of story.beats) {
+        if (
+          beat.kind === 'sound' &&
+          beat.channel === 'bgm' &&
+          !isSilenceBgm(beat.bgm) &&
+          beat.bgm
+        ) {
+          bgmIds.add(beat.bgm);
+        }
+      }
+      const bgmPaths = new Map<string, string>();
+      const bgmAssets: Record<string, ResolvedAudioAsset> = {};
+      for (const bgmId of bgmIds) {
+        throwIfAborted(signal);
+        try {
+          const meta = catalog.bgm.find((entry) => entry.id.toLowerCase() === bgmId.toLowerCase());
+          const bundlePath = meta?.bundlePath ?? `sound/scenario/bgm/${bgmId.toLowerCase()}`;
+          let fileName = meta?.fileName ?? `${bgmId}.mp3`;
+          let asset;
           try {
-            const bundle = await assetCache.ensureLive2dBundle(actor.costumeType, {
-              characterId: actor.characterId,
+            asset = await assetCache.ensureBgm({ key: bgmId, bundlePath, fileName }, { signal });
+          } catch {
+            const resolved = await assetCache.resolveBgmFileName(bgmId, bundlePath, { signal });
+            fileName = resolved.fileName;
+            asset = await assetCache.ensureBgm({ key: bgmId, bundlePath, fileName }, { signal });
+          }
+          bgmPaths.set(bgmId.toLowerCase(), asset.absolutePath);
+          bgmAssets[bgmId] = { id: bgmId, url: cacheUrlFor(cacheRoot, asset.absolutePath) };
+        } catch (error) {
+          throwIfAborted(signal);
+          warn(
+            `BGM unavailable for ${bgmId}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            'asset_missing',
+          );
+        }
+      }
+
+      const seKeys = new Set<string>();
+      for (const beat of story.beats) {
+        if (beat.kind === 'sound' && beat.channel === 'se' && beat.seBundleName && beat.se) {
+          seKeys.add(`${beat.seBundleName}:${beat.se}`);
+        } else if (beat.kind === 'say' && beat.inlineSound !== undefined) {
+          seKeys.add(`${beat.inlineSound.seBundleName}:${beat.inlineSound.se}`);
+        }
+      }
+      const sePaths = new Map<string, string>();
+      const seAssets: Record<string, ResolvedAudioAsset> = {};
+      for (const seKey of seKeys) {
+        throwIfAborted(signal);
+        const sep = seKey.indexOf(':');
+        const seBundleName = seKey.slice(0, sep);
+        const seName = seKey.slice(sep + 1);
+        try {
+          const asset = await assetCache.ensureSe({ seBundleName, seName }, { signal });
+          sePaths.set(seKey, asset.absolutePath);
+          seAssets[seKey] = { id: seKey, url: cacheUrlFor(cacheRoot, asset.absolutePath) };
+        } catch (error) {
+          throwIfAborted(signal);
+          warn(
+            `SE unavailable for ${seKey}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            'asset_missing',
+          );
+        }
+      }
+      phaseTimings['assetsMs'] = Date.now() - tAssets;
+
+      // ---- Phase 2: optional TTS synthesis + RMS envelopes --------------
+      const tTts = Date.now();
+      const lipSyncTracks: Record<string, LipSyncTrackData> = Object.create(null) as Record<
+        string,
+        LipSyncTrackData
+      >;
+      const voiceWavs = new Map<string, { path: string; durationSec: number; volume: number }>();
+      let ttsUnconfiguredVoiceLines = 0;
+      let ttsUnconfiguredVoiceCharacterIds: number[] = [];
+      const ttsUntranslatedBeatIds: string[] = [];
+      let ttsSkippedNonVerbalLines = 0;
+      if (tts.enabled) {
+        report({ type: 'phase', phase: 'tts', message: 'Synthesizing voice lines' });
+        // Deterministic TTS preflight: classify untranslated (empty `textOverride`
+        // on speakable text), non-verbal (punctuation-only body), and unconfigured
+        // voice lines BEFORE synthesis so silent drops are never invisible.
+        const plannedTts: Array<{
+          beat: SayBeat;
+          profile: TtsVoiceProfile;
+          spokenText: string;
+        }> = [];
+        const unconfiguredCounts = new Map<number, number>();
+        for (const beat of story.beats) {
+          if (beat.kind !== 'say') continue;
+          // Keep existing mode-2 and speakerId >= 900_000 skip semantics unchanged.
+          if (beat.lipSyncMode === 0 || beat.speakerId <= 0 || beat.speakerId >= 900_000) {
+            continue;
+          }
+          const spokenText = (beat.voice?.textOverride ?? '').trim();
+          if (spokenText.length === 0) {
+            if (/[\p{L}\p{N}]/u.test(beat.body)) {
+              ttsUntranslatedBeatIds.push(beat.id);
+              warn(
+                `TTS untranslated textOverride missing for beat ${beat.id} (speaker ${beat.speakerId}); skipped synthesis rather than dropping silently`,
+                'tts_untranslated',
+              );
+            } else {
+              ttsSkippedNonVerbalLines += 1;
+            }
+            continue;
+          }
+          const profile: TtsVoiceProfile | undefined =
+            oneshotRegistry?.resolveVoice(beat.speakerId) ?? tts.voiceFor(beat.speakerId);
+          if (profile === undefined) {
+            unconfiguredCounts.set(
+              beat.speakerId,
+              (unconfiguredCounts.get(beat.speakerId) ?? 0) + 1,
+            );
+            ttsUnconfiguredVoiceLines += 1;
+            continue;
+          }
+          plannedTts.push({ beat, profile, spokenText });
+        }
+        ttsUnconfiguredVoiceCharacterIds = [...unconfiguredCounts.keys()].sort((a, b) => a - b);
+        if (ttsUnconfiguredVoiceCharacterIds.length > 0) {
+          const detailParts = ttsUnconfiguredVoiceCharacterIds
+            .slice(0, 5)
+            .map((id) => {
+              const name = getCharacterProfile(id)?.name.en ?? `character ${id}`;
+              return `${name}(#${id}): ${unconfiguredCounts.get(id) ?? 0} line(s)`;
+            })
+            .join('; ');
+          const summaryMsg =
+            `TTS unconfigured voice for ${ttsUnconfiguredVoiceCharacterIds.length} character(s), ` +
+            `${ttsUnconfiguredVoiceLines} line(s) skipped (configure one-shot persona_storage or tts.voices): ${detailParts}`;
+          warn(summaryMsg, 'tts_unconfigured_voice');
+          logger.warn(`[export] ${summaryMsg}`);
+        }
+
+        let cursor = 0;
+        const workerCount = Math.max(1, tts.effectiveConcurrency);
+        const runWorker = async (): Promise<void> => {
+          while (cursor < plannedTts.length) {
+            throwIfAborted(signal);
+            const idx = cursor++;
+            const planned = plannedTts[idx];
+            if (planned === undefined) continue;
+            const { beat, profile, spokenText } = planned;
+            const res = await tts.synthesize({
+              lineId: beat.id,
+              characterId: beat.speakerId,
+              text: spokenText,
+              caption: beat.voice?.ttsCaption,
+              speed: beat.voice?.ttsSpeed,
+              specialScene: beat.voice?.ttsSpecialScene,
+              voice: profile,
+              lipSyncMode: beat.lipSyncMode,
               signal,
             });
-            characters[String(actor.characterId)] = {
-              characterId: actor.characterId,
-              costumeType: actor.costumeType,
-              bundleKey: actor.costumeType,
-              runtime: 'cubism2',
-              modelJsonUrl: cacheUrlFor(cacheRoot, bundle.modelJsonAbsolutePath),
-              textureUrls: [],
-              motionNames: [...bundle.manifest.motions],
-              expressionNames: [...bundle.manifest.expressions],
-              idleExpressionName: 'default',
-              ...(actor.displayName === undefined ? {} : { displayName: actor.displayName }),
-              ...(actor.accentColor === undefined ? {} : { accentColor: actor.accentColor }),
-            };
-          } catch (error) {
             throwIfAborted(signal);
-            warn(
-              `Live2D bundle unavailable for ${actor.costumeType}: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-              'asset_missing',
-            );
-          }
-        }
-
-        const bgIds = new Set<string>([story.initial.bgId]);
-        for (const beat of story.beats) {
-          if (beat.kind === 'effect' && beat.effectType === 7) {
-            const nextBg = (beat.stringValSub || beat.stringVal).trim();
-            if (nextBg.length > 0) bgIds.add(nextBg);
-          }
-        }
-        const backgrounds: Record<string, ResolvedBackgroundAsset> = {};
-        for (const bgId of bgIds) {
-          throwIfAborted(signal);
-          try {
-            const asset = await assetCache.ensureBackground(bgId, { signal });
-            const meta = catalog.backgrounds.find((entry) => entry.bgId === bgId);
-            backgrounds[bgId] = {
-              bgId,
-              bundleKey: meta?.bundleKey ?? asset.localPath.split('/').slice(0, 2).join('/'),
-              imageUrl: cacheUrlFor(cacheRoot, asset.absolutePath),
-              width: 1024,
-              height: 1024,
-              anamorphic: true,
-              displayAspectRatio: video.backgroundDisplayAspect,
-            };
-          } catch (error) {
-            throwIfAborted(signal);
-            warn(
-              `Background unavailable for ${bgId}: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-              'asset_missing',
-            );
-          }
-        }
-
-        const bgmIds = new Set<string>();
-        if (!isSilenceBgm(story.initial.bgm) && story.initial.bgm) {
-          bgmIds.add(story.initial.bgm);
-        }
-        for (const beat of story.beats) {
-          if (
-            beat.kind === 'sound' &&
-            beat.channel === 'bgm' &&
-            !isSilenceBgm(beat.bgm) &&
-            beat.bgm
-          ) {
-            bgmIds.add(beat.bgm);
-          }
-        }
-        const bgmPaths = new Map<string, string>();
-        const bgmAssets: Record<string, ResolvedAudioAsset> = {};
-        for (const bgmId of bgmIds) {
-          throwIfAborted(signal);
-          try {
-            const meta = catalog.bgm.find(
-              (entry) => entry.id.toLowerCase() === bgmId.toLowerCase(),
-            );
-            const bundlePath = meta?.bundlePath ?? `sound/scenario/bgm/${bgmId.toLowerCase()}`;
-            let fileName = meta?.fileName ?? `${bgmId}.mp3`;
-            let asset;
-            try {
-              asset = await assetCache.ensureBgm({ key: bgmId, bundlePath, fileName }, { signal });
-            } catch {
-              const resolved = await assetCache.resolveBgmFileName(bgmId, bundlePath, { signal });
-              fileName = resolved.fileName;
-              asset = await assetCache.ensureBgm({ key: bgmId, bundlePath, fileName }, { signal });
-            }
-            bgmPaths.set(bgmId.toLowerCase(), asset.absolutePath);
-            bgmAssets[bgmId] = { id: bgmId, url: cacheUrlFor(cacheRoot, asset.absolutePath) };
-          } catch (error) {
-            throwIfAborted(signal);
-            warn(
-              `BGM unavailable for ${bgmId}: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-              'asset_missing',
-            );
-          }
-        }
-
-        const seKeys = new Set<string>();
-        for (const beat of story.beats) {
-          if (beat.kind === 'sound' && beat.channel === 'se' && beat.seBundleName && beat.se) {
-            seKeys.add(`${beat.seBundleName}:${beat.se}`);
-          } else if (beat.kind === 'say' && beat.inlineSound !== undefined) {
-            seKeys.add(`${beat.inlineSound.seBundleName}:${beat.inlineSound.se}`);
-          }
-        }
-        const sePaths = new Map<string, string>();
-        const seAssets: Record<string, ResolvedAudioAsset> = {};
-        for (const seKey of seKeys) {
-          throwIfAborted(signal);
-          const sep = seKey.indexOf(':');
-          const seBundleName = seKey.slice(0, sep);
-          const seName = seKey.slice(sep + 1);
-          try {
-            const asset = await assetCache.ensureSe({ seBundleName, seName }, { signal });
-            sePaths.set(seKey, asset.absolutePath);
-            seAssets[seKey] = { id: seKey, url: cacheUrlFor(cacheRoot, asset.absolutePath) };
-          } catch (error) {
-            throwIfAborted(signal);
-            warn(
-              `SE unavailable for ${seKey}: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-              'asset_missing',
-            );
-          }
-        }
-        phaseTimings['assetsMs'] = Date.now() - tAssets;
-
-        // ---- Phase 2: optional TTS synthesis + RMS envelopes --------------
-        const tTts = Date.now();
-        const lipSyncTracks: Record<string, LipSyncTrackData> = Object.create(null) as Record<
-          string,
-          LipSyncTrackData
-        >;
-        const voiceWavs = new Map<string, { path: string; durationSec: number; volume: number }>();
-        let ttsUnconfiguredVoiceLines = 0;
-        let ttsUnconfiguredVoiceCharacterIds: number[] = [];
-        const ttsUntranslatedBeatIds: string[] = [];
-        let ttsSkippedNonVerbalLines = 0;
-        if (tts.enabled) {
-          report({ type: 'phase', phase: 'tts', message: 'Synthesizing voice lines' });
-          // Deterministic TTS preflight: classify untranslated (empty `textOverride`
-          // on speakable text), non-verbal (punctuation-only body), and unconfigured
-          // voice lines BEFORE synthesis so silent drops are never invisible.
-          const plannedTts: Array<{
-            beat: SayBeat;
-            profile: TtsVoiceProfile;
-            spokenText: string;
-          }> = [];
-          const unconfiguredCounts = new Map<number, number>();
-          for (const beat of story.beats) {
-            if (beat.kind !== 'say') continue;
-            // Keep existing mode-2 and speakerId >= 900_000 skip semantics unchanged.
-            if (beat.lipSyncMode === 0 || beat.speakerId <= 0 || beat.speakerId >= 900_000) {
-              continue;
-            }
-            const spokenText = (beat.voice?.textOverride ?? '').trim();
-            if (spokenText.length === 0) {
-              if (/[\p{L}\p{N}]/u.test(beat.body)) {
-                ttsUntranslatedBeatIds.push(beat.id);
-                warn(
-                  `TTS untranslated textOverride missing for beat ${beat.id} (speaker ${beat.speakerId}); skipped synthesis rather than dropping silently`,
-                  'tts_untranslated',
-                );
-              } else {
-                ttsSkippedNonVerbalLines += 1;
+            if (res.silent) {
+              if (res.fallbackReason !== undefined && res.fallbackReason !== null) {
+                warn(`TTS silent for ${beat.id}: ${res.fallbackReason}`, 'tts_fallback');
               }
               continue;
             }
-            const profile: TtsVoiceProfile | undefined =
-              oneshotRegistry?.resolveVoice(beat.speakerId) ?? tts.voiceFor(beat.speakerId);
-            if (profile === undefined) {
-              unconfiguredCounts.set(
-                beat.speakerId,
-                (unconfiguredCounts.get(beat.speakerId) ?? 0) + 1,
-              );
-              ttsUnconfiguredVoiceLines += 1;
-              continue;
-            }
-            plannedTts.push({ beat, profile, spokenText });
-          }
-          ttsUnconfiguredVoiceCharacterIds = [...unconfiguredCounts.keys()].sort((a, b) => a - b);
-          if (ttsUnconfiguredVoiceCharacterIds.length > 0) {
-            const detailParts = ttsUnconfiguredVoiceCharacterIds
-              .slice(0, 5)
-              .map((id) => {
-                const name = getCharacterProfile(id)?.name.en ?? `character ${id}`;
-                return `${name}(#${id}): ${unconfiguredCounts.get(id) ?? 0} line(s)`;
-              })
-              .join('; ');
-            const summaryMsg =
-              `TTS unconfigured voice for ${ttsUnconfiguredVoiceCharacterIds.length} character(s), ` +
-              `${ttsUnconfiguredVoiceLines} line(s) skipped (configure one-shot persona_storage or tts.voices): ${detailParts}`;
-            warn(summaryMsg, 'tts_unconfigured_voice');
-            logger.warn(`[export] ${summaryMsg}`);
-          }
-
-          let cursor = 0;
-          const workerCount = Math.max(1, tts.effectiveConcurrency);
-          const runWorker = async (): Promise<void> => {
-            while (cursor < plannedTts.length) {
-              throwIfAborted(signal);
-              const idx = cursor++;
-              const planned = plannedTts[idx];
-              if (planned === undefined) continue;
-              const { beat, profile, spokenText } = planned;
-              const res = await tts.synthesize({
-                lineId: beat.id,
-                characterId: beat.speakerId,
-                text: spokenText,
-                caption: beat.voice?.ttsCaption,
-                speed: beat.voice?.ttsSpeed,
-                specialScene: beat.voice?.ttsSpecialScene,
-                voice: profile,
-                lipSyncMode: beat.lipSyncMode,
-                signal,
+            const idHash = createHash('sha256').update(beat.id).digest('hex').slice(0, 10);
+            const safePart = safeFileStem(beat.id).slice(0, 40) || 'line';
+            const wavPath = path.join(jobTempDir, `tts-${safePart}-${idHash}.wav`);
+            tempFiles.push(wavPath);
+            await fs.writeFile(wavPath, res.audio);
+            const env = parseWavEnvelopeFromBuffer(res.audio, video.fps);
+            if (env.durationSec > 0.05) {
+              let track: LipSyncTrackData | null = null;
+              if (rustExporter !== null && typeof rustExporter.lipSyncTrackFromWav === 'function') {
+                try {
+                  track = await rustExporter.lipSyncTrackFromWav(wavPath, { signal });
+                } catch {
+                  track = null;
+                }
+              }
+              if (track === null) {
+                const decoded = decodeWavToMonoSamples(res.audio);
+                if (decoded !== null && decoded.samples.length > 0) {
+                  track = buildLipSyncTrackFromMono(decoded.samples, decoded.sampleRate, 1);
+                }
+              }
+              if (track !== null) lipSyncTracks[beat.id] = track;
+              voiceWavs.set(beat.id, {
+                path: wavPath,
+                durationSec: env.durationSec,
+                volume: beat.voice?.volume ?? 1,
               });
-              throwIfAborted(signal);
-              if (res.silent) {
-                if (res.fallbackReason !== undefined && res.fallbackReason !== null) {
-                  warn(`TTS silent for ${beat.id}: ${res.fallbackReason}`, 'tts_fallback');
-                }
-                continue;
-              }
-              const idHash = createHash('sha256').update(beat.id).digest('hex').slice(0, 10);
-              const safePart = safeFileStem(beat.id).slice(0, 40) || 'line';
-              const wavPath = path.join(jobTempDir, `tts-${safePart}-${idHash}.wav`);
-              tempFiles.push(wavPath);
-              await fs.writeFile(wavPath, res.audio);
-              const env = parseWavEnvelopeFromBuffer(res.audio, video.fps);
-              if (env.durationSec > 0.05) {
-                let track: LipSyncTrackData | null = null;
-                if (
-                  rustExporter !== null &&
-                  typeof rustExporter.lipSyncTrackFromWav === 'function'
-                ) {
-                  try {
-                    track = await rustExporter.lipSyncTrackFromWav(wavPath, { signal });
-                  } catch {
-                    track = null;
-                  }
-                }
-                if (track === null) {
-                  const decoded = decodeWavToMonoSamples(res.audio);
-                  if (decoded !== null && decoded.samples.length > 0) {
-                    track = buildLipSyncTrackFromMono(decoded.samples, decoded.sampleRate, 1);
-                  }
-                }
-                if (track !== null) lipSyncTracks[beat.id] = track;
-                voiceWavs.set(beat.id, {
-                  path: wavPath,
-                  durationSec: env.durationSec,
-                  volume: beat.voice?.volume ?? 1,
-                });
-                const neededPad = Math.max(
-                  0.15,
-                  Number((env.durationSec + 0.38 - baseSayDurationSec(beat.body)).toFixed(3)),
-                );
-                beat.waitAfterSec = Math.max(beat.waitAfterSec ?? 0, neededPad);
-              }
+              const neededPad = Math.max(
+                0.15,
+                Number((env.durationSec + 0.38 - baseSayDurationSec(beat.body)).toFixed(3)),
+              );
+              beat.waitAfterSec = Math.max(beat.waitAfterSec ?? 0, neededPad);
             }
-          };
-          const ttsSettled = await Promise.allSettled(
-            Array.from({ length: workerCount }, () => runWorker()),
-          );
-          throwIfAborted(signal);
-          const ttsFailed = ttsSettled.find((r) => r.status === 'rejected');
-          if (ttsFailed !== undefined && ttsFailed.status === 'rejected') {
-            throw ttsFailed.reason;
           }
-        }
-        phaseTimings['ttsMs'] = Date.now() - tTts;
-
-        // ---- Phase 3: render frames in Direct Chromium -> FFmpeg pipe -----
-        const tRender = Date.now();
-        report({ type: 'phase', phase: 'rendering', message: 'Rendering frames in Chromium' });
+        };
+        const ttsSettled = await Promise.allSettled(
+          Array.from({ length: workerCount }, () => runWorker()),
+        );
         throwIfAborted(signal);
-
-        const srv = await ensureStaticServer();
-        let lipSyncTracksUrl: string | undefined;
-        if (Object.keys(lipSyncTracks).length > 0) {
-          const trackKey = createHash('sha256')
-            .update(`${jobTempDir}:${startedMs}:${Math.random()}`)
-            .digest('hex')
-            .slice(0, 24);
-          const trackPath = srv.serveJson(trackKey, lipSyncTracks);
-          lipSyncTracksUrl = `${srv.baseUrl}${trackPath}`;
-          tracksCleanup = { srv, key: trackKey };
+        const ttsFailed = ttsSettled.find((r) => r.status === 'rejected');
+        if (ttsFailed !== undefined && ttsFailed.status === 'rejected') {
+          throw ttsFailed.reason;
         }
-        const bridgeInitPayload = {
+      }
+      phaseTimings['ttsMs'] = Date.now() - tTts;
+
+      // ---- Phase 3: render frames in Direct Chromium -> FFmpeg pipe -----
+      const tRender = Date.now();
+      report({ type: 'phase', phase: 'rendering', message: 'Rendering frames in Chromium' });
+      throwIfAborted(signal);
+
+      const srv = await ensureStaticServer();
+      let lipSyncTracksUrl: string | undefined;
+      if (Object.keys(lipSyncTracks).length > 0) {
+        const trackKey = createHash('sha256')
+          .update(`${jobTempDir}:${startedMs}:${Math.random()}`)
+          .digest('hex')
+          .slice(0, 24);
+        const trackPath = srv.serveJson(trackKey, lipSyncTracks);
+        lipSyncTracksUrl = `${srv.baseUrl}${trackPath}`;
+        tracksCleanup = { srv, key: trackKey };
+      }
+      const bridgeInitPayload = {
+        width: video.width,
+        height: video.height,
+        fps: video.fps,
+        pboRingSize: config.render.pboRingSize,
+        cubism2SdkUrl: sdkUrl,
+        fontUrl,
+        bridgeToken: context.bridgeToken,
+        preferredPixelFormat: 'yuv420p',
+        ...(lipSyncTracksUrl === undefined ? {} : { lipSyncTracksUrl }),
+      };
+      const chrome = await ensureBrowser(video);
+      const pageUrl = `${srv.baseUrl}/?cubism2SdkUrl=${encodeURIComponent(sdkUrl)}`;
+      const newTargetUrl = `http://127.0.0.1:${chrome.port}/json/new?about%3Ablank`;
+      const targetResp = await devToolsFetch(newTargetUrl, { method: 'PUT', signal });
+      if (!targetResp.ok) {
+        throw new Error(`DevTools PUT /json/new failed with HTTP ${targetResp.status}`);
+      }
+      const target = (await targetResp.json()) as { id?: string; webSocketDebuggerUrl?: string };
+      if (!target.id || !target.webSocketDebuggerUrl) {
+        throw new Error('DevTools /json/new did not return webSocketDebuggerUrl');
+      }
+      targetId = target.id;
+
+      cdp = makeCdpClient(target.webSocketDebuggerUrl);
+      await cdp.open({ signal });
+      await cdp.send('Runtime.enable', {}, { signal });
+      await cdp.send(
+        'Emulation.setDeviceMetricsOverride',
+        {
           width: video.width,
           height: video.height,
-          fps: video.fps,
-          pboRingSize: config.render.pboRingSize,
-          cubism2SdkUrl: sdkUrl,
-          fontUrl,
-          bridgeToken: context.bridgeToken,
-          preferredPixelFormat: 'yuv420p',
-          ...(lipSyncTracksUrl === undefined ? {} : { lipSyncTracksUrl }),
-        };
-        const chrome = await ensureBrowser(video);
-        const pageUrl = `${srv.baseUrl}/?cubism2SdkUrl=${encodeURIComponent(sdkUrl)}`;
-        const newTargetUrl = `http://127.0.0.1:${chrome.port}/json/new?about%3Ablank`;
-        const targetResp = await devToolsFetch(newTargetUrl, { method: 'PUT', signal });
-        if (!targetResp.ok) {
-          throw new Error(`DevTools PUT /json/new failed with HTTP ${targetResp.status}`);
-        }
-        const target = (await targetResp.json()) as { id?: string; webSocketDebuggerUrl?: string };
-        if (!target.id || !target.webSocketDebuggerUrl) {
-          throw new Error('DevTools /json/new did not return webSocketDebuggerUrl');
-        }
-        targetId = target.id;
+          deviceScaleFactor: 1,
+          mobile: false,
+        },
+        { signal },
+      );
+      await cdp.send('Page.navigate', { url: pageUrl }, { signal });
 
-        cdp = makeCdpClient(target.webSocketDebuggerUrl);
-        await cdp.open({ signal });
-        await cdp.send('Runtime.enable', {}, { signal });
-        await cdp.send(
-          'Emulation.setDeviceMetricsOverride',
-          {
-            width: video.width,
-            height: video.height,
-            deviceScaleFactor: 1,
-            mobile: false,
-          },
-          { signal },
-        );
-        await cdp.send('Page.navigate', { url: pageUrl }, { signal });
-
-        let bridgeReady = false;
-        for (let attempt = 0; attempt < 80; attempt += 1) {
-          throwIfAborted(signal);
-          if (
-            await cdp.eval<boolean>('Boolean(window.__BANDORI_THEATER__)', {
-              signal,
-            })
-          ) {
-            bridgeReady = true;
-            break;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 150));
-        }
-        if (!bridgeReady) throw new Error('Renderer bridge did not become ready in time');
-
-        const initInfo = await cdp.eval<{
-          webglRenderer: string;
-          cubism2Loaded: boolean;
-          cubism4Loaded: boolean;
-        }>(`window.__BANDORI_THEATER__.init(${JSON.stringify(bridgeInitPayload)})`, {
-          timeoutMs: INIT_CDP_TIMEOUT_MS,
-          signal,
-        });
-
-        const resolvedAssets: ResolvedAssetMap = {
-          characters,
-          backgrounds,
-          bgm: bgmAssets,
-          se: seAssets,
-          fonts: { uiFontUrl: fontUrl },
-        };
-        const loadRes = await cdp.eval<{ estimatedFrames: number }>(
-          `window.__BANDORI_THEATER__.loadStory(${JSON.stringify(story)}, ${JSON.stringify(resolvedAssets)})`,
-          { timeoutMs: INIT_CDP_TIMEOUT_MS, signal },
-        );
-        const estimatedTotalFrames = Math.max(
-          1,
-          Math.ceil((loadRes.estimatedFrames * video.fps) / 60),
-        );
-
-        const configuredFamily = resolveEncoderFamily(video);
-        const codec: VideoCodec = video.codec;
-        // Trial-probe 3 frames BEFORE opening the real encode pipe:
-        // QSV/VAAPI low_power -> same backend non-low_power -> CPU libx264/libx265.
-        const encoderSelection = await selectWorkingEncoderArgs({
-          ffmpegPath: ffmpegInfo.path,
-          family: configuredFamily,
-          codec,
-          crf: video.crf,
-          lowPower: video.lowPower ?? true,
-          vaapiDevice: video.vaapiDevice,
-          signal,
-        });
+      let bridgeReady = false;
+      for (let attempt = 0; attempt < 80; attempt += 1) {
         throwIfAborted(signal);
-        const family = encoderSelection.family;
-        const encArgs = encoderSelection.args;
-        const ffArgs = [
-          '-y',
-          '-f',
-          'image2pipe',
-          '-vcodec',
-          'mjpeg',
-          '-framerate',
-          String(video.fps),
-          '-i',
-          'pipe:0',
-          '-vf',
-          buildJpegToBt709Filter(video, family),
-          '-colorspace',
-          'bt709',
-          '-color_primaries',
-          'bt709',
-          '-color_trc',
-          'bt709',
-          '-color_range',
-          'tv',
-          ...encArgs,
-          '-an',
-          '-movflags',
-          '+faststart',
-          tempVideoPath,
-        ];
-
-        const beatStartMs = new Map<string, number>();
-        if (story.beats[0] !== undefined) beatStartMs.set(story.beats[0].id, 0);
-        let lastRecordedBi = 0;
-        const recordBeatProgress = (bi: number, ms: number): void => {
-          const clamped = Math.min(bi, story.beats.length - 1);
-          for (let k = lastRecordedBi + 1; k <= clamped; k += 1) {
-            const skipped = story.beats[k];
-            if (skipped !== undefined && !beatStartMs.has(skipped.id)) {
-              beatStartMs.set(skipped.id, ms);
-            }
-          }
-          if (clamped > lastRecordedBi) lastRecordedBi = clamped;
-        };
-        const maxVideoFrames = Math.min(
-          video.fps * MAX_VIDEO_SECONDS,
-          estimatedTotalFrames + video.fps * 4,
-        );
-        let frameCount = 0;
-        const segPageErrors: string[] = [];
-
-        // ---- Optional multi-browser parallel segment rendering ------------
-        const activeRust = rustExporter;
-        const useParallelSegs =
-          activeRust !== null &&
-          activeRust.available &&
-          shouldUseParallelSegments({
-            totalFrames: estimatedTotalFrames,
-            exportJobs: config.export.exportJobs,
-            useRustExporter: config.export.useRustExporter,
-            memoryGuardrailOk: true,
-            idleWorkers: config.export.exportJobs,
-            queuedPeers: 0,
-            snippetCount: story.beats.length,
-          });
-
         if (
-          activeRust !== null &&
-          useParallelSegs &&
-          estimatedTotalFrames >= PARALLEL_SEGMENT_MIN_FRAMES
+          await cdp.eval<boolean>('Boolean(window.__BANDORI_THEATER__)', {
+            signal,
+          })
         ) {
-          try {
-            const plan = await activeRust.planSegments(
-              { startFrame: 0, endFrame: estimatedTotalFrames, fps: video.fps },
-              config.export.exportJobs,
-              { signal },
-            );
-            if (plan.segments.length > 1) {
-              // Pre-scan on its own temporary target so the main prepared tab stays at frame 0
-              // and sequential rendering remains available as a clean fallback.
-              let lastStoryVideoFrame = estimatedTotalFrames;
-              let prescanCdp: PageCdpClient | null = null;
-              let prescanTargetId: string | null = null;
-              try {
-                const psResp = await devToolsFetch(newTargetUrl, { method: 'PUT', signal });
-                if (!psResp.ok) {
-                  throw new Error(`Pre-scan /json/new HTTP ${psResp.status}`);
+          bridgeReady = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      if (!bridgeReady) throw new Error('Renderer bridge did not become ready in time');
+
+      const initInfo = await cdp.eval<{
+        webglRenderer: string;
+        cubism2Loaded: boolean;
+        cubism4Loaded: boolean;
+      }>(`window.__BANDORI_THEATER__.init(${JSON.stringify(bridgeInitPayload)})`, {
+        timeoutMs: INIT_CDP_TIMEOUT_MS,
+        signal,
+      });
+
+      const resolvedAssets: ResolvedAssetMap = {
+        characters,
+        backgrounds,
+        bgm: bgmAssets,
+        se: seAssets,
+        fonts: { uiFontUrl: fontUrl },
+      };
+      const loadRes = await cdp.eval<{ estimatedFrames: number }>(
+        `window.__BANDORI_THEATER__.loadStory(${JSON.stringify(story)}, ${JSON.stringify(resolvedAssets)})`,
+        { timeoutMs: INIT_CDP_TIMEOUT_MS, signal },
+      );
+      const estimatedTotalFrames = Math.max(
+        1,
+        Math.ceil((loadRes.estimatedFrames * video.fps) / 60),
+      );
+
+      const configuredFamily = resolveEncoderFamily(video);
+      const codec: VideoCodec = video.codec;
+      // Trial-probe 3 frames BEFORE opening the real encode pipe:
+      // QSV/VAAPI low_power -> same backend non-low_power -> CPU libx264/libx265.
+      const encoderSelection = await selectWorkingEncoderArgs({
+        ffmpegPath: ffmpegInfo.path,
+        family: configuredFamily,
+        codec,
+        crf: video.crf,
+        lowPower: video.lowPower ?? true,
+        vaapiDevice: video.vaapiDevice,
+        signal,
+      });
+      throwIfAborted(signal);
+      const family = encoderSelection.family;
+      const encArgs = encoderSelection.args;
+      const ffArgs = [
+        '-y',
+        '-f',
+        'image2pipe',
+        '-vcodec',
+        'mjpeg',
+        '-framerate',
+        String(video.fps),
+        '-i',
+        'pipe:0',
+        '-vf',
+        buildJpegToBt709Filter(video, family),
+        '-colorspace',
+        'bt709',
+        '-color_primaries',
+        'bt709',
+        '-color_trc',
+        'bt709',
+        '-color_range',
+        'tv',
+        ...encArgs,
+        '-an',
+        '-movflags',
+        '+faststart',
+        tempVideoPath,
+      ];
+
+      const beatStartMs = new Map<string, number>();
+      if (story.beats[0] !== undefined) beatStartMs.set(story.beats[0].id, 0);
+      let lastRecordedBi = 0;
+      const recordBeatProgress = (bi: number, ms: number): void => {
+        const clamped = Math.min(bi, story.beats.length - 1);
+        for (let k = lastRecordedBi + 1; k <= clamped; k += 1) {
+          const skipped = story.beats[k];
+          if (skipped !== undefined && !beatStartMs.has(skipped.id)) {
+            beatStartMs.set(skipped.id, ms);
+          }
+        }
+        if (clamped > lastRecordedBi) lastRecordedBi = clamped;
+      };
+      const maxVideoFrames = Math.min(
+        video.fps * MAX_VIDEO_SECONDS,
+        estimatedTotalFrames + video.fps * 4,
+      );
+      let frameCount = 0;
+      const segPageErrors: string[] = [];
+
+      // ---- Optional multi-browser parallel segment rendering ------------
+      const activeRust = rustExporter;
+      const segmentJobs = resolveSegmentJobBudget(config.export.exportJobs);
+      const memorySnapshot = (deps.memoryProbe ?? (() => evaluateMemoryGuardrail()))();
+      const memoryGuardrailOk = isMemoryGuardrailSatisfied(
+        memorySnapshot,
+        config.render.minFreeMemoryMb,
+      );
+      const useParallelSegs =
+        activeRust !== null &&
+        activeRust.available &&
+        shouldUseParallelSegments({
+          totalFrames: estimatedTotalFrames,
+          exportJobs: segmentJobs,
+          useRustExporter: config.export.useRustExporter,
+          memoryGuardrailOk,
+          idleWorkers: segmentJobs,
+          queuedPeers: Math.max(0, activeTasks - 1),
+          snippetCount: story.beats.length,
+        });
+
+      if (
+        activeRust !== null &&
+        useParallelSegs &&
+        estimatedTotalFrames >= PARALLEL_SEGMENT_MIN_FRAMES
+      ) {
+        try {
+          const plan = await activeRust.planSegments(
+            { startFrame: 0, endFrame: estimatedTotalFrames, fps: video.fps },
+            segmentJobs,
+            { signal },
+          );
+          if (plan.segments.length > 1) {
+            // Pre-scan on its own temporary target so the main prepared tab stays at frame 0
+            // and sequential rendering remains available as a clean fallback.
+            let lastStoryVideoFrame = estimatedTotalFrames;
+            let prescanCdp: PageCdpClient | null = null;
+            let prescanTargetId: string | null = null;
+            try {
+              const psResp = await devToolsFetch(newTargetUrl, { method: 'PUT', signal });
+              if (!psResp.ok) {
+                throw new Error(`Pre-scan /json/new HTTP ${psResp.status}`);
+              }
+              const psTarget = (await psResp.json()) as {
+                id?: string;
+                webSocketDebuggerUrl?: string;
+              };
+              prescanTargetId = typeof psTarget.id === 'string' ? psTarget.id : null;
+              if (!psTarget.id || !psTarget.webSocketDebuggerUrl) {
+                throw new Error('Pre-scan target missing debugger URL');
+              }
+              prescanCdp = makeCdpClient(psTarget.webSocketDebuggerUrl);
+              await prescanCdp.open({ signal });
+              await prescanCdp.send('Runtime.enable', {}, { signal });
+              await prescanCdp.send(
+                'Emulation.setDeviceMetricsOverride',
+                {
+                  width: video.width,
+                  height: video.height,
+                  deviceScaleFactor: 1,
+                  mobile: false,
+                },
+                { signal },
+              );
+              await prescanCdp.send('Page.navigate', { url: pageUrl }, { signal });
+              let psReady = false;
+              for (let a = 0; a < 80; a += 1) {
+                throwIfAborted(signal);
+                if (
+                  await prescanCdp.eval<boolean>('Boolean(window.__BANDORI_THEATER__)', {
+                    signal,
+                  })
+                ) {
+                  psReady = true;
+                  break;
                 }
-                const psTarget = (await psResp.json()) as {
+                await new Promise((r) => setTimeout(r, 150));
+              }
+              if (!psReady) throw new Error('Pre-scan renderer bridge did not become ready');
+              await prescanCdp.eval(
+                `window.__BANDORI_THEATER__.init(${JSON.stringify(bridgeInitPayload)})`,
+                { timeoutMs: INIT_CDP_TIMEOUT_MS, signal },
+              );
+              await prescanCdp.eval(
+                `window.__BANDORI_THEATER__.loadStory(${JSON.stringify(story)}, ${JSON.stringify(resolvedAssets)})`,
+                { timeoutMs: INIT_CDP_TIMEOUT_MS, signal },
+              );
+              for (let vf = 0; vf < maxVideoFrames; vf += 1) {
+                throwIfAborted(signal);
+                if (vf > 0) {
+                  const steps = storyStepsForVideoFrame(vf - 1, video.fps);
+                  if (steps > 0) {
+                    await prescanCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${steps})`, {
+                      signal,
+                    });
+                  }
+                }
+                const diag = await prescanCdp.eval<{ timings?: { beatIndex?: number } }>(
+                  'window.__BANDORI_THEATER__.getDiagnostics()',
+                  { signal },
+                );
+                const bi = diag.timings?.beatIndex ?? 0;
+                recordBeatProgress(bi, Math.round((vf / video.fps) * 1000));
+                lastStoryVideoFrame = vf + 1;
+                if (bi >= story.beats.length) break;
+              }
+            } finally {
+              prescanCdp?.close();
+              if (prescanTargetId !== null) {
+                await chrome.devTools.closeTarget(prescanTargetId).catch(() => undefined);
+              }
+            }
+
+            const effectiveSegments = computeRenderableSegments(plan.segments, lastStoryVideoFrame);
+            const renderedTotalFrames = effectiveSegments.reduce((sum, s) => sum + s.frames, 0);
+            if (renderedTotalFrames <= 0) {
+              throw new Error('Parallel segment plan produced zero renderable frames');
+            }
+
+            await fs.mkdir(segDir, { recursive: true });
+            const renderOneSegment = async (
+              seg: RenderableSegment,
+              workerSignal: AbortSignal,
+            ): Promise<{ path: string; frames: number }> => {
+              const segPath = path.join(segDir, `seg-${seg.index}.mp4`);
+              tempFiles.push(segPath);
+              let segTargetId: string | null = null;
+              let segCdp: PageCdpClient | null = null;
+              let segFf: ChildProcess | null = null;
+              let segExit: Promise<void> | null = null;
+              const killSegFf = (): void => {
+                try {
+                  segFf?.kill('SIGKILL');
+                } catch {
+                  // ignore
+                }
+              };
+              workerSignal.addEventListener('abort', killSegFf, { once: true });
+              try {
+                throwIfAborted(workerSignal);
+                const segTargetResp = await devToolsFetch(newTargetUrl, {
+                  method: 'PUT',
+                  signal: workerSignal,
+                });
+                if (!segTargetResp.ok) {
+                  throw new Error(`Segment ${seg.index} /json/new HTTP ${segTargetResp.status}`);
+                }
+                const segTarget = (await segTargetResp.json()) as {
                   id?: string;
                   webSocketDebuggerUrl?: string;
                 };
-                prescanTargetId = typeof psTarget.id === 'string' ? psTarget.id : null;
-                if (!psTarget.id || !psTarget.webSocketDebuggerUrl) {
-                  throw new Error('Pre-scan target missing debugger URL');
+                segTargetId = typeof segTarget.id === 'string' ? segTarget.id : null;
+                if (!segTarget.id || !segTarget.webSocketDebuggerUrl) {
+                  throw new Error(`Segment ${seg.index} missing debugger URL`);
                 }
-                prescanCdp = makeCdpClient(psTarget.webSocketDebuggerUrl);
-                await prescanCdp.open({ signal });
-                await prescanCdp.send('Runtime.enable', {}, { signal });
-                await prescanCdp.send(
+                segCdp = makeCdpClient(segTarget.webSocketDebuggerUrl);
+                await segCdp.open({ signal: workerSignal });
+                await segCdp.send('Runtime.enable', {}, { signal: workerSignal });
+                await segCdp.send(
                   'Emulation.setDeviceMetricsOverride',
                   {
                     width: video.width,
@@ -1555,564 +1729,488 @@ export async function createExportBridgeAdapter(
                     deviceScaleFactor: 1,
                     mobile: false,
                   },
-                  { signal },
+                  { signal: workerSignal },
                 );
-                await prescanCdp.send('Page.navigate', { url: pageUrl }, { signal });
-                let psReady = false;
+                await segCdp.send('Page.navigate', { url: pageUrl }, { signal: workerSignal });
+                let segBridgeReady = false;
                 for (let a = 0; a < 80; a += 1) {
-                  throwIfAborted(signal);
+                  throwIfAborted(workerSignal);
                   if (
-                    await prescanCdp.eval<boolean>('Boolean(window.__BANDORI_THEATER__)', {
-                      signal,
+                    await segCdp.eval<boolean>('Boolean(window.__BANDORI_THEATER__)', {
+                      signal: workerSignal,
                     })
                   ) {
-                    psReady = true;
+                    segBridgeReady = true;
                     break;
                   }
                   await new Promise((r) => setTimeout(r, 150));
                 }
-                if (!psReady) throw new Error('Pre-scan renderer bridge did not become ready');
-                await prescanCdp.eval(
+                if (!segBridgeReady) {
+                  throw new Error(`Segment ${seg.index} renderer bridge timeout`);
+                }
+                await segCdp.eval(
                   `window.__BANDORI_THEATER__.init(${JSON.stringify(bridgeInitPayload)})`,
-                  { timeoutMs: INIT_CDP_TIMEOUT_MS, signal },
+                  { timeoutMs: INIT_CDP_TIMEOUT_MS, signal: workerSignal },
                 );
-                await prescanCdp.eval(
+                await segCdp.eval(
                   `window.__BANDORI_THEATER__.loadStory(${JSON.stringify(story)}, ${JSON.stringify(resolvedAssets)})`,
-                  { timeoutMs: INIT_CDP_TIMEOUT_MS, signal },
+                  { timeoutMs: INIT_CDP_TIMEOUT_MS, signal: workerSignal },
                 );
-                for (let vf = 0; vf < maxVideoFrames; vf += 1) {
-                  throwIfAborted(signal);
-                  if (vf > 0) {
-                    const steps = storyStepsForVideoFrame(vf - 1, video.fps);
+                const targetStoryFrame = storyFrameForVideoFrame(seg.startFrame, video.fps);
+                if (targetStoryFrame > 0) {
+                  await segCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${targetStoryFrame})`, {
+                    timeoutMs: INIT_CDP_TIMEOUT_MS,
+                    signal: workerSignal,
+                  });
+                }
+                throwIfAborted(workerSignal);
+                let segErr = '';
+                segFf = spawnChild(
+                  ffmpegInfo.path,
+                  [
+                    '-y',
+                    '-f',
+                    'image2pipe',
+                    '-vcodec',
+                    'mjpeg',
+                    '-framerate',
+                    String(video.fps),
+                    '-i',
+                    'pipe:0',
+                    '-vf',
+                    buildJpegToBt709Filter(video, family),
+                    '-colorspace',
+                    'bt709',
+                    '-color_primaries',
+                    'bt709',
+                    '-color_trc',
+                    'bt709',
+                    '-color_range',
+                    'tv',
+                    ...encArgs,
+                    '-an',
+                    '-movflags',
+                    '+faststart',
+                    segPath,
+                  ],
+                  {
+                    stdio: ['pipe', 'ignore', 'pipe'],
+                    windowsHide: true,
+                    env: sanitizedSubprocessEnv(),
+                  },
+                );
+                const ffChild = segFf;
+                ffChild.stdin?.on('error', () => undefined);
+                if (workerSignal.aborted) killSegFf();
+                segFf.stderr?.on('data', (c: Buffer) => {
+                  segErr = (segErr + c.toString('utf8')).slice(-2_000);
+                });
+                segExit = new Promise<void>((resolve, reject) => {
+                  ffChild.once('error', reject);
+                  ffChild.once('exit', (code) => {
+                    if (code === 0) resolve();
+                    else {
+                      reject(new Error(`seg ${seg.index} ffmpeg exited ${code}: ${segErr}`));
+                    }
+                  });
+                });
+                void segExit.catch(() => undefined);
+
+                for (let f = 0; f < seg.frames; f += 1) {
+                  throwIfAborted(workerSignal);
+                  if (f > 0) {
+                    const steps = storyStepsForVideoFrame(seg.startFrame + f - 1, video.fps);
                     if (steps > 0) {
-                      await prescanCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${steps})`, {
-                        signal,
+                      await segCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${steps})`, {
+                        signal: workerSignal,
                       });
                     }
                   }
-                  const diag = await prescanCdp.eval<{ timings?: { beatIndex?: number } }>(
-                    'window.__BANDORI_THEATER__.getDiagnostics()',
-                    { signal },
-                  );
-                  const bi = diag.timings?.beatIndex ?? 0;
-                  recordBeatProgress(bi, Math.round((vf / video.fps) * 1000));
-                  lastStoryVideoFrame = vf + 1;
-                  if (bi >= story.beats.length) break;
-                }
-              } finally {
-                prescanCdp?.close();
-                if (prescanTargetId !== null) {
-                  await chrome.devTools.closeTarget(prescanTargetId).catch(() => undefined);
-                }
-              }
-
-              const effectiveSegments = computeRenderableSegments(
-                plan.segments,
-                lastStoryVideoFrame,
-              );
-              const renderedTotalFrames = effectiveSegments.reduce((sum, s) => sum + s.frames, 0);
-              if (renderedTotalFrames <= 0) {
-                throw new Error('Parallel segment plan produced zero renderable frames');
-              }
-
-              await fs.mkdir(segDir, { recursive: true });
-              const renderOneSegment = async (
-                seg: RenderableSegment,
-                workerSignal: AbortSignal,
-              ): Promise<{ path: string; frames: number }> => {
-                const segPath = path.join(segDir, `seg-${seg.index}.mp4`);
-                tempFiles.push(segPath);
-                let segTargetId: string | null = null;
-                let segCdp: PageCdpClient | null = null;
-                let segFf: ChildProcess | null = null;
-                let segExit: Promise<void> | null = null;
-                const killSegFf = (): void => {
-                  try {
-                    segFf?.kill('SIGKILL');
-                  } catch {
-                    // ignore
-                  }
-                };
-                workerSignal.addEventListener('abort', killSegFf, { once: true });
-                try {
-                  throwIfAborted(workerSignal);
-                  const segTargetResp = await devToolsFetch(newTargetUrl, {
-                    method: 'PUT',
-                    signal: workerSignal,
-                  });
-                  if (!segTargetResp.ok) {
-                    throw new Error(`Segment ${seg.index} /json/new HTTP ${segTargetResp.status}`);
-                  }
-                  const segTarget = (await segTargetResp.json()) as {
-                    id?: string;
-                    webSocketDebuggerUrl?: string;
-                  };
-                  segTargetId = typeof segTarget.id === 'string' ? segTarget.id : null;
-                  if (!segTarget.id || !segTarget.webSocketDebuggerUrl) {
-                    throw new Error(`Segment ${seg.index} missing debugger URL`);
-                  }
-                  segCdp = makeCdpClient(segTarget.webSocketDebuggerUrl);
-                  await segCdp.open({ signal: workerSignal });
-                  await segCdp.send('Runtime.enable', {}, { signal: workerSignal });
-                  await segCdp.send(
-                    'Emulation.setDeviceMetricsOverride',
+                  const shot = await segCdp.send(
+                    'Page.captureScreenshot',
                     {
-                      width: video.width,
-                      height: video.height,
-                      deviceScaleFactor: 1,
-                      mobile: false,
+                      format: 'jpeg',
+                      quality: 92,
                     },
                     { signal: workerSignal },
                   );
-                  await segCdp.send('Page.navigate', { url: pageUrl }, { signal: workerSignal });
-                  let segBridgeReady = false;
-                  for (let a = 0; a < 80; a += 1) {
-                    throwIfAborted(workerSignal);
-                    if (
-                      await segCdp.eval<boolean>('Boolean(window.__BANDORI_THEATER__)', {
-                        signal: workerSignal,
-                      })
-                    ) {
-                      segBridgeReady = true;
-                      break;
-                    }
-                    await new Promise((r) => setTimeout(r, 150));
-                  }
-                  if (!segBridgeReady) {
-                    throw new Error(`Segment ${seg.index} renderer bridge timeout`);
-                  }
-                  await segCdp.eval(
-                    `window.__BANDORI_THEATER__.init(${JSON.stringify(bridgeInitPayload)})`,
-                    { timeoutMs: INIT_CDP_TIMEOUT_MS, signal: workerSignal },
+                  await writeStdin(
+                    ffChild,
+                    Buffer.from(typeof shot['data'] === 'string' ? shot['data'] : '', 'base64'),
+                    workerSignal,
                   );
-                  await segCdp.eval(
-                    `window.__BANDORI_THEATER__.loadStory(${JSON.stringify(story)}, ${JSON.stringify(resolvedAssets)})`,
-                    { timeoutMs: INIT_CDP_TIMEOUT_MS, signal: workerSignal },
-                  );
-                  const targetStoryFrame = storyFrameForVideoFrame(seg.startFrame, video.fps);
-                  if (targetStoryFrame > 0) {
-                    await segCdp.eval(
-                      `window.__BANDORI_THEATER__.stepFrames(${targetStoryFrame})`,
-                      {
-                        timeoutMs: INIT_CDP_TIMEOUT_MS,
-                        signal: workerSignal,
-                      },
-                    );
-                  }
-                  throwIfAborted(workerSignal);
-                  let segErr = '';
-                  segFf = spawnChild(
-                    ffmpegInfo.path,
-                    [
-                      '-y',
-                      '-f',
-                      'image2pipe',
-                      '-vcodec',
-                      'mjpeg',
-                      '-framerate',
-                      String(video.fps),
-                      '-i',
-                      'pipe:0',
-                      '-vf',
-                      buildJpegToBt709Filter(video, family),
-                      '-colorspace',
-                      'bt709',
-                      '-color_primaries',
-                      'bt709',
-                      '-color_trc',
-                      'bt709',
-                      '-color_range',
-                      'tv',
-                      ...encArgs,
-                      '-an',
-                      '-movflags',
-                      '+faststart',
-                      segPath,
-                    ],
-                    {
-                      stdio: ['pipe', 'ignore', 'pipe'],
-                      windowsHide: true,
-                      env: sanitizedSubprocessEnv(),
-                    },
-                  );
-                  const ffChild = segFf;
-                  ffChild.stdin?.on('error', () => undefined);
-                  if (workerSignal.aborted) killSegFf();
-                  segFf.stderr?.on('data', (c: Buffer) => {
-                    segErr = (segErr + c.toString('utf8')).slice(-2_000);
-                  });
-                  segExit = new Promise<void>((resolve, reject) => {
-                    ffChild.once('error', reject);
-                    ffChild.once('exit', (code) => {
-                      if (code === 0) resolve();
-                      else {
-                        reject(new Error(`seg ${seg.index} ffmpeg exited ${code}: ${segErr}`));
-                      }
+                  if (f % 15 === 0) {
+                    report({
+                      type: 'progress',
+                      frame: Math.min(renderedTotalFrames, seg.startFrame + f + 1),
+                      totalFrames: renderedTotalFrames,
+                      progress: Math.min(
+                        0.95,
+                        (seg.startFrame + f + 1) / Math.max(1, renderedTotalFrames),
+                      ),
+                      fps: Number(
+                        (
+                          ((seg.startFrame + f + 1) / Math.max(1, Date.now() - tRender)) *
+                          1000
+                        ).toFixed(2),
+                      ),
                     });
-                  });
-                  void segExit.catch(() => undefined);
-
-                  for (let f = 0; f < seg.frames; f += 1) {
-                    throwIfAborted(workerSignal);
-                    if (f > 0) {
-                      const steps = storyStepsForVideoFrame(seg.startFrame + f - 1, video.fps);
-                      if (steps > 0) {
-                        await segCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${steps})`, {
-                          signal: workerSignal,
-                        });
-                      }
-                    }
-                    const shot = await segCdp.send(
-                      'Page.captureScreenshot',
-                      {
-                        format: 'jpeg',
-                        quality: 92,
-                      },
-                      { signal: workerSignal },
-                    );
-                    await writeStdin(
-                      ffChild,
-                      Buffer.from(typeof shot['data'] === 'string' ? shot['data'] : '', 'base64'),
-                      workerSignal,
-                    );
-                    if (f % 15 === 0) {
-                      report({
-                        type: 'progress',
-                        frame: Math.min(renderedTotalFrames, seg.startFrame + f + 1),
-                        totalFrames: renderedTotalFrames,
-                        progress: Math.min(
-                          0.95,
-                          (seg.startFrame + f + 1) / Math.max(1, renderedTotalFrames),
-                        ),
-                        fps: Number(
-                          (
-                            ((seg.startFrame + f + 1) / Math.max(1, Date.now() - tRender)) *
-                            1000
-                          ).toFixed(2),
-                        ),
-                      });
-                    }
-                  }
-                  ffChild.stdin?.end();
-                  await segExit;
-                  throwIfAborted(workerSignal);
-                  for (const pe of segCdp.pageErrors) segPageErrors.push(String(pe));
-                  return { path: segPath, frames: seg.frames };
-                } finally {
-                  workerSignal.removeEventListener('abort', killSegFf);
-                  await stopChild(segFf, segExit);
-                  segCdp?.close();
-                  if (segTargetId !== null) {
-                    await chrome.devTools.closeTarget(segTargetId).catch(() => undefined);
                   }
                 }
-              };
-
-              // `childAbort` combines outer job cancellation with sibling failure:
-              // outer `signal` abort forwards into `childAbort` and any failed
-              // segment aborts `childAbort` to cancel its siblings immediately.
-              const childAbort = new AbortController();
-              const onOuterAbort = (): void => {
-                childAbort.abort(abortReason(signal));
-              };
-              throwIfAborted(signal);
-              signal.addEventListener('abort', onOuterAbort, { once: true });
-              let failed = false;
-              let firstFailure: unknown;
-              let settled: PromiseSettledResult<{ path: string; frames: number }>[];
-              try {
-                settled = await Promise.allSettled(
-                  effectiveSegments.map((seg) =>
-                    renderOneSegment(seg, childAbort.signal).catch((error: unknown) => {
-                      if (!failed) {
-                        failed = true;
-                        firstFailure = error;
-                      }
-                      childAbort.abort(error);
-                      throw error;
-                    }),
-                  ),
-                );
+                ffChild.stdin?.end();
+                await segExit;
+                throwIfAborted(workerSignal);
+                for (const pe of segCdp.pageErrors) segPageErrors.push(String(pe));
+                return { path: segPath, frames: seg.frames };
               } finally {
-                signal.removeEventListener('abort', onOuterAbort);
-              }
-              throwIfAborted(signal);
-              if (failed) throw firstFailure;
-              const segOutputs: Array<{ path: string; frames: number }> = [];
-              for (const outcome of settled) {
-                if (outcome.status === 'fulfilled') segOutputs.push(outcome.value);
-              }
-
-              const concatListPath = path.join(segDir, 'concat.ffconcat');
-              await activeRust.concatMix(
-                {
-                  outPath: tempVideoPath,
-                  fps: video.fps,
-                  segments: segOutputs,
-                  codec,
-                  listPath: concatListPath,
-                  totalFrames: renderedTotalFrames,
-                },
-                { ffmpegPath: ffmpegInfo.path, signal },
-              );
-              throwIfAborted(signal);
-              frameCount = renderedTotalFrames;
-              phaseTimings['parallelSegments'] = segOutputs.length;
-            }
-          } catch (error) {
-            throwIfAborted(signal);
-            frameCount = 0;
-            warn(
-              `Parallel segment render failed, falling back to sequential: ${error instanceof Error ? error.message : String(error)}`,
-              'parallel_segment_fallback',
-            );
-          } finally {
-            // All segment tasks have already settled via `Promise.allSettled` (or
-            // never started). Remove segment intermediates and `.ffconcat` before
-            // any sequential fallback or rejection runs.
-            await fs
-              .rm(segDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
-              .catch((rmError: unknown) => {
-                logger.warn(
-                  `[export] failed to remove parallel segment temp dir ${segDir}: ${
-                    rmError instanceof Error ? rmError.message : String(rmError)
-                  }`,
-                );
-              });
-          }
-        }
-
-        if ((phaseTimings['parallelSegments'] ?? 0) === 0) {
-          const mainCdp = cdp;
-          if (mainCdp === null) {
-            throw new Error('Main render CDP session is unavailable');
-          }
-          frameCount = 0;
-          let ffStderr = '';
-          ffProc = spawnChild(ffmpegInfo.path, ffArgs, {
-            stdio: ['pipe', 'ignore', 'pipe'],
-            windowsHide: true,
-            env: sanitizedSubprocessEnv(),
-          });
-          const ffChild = ffProc;
-          ffChild.stdin?.on('error', () => undefined);
-          ffProc.stderr?.on('data', (chunk: Buffer) => {
-            ffStderr = (ffStderr + chunk.toString('utf8')).slice(-2_000);
-          });
-          const ffExit = new Promise<void>((resolve, reject) => {
-            ffChild.once('error', reject);
-            ffChild.once('exit', (code) => {
-              if (code === 0) resolve();
-              else reject(new Error(`ffmpeg video encode exited ${code}: ${ffStderr.trim()}`));
-            });
-          });
-          ffExitPromise = ffExit;
-          void ffExit.catch(() => undefined);
-          const onSeqAbort = (): void => {
-            try {
-              ffChild.kill('SIGKILL');
-            } catch {
-              // ignore
-            }
-          };
-          signal.addEventListener('abort', onSeqAbort, { once: true });
-          try {
-            for (let vf = 0; vf < maxVideoFrames; vf += 1) {
-              throwIfAborted(signal);
-              if (vf > 0) {
-                const steps = storyStepsForVideoFrame(vf - 1, video.fps);
-                if (steps > 0) {
-                  await mainCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${steps})`, {
-                    signal,
-                  });
+                workerSignal.removeEventListener('abort', killSegFf);
+                await stopChild(segFf, segExit);
+                segCdp?.close();
+                if (segTargetId !== null) {
+                  await chrome.devTools.closeTarget(segTargetId).catch(() => undefined);
                 }
               }
-              const diag = await mainCdp.eval<{ timings?: { beatIndex?: number } }>(
-                'window.__BANDORI_THEATER__.getDiagnostics()',
-                { signal },
-              );
-              const bi = diag.timings?.beatIndex ?? 0;
-              recordBeatProgress(bi, Math.round((vf / video.fps) * 1000));
+            };
 
-              const shot = await mainCdp.send(
-                'Page.captureScreenshot',
-                {
-                  format: 'jpeg',
-                  quality: 92,
-                },
-                { signal },
+            // `childAbort` combines outer job cancellation with sibling failure:
+            // outer `signal` abort forwards into `childAbort` and any failed
+            // segment aborts `childAbort` to cancel its siblings immediately.
+            const childAbort = new AbortController();
+            const onOuterAbort = (): void => {
+              childAbort.abort(abortReason(signal));
+            };
+            throwIfAborted(signal);
+            signal.addEventListener('abort', onOuterAbort, { once: true });
+            let failed = false;
+            let firstFailure: unknown;
+            let settled: PromiseSettledResult<{ path: string; frames: number }>[];
+            try {
+              settled = await runBoundedAllSettled(
+                effectiveSegments,
+                resolveSegmentJobBudget(segmentJobs),
+                (seg) =>
+                  renderOneSegment(seg, childAbort.signal).catch((error: unknown) => {
+                    if (!failed) {
+                      failed = true;
+                      firstFailure = error;
+                    }
+                    childAbort.abort(error);
+                    throw error;
+                  }),
               );
-              const dataB64 = typeof shot['data'] === 'string' ? shot['data'] : '';
-              await writeStdin(ffChild, Buffer.from(dataB64, 'base64'), signal);
-              frameCount = vf + 1;
+            } finally {
+              signal.removeEventListener('abort', onOuterAbort);
+            }
+            throwIfAborted(signal);
+            if (failed) throw firstFailure;
+            const segOutputs: Array<{ path: string; frames: number }> = [];
+            for (const outcome of settled) {
+              if (outcome.status === 'fulfilled') segOutputs.push(outcome.value);
+            }
 
-              if (vf % 15 === 0 || bi >= story.beats.length) {
-                report({
-                  type: 'progress',
-                  frame: frameCount,
-                  totalFrames: estimatedTotalFrames,
-                  progress: Math.min(0.95, frameCount / estimatedTotalFrames),
-                  fps: Number(((frameCount / Math.max(1, Date.now() - tRender)) * 1000).toFixed(2)),
+            const concatListPath = path.join(segDir, 'concat.ffconcat');
+            await activeRust.concatMix(
+              {
+                outPath: tempVideoPath,
+                fps: video.fps,
+                segments: segOutputs,
+                codec,
+                listPath: concatListPath,
+                totalFrames: renderedTotalFrames,
+              },
+              { ffmpegPath: ffmpegInfo.path, signal },
+            );
+            throwIfAborted(signal);
+            frameCount = renderedTotalFrames;
+            phaseTimings['parallelSegments'] = segOutputs.length;
+          }
+        } catch (error) {
+          throwIfAborted(signal);
+          frameCount = 0;
+          warn(
+            `Parallel segment render failed, falling back to sequential: ${error instanceof Error ? error.message : String(error)}`,
+            'parallel_segment_fallback',
+          );
+        } finally {
+          // All segment tasks have already settled in the bounded pool (or
+          // never started). Remove segment intermediates and `.ffconcat` before
+          // any sequential fallback or rejection runs.
+          await fs
+            .rm(segDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+            .catch((rmError: unknown) => {
+              logger.warn(
+                `[export] failed to remove parallel segment temp dir ${segDir}: ${
+                  rmError instanceof Error ? rmError.message : String(rmError)
+                }`,
+              );
+            });
+        }
+      }
+
+      if ((phaseTimings['parallelSegments'] ?? 0) === 0) {
+        const mainCdp = cdp;
+        if (mainCdp === null) {
+          throw new Error('Main render CDP session is unavailable');
+        }
+        frameCount = 0;
+        let ffStderr = '';
+        ffProc = spawnChild(ffmpegInfo.path, ffArgs, {
+          stdio: ['pipe', 'ignore', 'pipe'],
+          windowsHide: true,
+          env: sanitizedSubprocessEnv(),
+        });
+        const ffChild = ffProc;
+        ffChild.stdin?.on('error', () => undefined);
+        ffProc.stderr?.on('data', (chunk: Buffer) => {
+          ffStderr = (ffStderr + chunk.toString('utf8')).slice(-2_000);
+        });
+        const ffExit = new Promise<void>((resolve, reject) => {
+          ffChild.once('error', reject);
+          ffChild.once('exit', (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`ffmpeg video encode exited ${code}: ${ffStderr.trim()}`));
+          });
+        });
+        ffExitPromise = ffExit;
+        void ffExit.catch(() => undefined);
+        const onSeqAbort = (): void => {
+          try {
+            ffChild.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+        };
+        signal.addEventListener('abort', onSeqAbort, { once: true });
+        try {
+          for (let vf = 0; vf < maxVideoFrames; vf += 1) {
+            throwIfAborted(signal);
+            if (vf > 0) {
+              const steps = storyStepsForVideoFrame(vf - 1, video.fps);
+              if (steps > 0) {
+                await mainCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${steps})`, {
+                  signal,
                 });
               }
-              if (bi >= story.beats.length) break;
             }
-
-            ffChild.stdin?.end();
-            await ffExit;
-            throwIfAborted(signal);
-            ffProc = null;
-          } finally {
-            signal.removeEventListener('abort', onSeqAbort);
-          }
-        }
-        if (segPageErrors.length > 0) {
-          warn(
-            `Segment renderer logged ${segPageErrors.length} exception(s): ${segPageErrors[0]}`,
-            'page_error',
-          );
-        }
-        if (cdp !== null && cdp.pageErrors.length > 0) {
-          warn(
-            `Renderer logged ${cdp.pageErrors.length} exception(s): ${cdp.pageErrors[0]}`,
-            'page_error',
-          );
-        }
-        phaseTimings['renderMs'] = Date.now() - tRender;
-
-        // ---- Phase 4: mux multi-segment BGM + SE + TTS WAV tracks ---------
-        const tMux = Date.now();
-        report({ type: 'phase', phase: 'encoding', message: 'Muxing audio and finalizing MP4' });
-        const totalSec = frameCount / video.fps;
-        const totalMs = Math.round(totalSec * 1000);
-
-        const bgmEvents: Array<{ ms: number; id: string | null; volume: number }> = [
-          { ms: 0, id: story.initial.bgm, volume: story.initial.bgmVolume },
-        ];
-        for (const beat of story.beats) {
-          if (beat.kind === 'sound' && beat.channel === 'bgm') {
-            const ms = beatStartMs.get(beat.id);
-            if (ms !== undefined) {
-              bgmEvents.push({ ms, id: beat.bgm, volume: beat.volume });
-            }
-          }
-        }
-
-        const audioMix = await mixExportAudio({
-          bgmEvents,
-          beats: story.beats,
-          beatStartMs,
-          bgmPaths,
-          sePaths,
-          voiceWavs,
-          totalMs,
-          totalSec,
-          fps: video.fps,
-          frameCount,
-          codec,
-          ffmpegPath: ffmpegInfo.path,
-          jobTempDir,
-          tempFiles,
-          ...(signal !== undefined ? { signal } : {}),
-          rustExporter: activeRust,
-          tempVideoPath,
-          tempMuxPath,
-          finalMp4Path,
-          warn: (message, code) => warn(message, code),
-          deps: {
-            runFfmpeg: (args, sig) =>
-              runProcess(ffmpegInfo.path, args, sig ?? signal, {
-                timeoutMs: deps.ffmpegCommandTimeoutMs ?? 10 * 60_000,
-              }),
-            moveFile: (src, dest) => moveFile(src, dest),
-          },
-        });
-        if (audioMix.mixedByRust) phaseTimings['audioMixer'] = 1;
-        phaseTimings['muxMs'] = Date.now() - tMux;
-
-        const diagnostics = {
-          jobId,
-          storyId: story.id,
-          outputFile: finalMp4Name,
-          frameCount,
-          fps: video.fps,
-          width: video.width,
-          height: video.height,
-          codec,
-          crf: video.crf,
-          encoderBackend: family,
-          encoderConfiguredBackend: configuredFamily,
-          encoderLabel: encoderSelection.label,
-          encoderLowPower: encoderSelection.lowPower,
-          encoderFellBack: encoderSelection.fellBack,
-          ffmpegSource: ffmpegInfo.source,
-          rustMode: mode,
-          webglRenderer: initInfo.webglRenderer,
-          cubism2Loaded: initInfo.cubism2Loaded,
-          bgmTracks: audioMix.bgmTracks,
-          seTracks: audioMix.seTracks,
-          voiceTracks: audioMix.voiceTracks,
-          audioMixerEngine: audioMix.audioMixerEngine,
-          bgmSpanCount: audioMix.bgmSpans.length,
-          rustMixRetried: audioMix.rustMixRetried,
-          rustMixFallbackReason: audioMix.rustMixFallbackReason,
-          rustMixFailedCues: audioMix.rustMixFailedCues,
-          ttsOkLines: voiceWavs.size,
-          ttsUnconfiguredVoiceLines,
-          ttsUnconfiguredVoiceCharacterIds,
-          ttsUntranslated: ttsUntranslatedBeatIds.length,
-          ttsUntranslatedLines: ttsUntranslatedBeatIds.length,
-          ttsUntranslatedBeatIds,
-          ttsSkippedNonVerbalLines,
-          durationSec: Number(totalSec.toFixed(3)),
-          wallMs: Date.now() - startedMs,
-          phaseTimings,
-          warnings,
-        };
-        throwIfAborted(signal);
-        await fs.writeFile(diagPath, JSON.stringify(diagnostics, null, 2), 'utf8');
-
-        return {
-          outputFile: finalMp4Name,
-          totalFrames: frameCount,
-          diagnosticsUrl: `/api/v1/download/${diagName}`,
-        };
-      } finally {
-        if (tracksCleanup !== null) {
-          tracksCleanup.srv.removeJson(tracksCleanup.key);
-          tracksCleanup = null;
-        }
-        await stopChild(ffProc, ffExitPromise);
-        cdp?.close();
-        if (targetId !== null && browser !== null && !browser.isClosed) {
-          await browser.devTools.closeTarget(targetId).catch(() => undefined);
-        }
-        await fs
-          .rm(jobTempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
-          .catch((rmError: unknown) => {
-            logger.warn(
-              `[export] failed to remove job temp dir ${jobTempDir}: ${
-                rmError instanceof Error ? rmError.message : String(rmError)
-              }`,
+            const diag = await mainCdp.eval<{ timings?: { beatIndex?: number } }>(
+              'window.__BANDORI_THEATER__.getDiagnostics()',
+              { signal },
             );
-          });
-        for (const tmp of tempFiles) {
-          for (let attempt = 0; attempt < 3; attempt += 1) {
-            try {
-              await fs.unlink(tmp);
-              break;
-            } catch (error) {
-              if ((error as NodeJS.ErrnoException).code === 'ENOENT') break;
-              if (attempt === 2) break;
-              await new Promise((resolve) => setTimeout(resolve, 60));
+            const bi = diag.timings?.beatIndex ?? 0;
+            recordBeatProgress(bi, Math.round((vf / video.fps) * 1000));
+
+            const shot = await mainCdp.send(
+              'Page.captureScreenshot',
+              {
+                format: 'jpeg',
+                quality: 92,
+              },
+              { signal },
+            );
+            const dataB64 = typeof shot['data'] === 'string' ? shot['data'] : '';
+            await writeStdin(ffChild, Buffer.from(dataB64, 'base64'), signal);
+            frameCount = vf + 1;
+
+            if (vf % 15 === 0 || bi >= story.beats.length) {
+              report({
+                type: 'progress',
+                frame: frameCount,
+                totalFrames: estimatedTotalFrames,
+                progress: Math.min(0.95, frameCount / estimatedTotalFrames),
+                fps: Number(((frameCount / Math.max(1, Date.now() - tRender)) * 1000).toFixed(2)),
+              });
             }
+            if (bi >= story.beats.length) break;
+          }
+
+          ffChild.stdin?.end();
+          await ffExit;
+          throwIfAborted(signal);
+          ffProc = null;
+        } finally {
+          signal.removeEventListener('abort', onSeqAbort);
+        }
+      }
+      if (segPageErrors.length > 0) {
+        warn(
+          `Segment renderer logged ${segPageErrors.length} exception(s): ${segPageErrors[0]}`,
+          'page_error',
+        );
+      }
+      if (cdp !== null && cdp.pageErrors.length > 0) {
+        warn(
+          `Renderer logged ${cdp.pageErrors.length} exception(s): ${cdp.pageErrors[0]}`,
+          'page_error',
+        );
+      }
+      phaseTimings['renderMs'] = Date.now() - tRender;
+
+      // ---- Phase 4: mux multi-segment BGM + SE + TTS WAV tracks ---------
+      const tMux = Date.now();
+      report({ type: 'phase', phase: 'encoding', message: 'Muxing audio and finalizing MP4' });
+      const totalSec = frameCount / video.fps;
+      const totalMs = Math.round(totalSec * 1000);
+
+      const bgmEvents: Array<{ ms: number; id: string | null; volume: number }> = [
+        { ms: 0, id: story.initial.bgm, volume: story.initial.bgmVolume },
+      ];
+      for (const beat of story.beats) {
+        if (beat.kind === 'sound' && beat.channel === 'bgm') {
+          const ms = beatStartMs.get(beat.id);
+          if (ms !== undefined) {
+            bgmEvents.push({ ms, id: beat.bgm, volume: beat.volume });
           }
         }
+      }
+
+      const audioMix = await mixExportAudio({
+        bgmEvents,
+        beats: story.beats,
+        beatStartMs,
+        bgmPaths,
+        sePaths,
+        voiceWavs,
+        totalMs,
+        totalSec,
+        fps: video.fps,
+        frameCount,
+        codec,
+        ffmpegPath: ffmpegInfo.path,
+        jobTempDir,
+        tempFiles,
+        ...(signal !== undefined ? { signal } : {}),
+        rustExporter: activeRust,
+        tempVideoPath,
+        tempMuxPath,
+        finalMp4Path,
+        warn: (message, code) => warn(message, code),
+        deps: {
+          runFfmpeg: (args, sig) =>
+            runProcess(ffmpegInfo.path, args, sig ?? signal, {
+              timeoutMs: deps.ffmpegCommandTimeoutMs ?? 10 * 60_000,
+            }),
+          moveFile: (src, dest) => moveFile(src, dest),
+        },
+      });
+      if (audioMix.mixedByRust) phaseTimings['audioMixer'] = 1;
+      phaseTimings['muxMs'] = Date.now() - tMux;
+
+      const diagnostics = {
+        jobId,
+        storyId: story.id,
+        outputFile: finalMp4Name,
+        frameCount,
+        fps: video.fps,
+        width: video.width,
+        height: video.height,
+        codec,
+        crf: video.crf,
+        encoderBackend: family,
+        encoderConfiguredBackend: configuredFamily,
+        encoderLabel: encoderSelection.label,
+        encoderLowPower: encoderSelection.lowPower,
+        encoderFellBack: encoderSelection.fellBack,
+        ffmpegSource: ffmpegInfo.source,
+        rustMode: mode,
+        webglRenderer: initInfo.webglRenderer,
+        cubism2Loaded: initInfo.cubism2Loaded,
+        bgmTracks: audioMix.bgmTracks,
+        seTracks: audioMix.seTracks,
+        voiceTracks: audioMix.voiceTracks,
+        audioMixerEngine: audioMix.audioMixerEngine,
+        bgmSpanCount: audioMix.bgmSpans.length,
+        rustMixRetried: audioMix.rustMixRetried,
+        rustMixFallbackReason: audioMix.rustMixFallbackReason,
+        rustMixFailedCues: audioMix.rustMixFailedCues,
+        ttsOkLines: voiceWavs.size,
+        ttsUnconfiguredVoiceLines,
+        ttsUnconfiguredVoiceCharacterIds,
+        ttsUntranslated: ttsUntranslatedBeatIds.length,
+        ttsUntranslatedLines: ttsUntranslatedBeatIds.length,
+        ttsUntranslatedBeatIds,
+        ttsSkippedNonVerbalLines,
+        durationSec: Number(totalSec.toFixed(3)),
+        wallMs: Date.now() - startedMs,
+        phaseTimings,
+        warnings,
+      };
+      throwIfAborted(signal);
+      await fs.writeFile(diagPath, JSON.stringify(diagnostics, null, 2), 'utf8');
+
+      return {
+        outputFile: finalMp4Name,
+        totalFrames: frameCount,
+        diagnosticsUrl: `/api/v1/download/${diagName}`,
+      };
+    } finally {
+      if (tracksCleanup !== null) {
+        tracksCleanup.srv.removeJson(tracksCleanup.key);
+        tracksCleanup = null;
+      }
+      await stopChild(ffProc, ffExitPromise);
+      cdp?.close();
+      if (targetId !== null && browser !== null && !browser.isClosed) {
+        await browser.devTools.closeTarget(targetId).catch(() => undefined);
+      }
+      await fs
+        .rm(jobTempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+        .catch((rmError: unknown) => {
+          logger.warn(
+            `[export] failed to remove job temp dir ${jobTempDir}: ${
+              rmError instanceof Error ? rmError.message : String(rmError)
+            }`,
+          );
+        });
+      for (const tmp of tempFiles) {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          try {
+            await fs.unlink(tmp);
+            break;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') break;
+            if (attempt === 2) break;
+            await new Promise((resolve) => setTimeout(resolve, 60));
+          }
+        }
+      }
+    }
+  };
+
+  return {
+    mode,
+    available: rustAvailable,
+    ...(rustVersion === undefined ? {} : { version: rustVersion }),
+    getRenderStats() {
+      const alive = browser !== null && !browser.isClosed;
+      return {
+        activeTasks,
+        completedSinceBrowserRestart,
+        browserAlive: alive,
+        ...(alive && browser !== null && browser.pid !== undefined
+          ? { browserPid: browser.pid }
+          : {}),
+      };
+    },
+    async execute(request, execCtx) {
+      activeTasks += 1;
+      try {
+        return await runExportJob(request, execCtx);
+      } finally {
+        activeTasks -= 1;
+        completedSinceBrowserRestart += 1;
+        await maybeRecycleBrowser().catch((error: unknown) => {
+          logger.warn(
+            `[export] singleton browser recycle failed: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        });
       }
     },
     async dispose() {
       if (disposed) return;
       disposed = true;
+      restartPending = false;
       const browsers = new Set<DirectChromiumBrowser>();
       const servers = new Set<StaticServer>();
       if (browser !== null) browsers.add(browser);

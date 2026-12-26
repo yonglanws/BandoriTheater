@@ -129,12 +129,31 @@ export interface ExportAdapterContext {
  * `createWorker` is optional (the pool falls back to its inert default worker);
  * `execute` drives `POST /api/v1/export` jobs.
  */
+/**
+ * Singleton-browser adapters (`hasWorkerFactory === false`) recycle the real
+ * browser inside the adapter itself, so RenderPool's fake per-worker recycle is
+ * disabled (`workerRecycleExports: 0`). Never mutates `render`.
+ */
+export function resolvePoolRenderConfig(
+  render: BandoriConfig['render'],
+  hasWorkerFactory: boolean,
+): BandoriConfig['render'] {
+  if (hasWorkerFactory) return render;
+  return { ...render, workerRecycleExports: 0 };
+}
+
 export interface ExportBridgeAdapter {
   readonly mode: ExportBridgeMode;
   readonly available: boolean;
   readonly version?: string;
   readonly createWorker?: RenderWorkerFactory;
   readonly execute: ExportExecutor;
+  getRenderStats?(): {
+    activeTasks: number;
+    completedSinceBrowserRestart: number;
+    browserAlive: boolean;
+    browserPid?: number;
+  };
   dispose?(): Promise<void> | void;
 }
 
@@ -849,7 +868,7 @@ export async function createHostRuntime(options: HostRuntimeOptions = {}): Promi
       : options.adapter;
 
   const pool = new RenderPool({
-    render: config.render,
+    render: resolvePoolRenderConfig(config.render, adapter?.createWorker !== undefined),
     exportJobs: config.export.exportJobs,
     ...(adapter?.createWorker === undefined ? {} : { createWorker: adapter.createWorker }),
   });

@@ -70,7 +70,7 @@ export function clampPboRingSize(value: number): number {
 }
 
 export const RenderConfigSchema = z.object({
-  concurrency: z.number().int().min(1).default(1),
+  concurrency: z.number().int().min(1).max(8).default(1),
   /** Clamped to `[2, 4]`. */
   pboRingSize: z.number().int().min(PBO_RING_MIN).max(PBO_RING_MAX).default(4),
   /** Single Linux `/dev/shm` threshold (MiB). */
@@ -82,7 +82,8 @@ export const RenderConfigSchema = z.object({
   cubism4SdkPath: z.string().default(''),
   fontPath: z.string().default('cache/fonts/JiangChengYuanTi_500W.ttf'),
   workerRecycleExports: z.number().int().min(1).default(5),
-  browserRecycleExports: z.number().int().min(1).default(30),
+  /** Singleton browser recycle threshold (`0` = disabled; default 30). */
+  browserRecycleExports: z.number().int().min(0).default(30),
   /** `0` = disabled. */
   minFreeMemoryMb: z.number().int().min(0).default(0),
 });
@@ -94,7 +95,7 @@ export const ExportConfigSchema = z.object({
   rustNapiPath: z.string().default(''),
   rustCliPath: z.string().default(''),
   /** `> 1` enables parallel segments when the story is at least 1800 frames. */
-  exportJobs: z.number().int().min(1).default(1),
+  exportJobs: z.number().int().min(1).max(8).default(1),
   outputDir: z.string().default('output'),
   fileRetentionHours: z.number().int().min(1).default(24),
 });
@@ -197,7 +198,7 @@ export const TtsConfigSchema = z.object({
   baseUrl: z.string().default(''),
   apiKey: z.string().default(''),
   /** Capped to 2 for gpt-sovits weight switches. */
-  concurrency: z.number().int().min(1).default(4),
+  concurrency: z.number().int().min(1).max(16).default(4),
   lookahead: z.number().int().min(0).default(4),
   timbreLockMode: z.enum(['normal', 'off']).default('normal'),
   /** Optional path to operator-supplied `plugin_config_oneshot_bang.json`. */

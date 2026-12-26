@@ -304,6 +304,8 @@ export interface RenderPoolOptions {
   readonly memoryProbe?: () => MemoryGuardrailSnapshot;
   readonly wsReconnectGraceMs?: number;
   readonly workerReadyTimeoutMs?: number;
+  /** Busy job timeout scanned by `sweep` (default 30 min; `<= 0` disables). */
+  readonly jobTimeoutMs?: number;
 }
 
 interface WorkerSlot {
@@ -330,7 +332,12 @@ interface ActiveJob {
   readonly slot: WorkerSlot;
   readonly queued: QueuedJob;
   readonly abort: AbortController;
+  readonly startedAtMs: number;
+  readonly timeoutMs: number;
 }
+
+/** Default busy-job timeout (30 minutes). */
+export const DEFAULT_RENDER_JOB_TIMEOUT_MS = 30 * 60 * 1_000;
 
 const defaultWorkerFactory: RenderWorkerFactory = () => ({
   dispose: () => undefined,
@@ -358,6 +365,7 @@ export class RenderPool {
   private readonly memoryProbe: () => MemoryGuardrailSnapshot;
   private readonly wsReconnectGraceMs: number;
   private readonly workerReadyTimeoutMs: number;
+  private readonly jobTimeoutMs: number;
 
   private readonly slots: WorkerSlot[] = [];
   private readonly queue: QueuedJob[] = [];
@@ -381,6 +389,7 @@ export class RenderPool {
     this.wsReconnectGraceMs = options.wsReconnectGraceMs ?? RENDER_POOL_DEFAULTS.wsReconnectGraceMs;
     this.workerReadyTimeoutMs =
       options.workerReadyTimeoutMs ?? RENDER_POOL_DEFAULTS.workerReadyTimeoutMs;
+    this.jobTimeoutMs = options.jobTimeoutMs ?? DEFAULT_RENDER_JOB_TIMEOUT_MS;
   }
 
   get concurrency(): number {
@@ -548,7 +557,8 @@ export class RenderPool {
 
   /**
    * Watchdog sweep: expire reconnect windows (fail the active job + recycle the
-   * worker) and time out workers stuck in `starting`.
+   * worker), time out workers stuck in `starting`, and cancel busy jobs that
+   * exceeded `jobTimeoutMs` (through the normal `cancel`/abort path).
    */
   sweep(nowMs: number = this.now()): void {
     if (this.stopped) return;
@@ -573,6 +583,16 @@ export class RenderPool {
       ) {
         this.recycleSlot(slot);
         changed = true;
+      }
+    }
+
+    for (const active of [...this.active.values()]) {
+      if (
+        active.timeoutMs > 0 &&
+        nowMs - active.startedAtMs >= active.timeoutMs &&
+        !active.queued.cancelled
+      ) {
+        this.cancel(active.queued.job.id, `job timed out after ${Math.round(active.timeoutMs)} ms`);
       }
     }
 
@@ -680,7 +700,13 @@ export class RenderPool {
     slot.state = 'busy';
     slot.currentJobId = queued.job.id;
     slot.currentAbort = abort;
-    this.active.set(queued.job.id, { slot, queued, abort });
+    this.active.set(queued.job.id, {
+      slot,
+      queued,
+      abort,
+      startedAtMs: this.now(),
+      timeoutMs: this.jobTimeoutMs,
+    });
 
     const externalSignal = queued.job.signal;
     const onExternalAbort = (): void => {
@@ -746,12 +772,16 @@ export class RenderPool {
   private afterJobCompleted(slot: WorkerSlot): void {
     if (this.stopped) return;
 
-    if (slot.exportsCompleted >= this.render.workerRecycleExports) {
+    if (
+      this.render.workerRecycleExports > 0 &&
+      slot.exportsCompleted >= this.render.workerRecycleExports
+    ) {
       this.recycleSlot(slot);
       return;
     }
 
     if (
+      this.render.browserRecycleExports > 0 &&
       this.browserExportsCompleted >= this.render.browserRecycleExports &&
       this.queue.length === 0 &&
       this.active.size === 0

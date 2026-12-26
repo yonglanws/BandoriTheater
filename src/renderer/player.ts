@@ -1720,26 +1720,67 @@ export class StoryPlayer implements RenderDriver {
     let rendered = 0;
     let repeated = 0;
     let totalBytes = 0;
-    for (let vf = startFrame; vf < endFrame; vf += 1) {
-      await this.prepareFrame(vf);
-      const steps = storyStepsForVideoFrame(vf, job.fps);
-      if (steps > 0) await this.stepFrames(steps);
-      const keyframe =
-        vf === startFrame ||
-        (job.keyframeIntervalFrames !== undefined &&
-          job.keyframeIntervalFrames > 0 &&
-          (vf - startFrame) % job.keyframeIntervalFrames === 0);
-      const result = await this.captureFrame(vf, keyframe);
-      if (result.repeated) repeated += 1;
-      else rendered += 1;
-      totalBytes += result.bytes;
+    const overlapConverter = this.converter;
+    if (overlapConverter !== null) {
+      // True PBO overlap streaming: enqueue each new frame into the PBO ring and
+      // harvest in strict FIFO order (`null` during warmup means still in flight,
+      // never a dropped/repeated frame). On abort or error discard in-flight slots
+      // without emitting buffered old frames as new ones.
+      let completed = false;
+      const sendOverlapBytes = (bytes: Uint8Array): void => {
+        this.lastFrameBytes = bytes;
+        this.renderedFrames += 1;
+        this.bytesSent += bytes.byteLength;
+        if (this.sender !== null) this.sender.sendFrame(bytes, { dedup: true });
+        rendered += 1;
+        totalBytes += bytes.byteLength;
+      };
+      try {
+        for (let vf = startFrame; vf < endFrame; vf += 1) {
+          if (this.phase === 'aborted') break;
+          await this.prepareFrame(vf);
+          const steps = storyStepsForVideoFrame(vf, job.fps);
+          if (steps > 0) await this.stepFrames(steps);
+          const glTexture = this.getCaptureGlTexture();
+          if (glTexture === null) {
+            throw new Error('gpuYuv420: capture GL texture unavailable during overlap render');
+          }
+          const bytes = await overlapConverter.enqueueAsync(glTexture);
+          if (bytes !== null) sendOverlapBytes(bytes);
+        }
+        if (this.phase === 'aborted') {
+          overlapConverter.discardPending();
+        } else {
+          const remaining = await overlapConverter.drainAll();
+          for (const bytes of remaining) sendOverlapBytes(bytes);
+          completed = true;
+        }
+      } finally {
+        if (!completed) overlapConverter.discardPending();
+      }
+      if (this.phase !== 'aborted') this.phase = 'finished';
+    } else {
+      for (let vf = startFrame; vf < endFrame; vf += 1) {
+        await this.prepareFrame(vf);
+        const steps = storyStepsForVideoFrame(vf, job.fps);
+        if (steps > 0) await this.stepFrames(steps);
+        const keyframe =
+          vf === startFrame ||
+          (job.keyframeIntervalFrames !== undefined &&
+            job.keyframeIntervalFrames > 0 &&
+            (vf - startFrame) % job.keyframeIntervalFrames === 0);
+        const result = await this.captureFrame(vf, keyframe);
+        if (result.repeated) repeated += 1;
+        else rendered += 1;
+        totalBytes += result.bytes;
+      }
+      this.phase = 'finished';
     }
 
     const finishedAt =
       typeof performance !== 'undefined' && typeof performance.now === 'function'
         ? performance.now()
         : Date.now();
-    this.phase = 'finished';
     return {
       jobId: job.jobId,
       totalVideoFrames: job.totalVideoFrames,

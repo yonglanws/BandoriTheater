@@ -252,6 +252,8 @@ export interface GpuYuv420Options {
   flipY?: boolean;
   /** Inject a custom yield for fence polling (tests). */
   yieldFn?: YieldFn;
+  /** Wall-clock fence wait deadline in ms (default 2000; tests may inject short value). */
+  fenceTimeoutMs?: number;
 }
 
 export interface GpuYuv420Frame {
@@ -265,7 +267,8 @@ export interface GpuYuv420Frame {
 
 export interface PendingYuvFrame {
   readonly slot: number;
-  read(): Promise<GpuYuv420Frame>;
+  readonly generation: number;
+  read(target?: Uint8Array): Promise<GpuYuv420Frame>;
 }
 
 export interface GpuYuv420Diagnostics {
@@ -289,6 +292,10 @@ interface CapturedGlState {
   activeTexture: number;
   texture2d: WebGLTexture | null;
   pbo: WebGLBuffer | null;
+  packAlignment: number;
+  packRowLength: number;
+  packSkipPixels: number;
+  packSkipRows: number;
   scissorTest: boolean;
   blend: boolean;
   depthTest: boolean;
@@ -338,6 +345,10 @@ function captureGlState(gl: WebGL2RenderingContext): CapturedGlState {
     activeTexture: gl.getParameter(gl.ACTIVE_TEXTURE) as number,
     texture2d: gl.getParameter(gl.TEXTURE_BINDING_2D) as WebGLTexture | null,
     pbo: gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING) as WebGLBuffer | null,
+    packAlignment: gl.getParameter(gl.PACK_ALIGNMENT) as number,
+    packRowLength: gl.getParameter(gl.PACK_ROW_LENGTH) as number,
+    packSkipPixels: gl.getParameter(gl.PACK_SKIP_PIXELS) as number,
+    packSkipRows: gl.getParameter(gl.PACK_SKIP_ROWS) as number,
     scissorTest: gl.isEnabled(gl.SCISSOR_TEST),
     blend: gl.isEnabled(gl.BLEND),
     depthTest: gl.isEnabled(gl.DEPTH_TEST),
@@ -365,6 +376,10 @@ function restoreGlState(gl: WebGL2RenderingContext, state: CapturedGlState): voi
   gl.activeTexture(state.activeTexture);
   gl.bindTexture(gl.TEXTURE_2D, state.texture2d);
   gl.bindBuffer(gl.PIXEL_PACK_BUFFER, state.pbo);
+  gl.pixelStorei(gl.PACK_ALIGNMENT, state.packAlignment);
+  gl.pixelStorei(gl.PACK_ROW_LENGTH, state.packRowLength);
+  gl.pixelStorei(gl.PACK_SKIP_PIXELS, state.packSkipPixels);
+  gl.pixelStorei(gl.PACK_SKIP_ROWS, state.packSkipRows);
   const toggle = (cap: number, enabled: boolean) => {
     if (enabled) gl.enable(cap);
     else gl.disable(cap);
@@ -384,6 +399,9 @@ function restoreGlState(gl: WebGL2RenderingContext, state: CapturedGlState): voi
 
 interface PboSlot {
   readonly buffer: WebGLBuffer;
+  inUse: boolean;
+  generation: number;
+  sync: WebGLSync | null;
 }
 
 /** Same-context WebGL2 BT.709 YUV420 converter with an async PBO ring. */
@@ -399,6 +417,7 @@ export class GpuYuv420Converter {
   private readonly gl: WebGL2RenderingContext;
   private readonly flipY: number;
   private readonly yieldFn: YieldFn;
+  private readonly fenceTimeoutMs: number;
   private readonly program: WebGLProgram;
   private readonly vao: WebGLVertexArrayObject | null;
   private readonly fbo: WebGLFramebuffer;
@@ -409,7 +428,7 @@ export class GpuYuv420Converter {
   private readonly uniformOutSize: WebGLUniformLocation | null;
   private readonly uniformFlipY: WebGLUniformLocation | null;
   private nextSlot = 0;
-  private pendingCount = 0;
+  private readonly overlapQueue: Array<{ handle: PendingYuvFrame; target?: Uint8Array }> = [];
   private disposed = false;
   private framesConverted = 0;
   private fallbackReads = 0;
@@ -429,24 +448,24 @@ export class GpuYuv420Converter {
     this.format = format;
     this.flipY = options.flipY === false ? 0 : 1;
     this.yieldFn = options.yieldFn ?? createMessageChannelYield();
+    this.fenceTimeoutMs = Math.max(0, options.fenceTimeoutMs ?? 2000);
     this.pboRingSize = clampPboRingSize(options.pboRingSize ?? GPU_PBO_RING_DEFAULT);
     const packed = packedOutputSize(width, height, format);
     this.outWidth = packed.outWidth;
     this.outHeight = packed.outHeight;
     this.frameBytes = packed.frameBytes;
 
-    this.program = linkProgram(
-      gl,
-      FULLSCREEN_VERTEX_SHADER,
-      format === 'nv12' ? NV12_FRAGMENT_SHADER : I420_FRAGMENT_SHADER,
-    );
-    this.uniformSource = gl.getUniformLocation(this.program, 'uSource');
-    this.uniformSrcSize = gl.getUniformLocation(this.program, 'uSrcSize');
-    this.uniformOutSize = gl.getUniformLocation(this.program, 'uOutSize');
-    this.uniformFlipY = gl.getUniformLocation(this.program, 'uFlipY');
-
     const state = captureGlState(gl);
     try {
+      this.program = linkProgram(
+        gl,
+        FULLSCREEN_VERTEX_SHADER,
+        format === 'nv12' ? NV12_FRAGMENT_SHADER : I420_FRAGMENT_SHADER,
+      );
+      this.uniformSource = gl.getUniformLocation(this.program, 'uSource');
+      this.uniformSrcSize = gl.getUniformLocation(this.program, 'uSrcSize');
+      this.uniformOutSize = gl.getUniformLocation(this.program, 'uOutSize');
+      this.uniformFlipY = gl.getUniformLocation(this.program, 'uFlipY');
       this.vao = gl.createVertexArray();
       gl.bindVertexArray(this.vao);
 
@@ -457,19 +476,10 @@ export class GpuYuv420Converter {
         if (buffer === null) throw new Error('gpuYuv420: gl.createBuffer failed for PBO');
         gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
         gl.bufferData(gl.PIXEL_PACK_BUFFER, this.frameBytes, gl.STREAM_READ);
-        this.pboSlots.push({ buffer });
+        this.pboSlots.push({ buffer, inUse: false, generation: 0, sync: null });
       }
     } finally {
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, state.pbo);
-      gl.bindVertexArray(state.vao);
-      gl.bindTexture(gl.TEXTURE_2D, state.texture2d);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, state.framebuffer);
-      gl.viewport(
-        state.viewport[0] ?? 0,
-        state.viewport[1] ?? 0,
-        state.viewport[2] ?? 0,
-        state.viewport[3] ?? 0,
-      );
+      restoreGlState(gl, state);
     }
   }
 
@@ -515,15 +525,17 @@ export class GpuYuv420Converter {
     };
   }
 
-  /** True when the async PBO ring can accept another frame without waiting. */
+  /** True when the async PBO ring has at least one idle slot. */
   get hasFreeSlot(): boolean {
-    return this.pendingCount < this.pboRingSize;
+    return this.pboSlots.some((slot) => !slot.inUse);
   }
 
-  /** Draw the source texture into the packed output FBO (shared by both paths). */
-  private drawPack(sourceTexture: WebGLTexture): CapturedGlState {
+  /**
+   * Draw the source texture into the packed output FBO.
+   * Caller MUST capture GL state before calling and `restoreGlState` in `finally`.
+   */
+  private drawPack(sourceTexture: WebGLTexture): void {
     const gl = this.gl;
-    const state = captureGlState(gl);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
     gl.viewport(0, 0, this.outWidth, this.outHeight);
     gl.disable(gl.SCISSOR_TEST);
@@ -541,85 +553,234 @@ export class GpuYuv420Converter {
     gl.uniform2f(this.uniformOutSize, this.outWidth, this.outHeight);
     gl.uniform1f(this.uniformFlipY, this.flipY);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    return state;
+  }
+
+  private setCompactPackParams(): void {
+    const gl = this.gl;
+    gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
+    gl.pixelStorei(gl.PACK_ROW_LENGTH, 0);
+    gl.pixelStorei(gl.PACK_SKIP_PIXELS, 0);
+    gl.pixelStorei(gl.PACK_SKIP_ROWS, 0);
   }
 
   /**
    * Enqueue one async conversion into the next PBO ring slot.
-   * Call `read()` on the returned handle (in FIFO order) to harvest the bytes.
+   * Overwrites the slot's previous generation if still unread; handles from an
+   * older generation fail `read()` with a `PBO handle expired` error rather than
+   * returning another frame's pixels. Call `read()` in FIFO order to harvest.
    */
   enqueue(sourceTexture: WebGLTexture): PendingYuvFrame {
     if (this.disposed) throw new Error('gpuYuv420: converter disposed');
     const gl = this.gl;
-    const slot = this.nextSlot;
+    const slotIndex = this.nextSlot;
     this.nextSlot = (this.nextSlot + 1) % this.pboRingSize;
-    const pbo = this.pboSlots[slot]?.buffer;
-    if (pbo === undefined) throw new Error(`gpuYuv420: PBO slot ${slot} missing`);
+    const slot = this.pboSlots[slotIndex];
+    if (slot === undefined) throw new Error(`gpuYuv420: PBO slot ${slotIndex} missing`);
 
-    const state = this.drawPack(sourceTexture);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
-    gl.readPixels(0, 0, this.outWidth, this.outHeight, gl.RGBA, gl.UNSIGNED_BYTE, 0);
-    const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-    if (fence === null) throw new Error('gpuYuv420: gl.fenceSync failed');
-    // Single flush per enqueue; NEVER inside the fence wait loop.
-    gl.flush();
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, state.pbo);
-    restoreGlState(gl, state);
+    // Ring wrap around an unread slot: retire its fence once and invalidate its handle.
+    if (slot.sync !== null) {
+      const staleSync = slot.sync;
+      slot.sync = null;
+      gl.deleteSync(staleSync);
+    }
+    slot.inUse = true;
+    slot.generation += 1;
+    const capturedGeneration = slot.generation;
 
-    this.pendingCount += 1;
-    let consumed = false;
-    return {
-      slot,
-      read: async (): Promise<GpuYuv420Frame> => {
-        if (consumed) throw new Error('gpuYuv420: pending frame already read');
-        consumed = true;
-        const bytes = await this.readSlot(slot, fence);
-        this.pendingCount = Math.max(0, this.pendingCount - 1);
-        this.framesConverted += 1;
-        return {
-          bytes,
-          format: this.format,
-          width: this.width,
-          height: this.height,
-          slot,
-          usedPbo: true,
-        };
-      },
+    const state = captureGlState(gl);
+    let createdFence: WebGLSync | null = null;
+    try {
+      this.drawPack(sourceTexture);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.buffer);
+      this.setCompactPackParams();
+      gl.readPixels(0, 0, this.outWidth, this.outHeight, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (fence === null) throw new Error('gpuYuv420: gl.fenceSync failed');
+      createdFence = fence;
+      slot.sync = fence;
+      // Single flush per enqueue; NEVER inside the fence wait loop.
+      gl.flush();
+    } catch (error) {
+      if (slot.generation === capturedGeneration) {
+        const toDelete = slot.sync ?? createdFence;
+        slot.sync = null;
+        if (toDelete !== null) gl.deleteSync(toDelete);
+        slot.inUse = false;
+      } else if (createdFence !== null && slot.sync !== createdFence) {
+        gl.deleteSync(createdFence);
+      }
+      throw error;
+    } finally {
+      restoreGlState(gl, state);
+    }
+
+    let inflight: Promise<GpuYuv420Frame> | null = null;
+    const read = (target?: Uint8Array): Promise<GpuYuv420Frame> => {
+      if (inflight === null) {
+        inflight = (async () => {
+          const bytes = await this.readSlot(slotIndex, capturedGeneration, target);
+          this.framesConverted += 1;
+          return {
+            bytes,
+            format: this.format,
+            width: this.width,
+            height: this.height,
+            slot: slotIndex,
+            usedPbo: true,
+          };
+        })();
+      }
+      if (target === undefined) return inflight;
+      return inflight.then((frame) => ({
+        ...frame,
+        bytes: copyIntoTarget(frame.bytes, target),
+      }));
     };
+
+    return { slot: slotIndex, generation: capturedGeneration, read };
   }
 
   /** Convenience: enqueue + immediately await the frame (still uses the PBO ring). */
-  async convert(sourceTexture: WebGLTexture): Promise<GpuYuv420Frame> {
+  async convert(sourceTexture: WebGLTexture, target?: Uint8Array): Promise<GpuYuv420Frame> {
     const pending = this.enqueue(sourceTexture);
-    return pending.read();
+    return pending.read(target);
   }
 
-  private async readSlot(slot: number, fence: WebGLSync): Promise<Uint8Array> {
+  /**
+   * True 4-slot pipelined overlap:
+   * - Enqueues the new frame (draw + PBO readPixels + fence + single flush) first.
+   * - While the in-flight pipeline has fewer frames than ring capacity, returns
+   *   `null` (frame still in flight; NOT a repeat or dropped frame).
+   * - Once full, harvests the OLDEST in-flight handle in FIFO order and returns
+   *   its bytes. Call `drainAll()` at stream end to collect remaining frames.
+   */
+  async enqueueAsync(
+    sourceTexture: WebGLTexture,
+    reuseBuffer?: Uint8Array,
+  ): Promise<Uint8Array | null> {
+    if (this.disposed) throw new Error('gpuYuv420: converter disposed');
+    const handle = this.enqueue(sourceTexture);
+    this.overlapQueue.push(
+      reuseBuffer === undefined ? { handle } : { handle, target: reuseBuffer },
+    );
+    if (this.overlapQueue.length < this.pboRingSize) return null;
+    const oldest = this.overlapQueue.shift();
+    if (oldest === undefined) return null;
+    const frame = await oldest.handle.read(oldest.target);
+    return frame.bytes;
+  }
+
+  /** Collect all remaining in-flight frames in strict FIFO order. */
+  async drainAll(): Promise<Uint8Array[]> {
+    const out: Uint8Array[] = [];
+    while (this.overlapQueue.length > 0) {
+      const item = this.overlapQueue.shift();
+      if (item === undefined) break;
+      const frame = await item.handle.read(item.target);
+      out.push(frame.bytes);
+    }
+    return out;
+  }
+
+  /**
+   * Abort/discard in-flight overlap without reading or emitting stale frames.
+   * Deletes every still-owned fence once, releases slots, and invalidates all
+   * outstanding handles via generation bump.
+   */
+  discardPending(): void {
     const gl = this.gl;
-    await this.waitFence(fence);
-    const pbo = this.pboSlots[slot]?.buffer;
-    if (pbo === undefined) throw new Error(`gpuYuv420: PBO slot ${slot} missing`);
-    const bytes = new Uint8Array(this.frameBytes);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo);
-    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, bytes);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-    gl.deleteSync(fence);
-    return bytes;
+    for (const slot of this.pboSlots) {
+      if (slot.sync !== null) {
+        const sync = slot.sync;
+        slot.sync = null;
+        gl.deleteSync(sync);
+      }
+      slot.inUse = false;
+      slot.generation += 1;
+    }
+    this.overlapQueue.length = 0;
   }
 
-  /** Poll the fence without flushing; yields via MessageChannel between polls. */
+  private async readSlot(
+    slotIndex: number,
+    capturedGeneration: number,
+    target?: Uint8Array,
+  ): Promise<Uint8Array> {
+    const gl = this.gl;
+    const slot = this.pboSlots[slotIndex];
+    if (slot === undefined || !slot.inUse || slot.generation !== capturedGeneration) {
+      throw new Error(
+        `gpuYuv420: PBO handle expired (slot ${slotIndex}, generation ${capturedGeneration})`,
+      );
+    }
+
+    const prevPbo = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING) as WebGLBuffer | null;
+    const prevPack = {
+      alignment: gl.getParameter(gl.PACK_ALIGNMENT) as number,
+      rowLength: gl.getParameter(gl.PACK_ROW_LENGTH) as number,
+      skipPixels: gl.getParameter(gl.PACK_SKIP_PIXELS) as number,
+      skipRows: gl.getParameter(gl.PACK_SKIP_ROWS) as number,
+    };
+
+    try {
+      const fence = slot.sync;
+      if (fence !== null) await this.waitFence(fence);
+      if (!slot.inUse || slot.generation !== capturedGeneration) {
+        throw new Error(`gpuYuv420: PBO handle expired during fence wait (slot ${slotIndex})`);
+      }
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.buffer);
+      this.setCompactPackParams();
+      const fits = target !== undefined && target.byteLength >= this.frameBytes;
+      const bytes = fits ? (target as Uint8Array) : new Uint8Array(this.frameBytes);
+      const view = fits ? bytes.subarray(0, this.frameBytes) : bytes;
+      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, view);
+      return view;
+    } finally {
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, prevPbo);
+      gl.pixelStorei(gl.PACK_ALIGNMENT, prevPack.alignment);
+      gl.pixelStorei(gl.PACK_ROW_LENGTH, prevPack.rowLength);
+      gl.pixelStorei(gl.PACK_SKIP_PIXELS, prevPack.skipPixels);
+      gl.pixelStorei(gl.PACK_SKIP_ROWS, prevPack.skipRows);
+      // Release slot + delete owned fence exactly once (only if not recycled by newer generation).
+      if (slot !== undefined && slot.generation === capturedGeneration) {
+        if (slot.sync !== null) {
+          const sync = slot.sync;
+          slot.sync = null;
+          gl.deleteSync(sync);
+        }
+        slot.inUse = false;
+      }
+    }
+  }
+
+  /**
+   * Poll the fence with `clientWaitSync(fence, 0, 0)` (WebGL2 forbids non-zero
+   * timeouts). Never calls `gl.flush()` here; yields periodically; enforces a
+   * real wall-clock deadline and throws on `WAIT_FAILED` or timeout. The caller
+   * owns `deleteSync` of `fence` (done in `readSlot` `finally`).
+   */
   private async waitFence(fence: WebGLSync): Promise<void> {
     const gl = this.gl;
-    const maxPolls = 1000;
-    for (let poll = 0; poll < maxPolls; poll += 1) {
+    const timeoutMs = this.fenceTimeoutMs;
+    const deadline = Date.now() + timeoutMs;
+    let polls = 0;
+    for (;;) {
       const status = gl.clientWaitSync(fence, 0, 0);
       if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) return;
-      if (status === gl.WAIT_FAILED) throw new Error('gpuYuv420: fence wait failed');
-      await this.yieldFn();
+      if (status === gl.WAIT_FAILED) {
+        throw new Error(`gpuYuv420: fence wait failed (WAIT_FAILED, poll ${polls})`);
+      }
+      polls += 1;
+      if (Date.now() >= deadline) {
+        this.fenceTimeouts += 1;
+        throw new Error(`gpuYuv420: fence wait timed out after ${timeoutMs}ms (polls=${polls})`);
+      }
+      if (polls % 64 === 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      } else {
+        await this.yieldFn();
+      }
     }
-    this.fenceTimeouts += 1;
-    // Last-resort blocking wait; still no gl.flush() here.
-    gl.clientWaitSync(fence, 0, 1_000_000);
   }
 
   /**
@@ -629,25 +790,31 @@ export class GpuYuv420Converter {
   convertSync(sourceTexture: WebGLTexture): GpuYuv420Frame {
     if (this.disposed) throw new Error('gpuYuv420: converter disposed');
     const gl = this.gl;
-    const state = this.drawPack(sourceTexture);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-    const bytes = new Uint8Array(this.frameBytes);
-    gl.readPixels(0, 0, this.outWidth, this.outHeight, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
-    restoreGlState(gl, state);
-    this.fallbackReads += 1;
-    this.framesConverted += 1;
-    return {
-      bytes,
-      format: this.format,
-      width: this.width,
-      height: this.height,
-      slot: -1,
-      usedPbo: false,
-    };
+    const state = captureGlState(gl);
+    try {
+      this.drawPack(sourceTexture);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      this.setCompactPackParams();
+      const bytes = new Uint8Array(this.frameBytes);
+      gl.readPixels(0, 0, this.outWidth, this.outHeight, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+      this.fallbackReads += 1;
+      this.framesConverted += 1;
+      return {
+        bytes,
+        format: this.format,
+        width: this.width,
+        height: this.height,
+        slot: -1,
+        usedPbo: false,
+      };
+    } finally {
+      restoreGlState(gl, state);
+    }
   }
 
   dispose(): void {
     if (this.disposed) return;
+    this.discardPending();
     this.disposed = true;
     const gl = this.gl;
     for (const slot of this.pboSlots) {
@@ -659,6 +826,12 @@ export class GpuYuv420Converter {
     gl.deleteProgram(this.program);
     if (this.vao !== null) gl.deleteVertexArray(this.vao);
   }
+}
+
+function copyIntoTarget(bytes: Uint8Array, target: Uint8Array): Uint8Array {
+  if (target.byteLength < bytes.byteLength) return bytes;
+  target.set(bytes.subarray(0, bytes.byteLength), 0);
+  return bytes.byteLength === target.byteLength ? target : target.subarray(0, bytes.byteLength);
 }
 
 /** Human-readable WebGL renderer string for `BridgeInitResult.webglRenderer`. */

@@ -15,6 +15,7 @@
 import { getBandProfile } from '../../common/bandori/bands.js';
 import { getCharacterProfile, type CharacterProfile } from '../../common/bandori/characters.js';
 import { CAMERA_DURATIONS } from '../../common/storySchema.js';
+import { DEFAULT_MAX_ON_STAGE, LINE_LIMITS } from '../../common/bandori/lintLimits.js';
 import type { LlmMessage } from './llmClient.js';
 import type { RagExemplar, StagedPlan } from './staged.js';
 
@@ -54,26 +55,11 @@ export const OFFICIAL_PACING = {
   nnfModernShare: 0.136,
 } as const;
 
-/** Hard/soft line-length thresholds shared by prompts and the linter. */
-export const LINE_LIMITS = {
-  cnWarn: 42,
-  cnError: 65,
-  jpWarn: 52,
-  jpError: 75,
-  /** Rana (38) / Mutsumi (338) brevity: `WARN` above these. */
-  cnShortWarn: 18,
-  jpShortWarn: 22,
-  /** Single visual row without a break: `WARN` above these. */
-  cnRowWarn: 20,
-  jpRowWarn: 26,
-  maxNewlines: 2,
-} as const;
+/** Hard/soft line-length and default on-stage limits (single source: `common/bandori/lintLimits`). */
+export { DEFAULT_MAX_ON_STAGE, LINE_LIMITS };
 
 /** Character ids that speak in clipped, minimal lines (Rana / Mutsumi). */
 export const TERSE_CHARACTER_IDS: readonly number[] = [38, 338];
-
-/** Default on-stage cap: strictly solo (4) or duo (3,7) — max 2 characters simultaneously. */
-export const DEFAULT_MAX_ON_STAGE = 2;
 
 /** Smooth camera transition defaults (NotesTheater-calibrated, 16:9). */
 export const SMOOTH_CAMERA_DEFAULTS: Readonly<Record<string, number>> = {

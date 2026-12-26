@@ -622,22 +622,31 @@ describe('BandoriOfficialLinter', () => {
     expect(hasRule(exempt, 'SPEAKER_VISIBLE')).toBe(false);
   });
 
-  it('STAGE_CROWDING: trio without ±95 px offsets warns, 4+ errors', () => {
-    const trio = lintStoryScript(
-      cleanStory({
-        appearCharacters: [
-          { characterId: 6, costumeType: '006_casual-2023' },
-          { characterId: 7, costumeType: '007_casual-2023' },
-          { characterId: 10, costumeType: '010_casual-2023' },
-        ],
-        beats: [
-          { kind: 'layout', id: 'l1', layoutType: 2, characterId: 6, sideTo: 3 },
-          { kind: 'layout', id: 'l2', layoutType: 2, characterId: 7, sideTo: 4 },
-          { kind: 'layout', id: 'l3', layoutType: 2, characterId: 10, sideTo: 7 },
-          { kind: 'say', id: 's', speakerId: 6, displayName: '蘭', body: '……', lipSyncMode: 1 },
-        ],
-      }),
-    );
+  it('STAGE_CROWDING: default maxOnStage=2 flags trio as ERROR; explicit maxOnStage=3 warns without ±95 px; 4+ errors', () => {
+    const trioStory = cleanStory({
+      appearCharacters: [
+        { characterId: 6, costumeType: '006_casual-2023' },
+        { characterId: 7, costumeType: '007_casual-2023' },
+        { characterId: 10, costumeType: '010_casual-2023' },
+      ],
+      beats: [
+        { kind: 'layout', id: 'l1', layoutType: 2, characterId: 6, sideTo: 3 },
+        { kind: 'layout', id: 'l2', layoutType: 2, characterId: 7, sideTo: 4 },
+        { kind: 'layout', id: 'l3', layoutType: 2, characterId: 10, sideTo: 7 },
+        { kind: 'say', id: 's', speakerId: 6, displayName: '蘭', body: '……', lipSyncMode: 1 },
+      ],
+    });
+    // Unified default maxOnStage is 2: trio exceeds cap and must not be encouraged via ±95 px hints.
+    const trioDefault = lintStoryScript(trioStory);
+    expect(hasRule(trioDefault, 'STAGE_CROWDING', 'ERROR')).toBe(true);
+    expect(
+      trioDefault.diagnostics.some(
+        (d) => d.ruleId === 'STAGE_CROWDING' && (d.hint ?? '').includes('±95'),
+      ),
+    ).toBe(false);
+
+    // Explicit opt-in maxOnStage=3 retains the legacy trio widening WARN guidance.
+    const trio = lintStoryScript(trioStory, { maxOnStage: 3 });
     expect(hasRule(trio, 'STAGE_CROWDING', 'WARN')).toBe(true);
 
     const four = lintStoryScript(

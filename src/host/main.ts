@@ -32,6 +32,7 @@ import {
 import type { Diagnostic, HealthResponse } from '../common/apiSchema.js';
 import type { BandoriConfig } from '../common/configSchema.js';
 import { exportGbpScenario, importGbpScenario } from '../common/bandori/gbpImporter.js';
+import { DEFAULT_MAX_ON_STAGE } from '../common/bandori/lintLimits.js';
 import { isSafeId, toPosixPath } from '../common/pathUtils.js';
 import { StoryScriptSchema, type StoryScript } from '../common/storySchema.js';
 
@@ -333,7 +334,7 @@ async function buildStagedCatalog(
 }
 
 /** Asset-validity options for the linter; empty lists never constrain a story. */
-async function buildLintOptions(catalog: CatalogService): Promise<BandoriLinterOptions> {
+export async function buildLintOptions(catalog: CatalogService): Promise<BandoriLinterOptions> {
   try {
     const [backgrounds, bgm, se, outfits] = await Promise.all([
       catalog.backgrounds(),
@@ -343,6 +344,7 @@ async function buildLintOptions(catalog: CatalogService): Promise<BandoriLinterO
     ]);
     const validCostumes = groupOutfitsByCharacter(outfits);
     return {
+      maxOnStage: DEFAULT_MAX_ON_STAGE,
       ...(backgrounds.length > 0 ? { validBgIds: backgrounds.map((entry) => entry.bgId) } : {}),
       ...(bgm.length > 0 ? { validBgmIds: bgm.map((entry) => entry.id) } : {}),
       ...(se.length > 0
@@ -351,7 +353,7 @@ async function buildLintOptions(catalog: CatalogService): Promise<BandoriLinterO
       ...(Object.keys(validCostumes).length > 0 ? { validCostumes } : {}),
     };
   } catch {
-    return {};
+    return { maxOnStage: DEFAULT_MAX_ON_STAGE };
   }
 }
 

@@ -10,11 +10,11 @@
  * |---|---|---|
  * | `LINE_LEN_JP` | WARN/ERROR | JP chars > 52 / > 75 (Rana/Mutsumi > 22) |
  * | `LINE_LEN_CN` | WARN/ERROR | CN chars > 42 / > 65 (Rana/Mutsumi > 18) |
- * | `LINE_BREAK_MAX` | WARN/ERROR | > 2 `\n`, or a row > 28 JP / 26 CN chars |
+ * | `LINE_BREAK_MAX` | WARN/ERROR | > 2 `\n`, or a row > 26 JP / 20 CN chars |
  * | `VALID_ASSETS` | ERROR | unknown character / bg / bgm / se / costume (NPC 200..299 ok) |
  * | `VALID_MOTION_EXPR` | ERROR | clip missing from the resolved model |
  * | `SPEAKER_VISIBLE` | ERROR | `lipSyncMode 1` speaker offstage |
- * | `STAGE_CROWDING` | WARN/ERROR | 3 without ±95 px offsets, > 3 onstage |
+ * | `STAGE_CROWDING` | WARN/ERROR | > maxOnStage (default 2) onstage; explicit maxOnStage>=3 trio without ±95 px warns |
  * | `MOTION_CONSEC_DEDUP` | WARN | same motion back-to-back by one speaker |
  * | `EXPR_DEFAULTS_OK` | INFO | `"default"` expressions are expected |
  * | `NO_ZERO_GAP_ACTION` | ERROR | blocking fade / BG swap (`durationSec > 0`) → say without wait |
@@ -43,13 +43,15 @@ import {
   type SoundBeat,
   type ChoiceBeat,
 } from '../../common/storySchema.js';
+import { DEFAULT_MAX_ON_STAGE, LINE_LIMITS } from '../../common/bandori/lintLimits.js';
 import {
-  LINE_LIMITS,
   TERSE_CHARACTER_IDS,
   VOICE_HONORIFIC_RULES,
   VOICE_PRONOUN_RULES,
   type StoryLanguage,
 } from './prompts.js';
+
+export { DEFAULT_MAX_ON_STAGE, LINE_LIMITS };
 
 // ---------------------------------------------------------------------------
 // Rule ids
@@ -137,19 +139,18 @@ export interface BandoriLinterOptions {
 // Small helpers
 // ---------------------------------------------------------------------------
 
-const DEFAULT_MAX_ON_STAGE = 3;
 /** Minimum gap after a transition when the beat itself declares no duration. */
 export const ACTION_GAP_DEFAULT_SEC = 0.5;
 /** MyGO!!!!! / Ave Mujica mood fades run 1.2–1.5 s instead of 0.5 s. */
 export const MYGO_ACTION_GAP_SEC = 1.2;
 
 /**
- * Soft single-visual-row width (`WARN`) measured on official GBP lines:
- * CN wraps at ~22 chars and JP at ~24, so 26 / 28 leaves the genuine
- * over-wide rows flagged without drowning official episodes in WARNs.
+ * Soft single-visual-row width (`WARN`) — aliases of `LINE_LIMITS.cnRowWarn`
+ * (20 CN) and `LINE_LIMITS.jpRowWarn` (26 JP) so prompt instructions and linter
+ * diagnostics share one threshold.
  */
-export const ROW_WARN_CN = 26;
-export const ROW_WARN_JP = 28;
+export const ROW_WARN_CN = LINE_LIMITS.cnRowWarn;
+export const ROW_WARN_JP = LINE_LIMITS.jpRowWarn;
 
 /** GBP recurring NPCs (staff, teachers, passers-by) live in the `200..299` id band. */
 export const RECURRING_NPC_MIN_ID = 200;
@@ -553,17 +554,21 @@ function lintCrowding(
       state,
       'STAGE_CROWDING',
       allowEnsembleWide ? 'WARN' : 'ERROR',
-      `${count} characters on stage at once (official: 4+ is 0% of talks)`,
+      `${count} characters on stage at once (max ${maxOnStage}; solo/duo official norm)`,
       {
         beatId,
         beatIndex: index,
-        hint: 'Exit the least-recent non-speaking character, or set meta.allowEnsembleWide.',
+        hint:
+          maxOnStage <= 2
+            ? 'Keep at most 2 characters on stage: exit the least-recent non-speaking character, or set meta.allowEnsembleWide.'
+            : 'Exit the least-recent non-speaking character, or set meta.allowEnsembleWide.',
       },
     );
     return;
   }
 
-  if (count === 3 && !allowEnsembleWide) {
+  // Trio ±95 px widening guidance only applies when a caller explicitly allows 3 on stage.
+  if (maxOnStage >= 3 && count === 3 && !allowEnsembleWide) {
     const offsets = [...state.onstage.values()].map((actor) => actor.offsetX);
     const widened =
       offsets.some((offset) => offset <= -50) && offsets.some((offset) => offset >= 50);

@@ -65,7 +65,6 @@ rag:
 | `mined-bgm.json` | 132 组剧情/歌曲 BGM 情绪与精确大小写 `.mp3` 文件名线索 |
 | `mined-se.json` | 133 条官方常见音效语义 |
 | `mined-motions.json` | 120 种 Live2D 动作与 29 种表情分布 |
-| `official-targets.json` | 官方剧本量化目标：每集台词 P50 `59`（P25–P75：`53–65`）、地点条 P50 `2`、背景切换 P50 `1`、BGM 切换 P50 `2`、音效 P50 `2`、省略号占比 P50 `37.5%`、CN 单句 P50 `19` 字（P95 `42`）、JP 单句 P50 `25` 字（P95 `47`） |
 
 ### 构建本地 RAG 索引（`cache/rag/corpus.sq8.bin`）
 

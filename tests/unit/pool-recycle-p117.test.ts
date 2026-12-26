@@ -333,7 +333,7 @@ async function makeP117Adapter(opts: {
   planSegmentsImpl?: (range: unknown, jobs: number) => Promise<unknown>;
   onSegFfmpegSpawn?: () => void;
   onSegFfmpegExit?: () => void;
-  holdMainScreenshot?: (mainIndex: number) => Promise<void>;
+  holdMainScreenshot?: (jobTag: string) => Promise<void>;
   onConcatMix?: (spec: { segments: Array<{ path: string; frames: number }> }) => void;
 }) {
   const root = await makeTempDir('adapter');
@@ -383,6 +383,7 @@ async function makeP117Adapter(opts: {
     const info = targetInfo.get(wsUrl) ?? { role: 'main' as const, mainIndex: 0 };
     let shotCount = 0;
     let prescanDiagCalls = 0;
+    let jobTag = '';
     const fake = {
       pageErrors: [] as string[],
       open: async () => undefined,
@@ -390,6 +391,11 @@ async function makeP117Adapter(opts: {
       eval: async (expr: string) => {
         if (expr.includes('Boolean(window.__BANDORI_THEATER__)')) return true;
         if (expr.includes('.init(')) {
+          const m = /\.init\((\{.*\})\)/.exec(expr);
+          if (m?.[1] !== undefined) {
+            const payload = JSON.parse(m[1]) as { fps?: number };
+            jobTag = `fps:${String(payload.fps ?? 0)}`;
+          }
           return { webglRenderer: 'fake-gl', cubism2Loaded: false, cubism4Loaded: false };
         }
         if (expr.includes('.loadStory(')) return { estimatedFrames: 3_600 };
@@ -411,7 +417,7 @@ async function makeP117Adapter(opts: {
         if (sendOpts?.signal?.aborted) throw sendOpts.signal.reason ?? new Error('aborted');
         if (method !== 'Page.captureScreenshot') return {};
         if (info.role === 'main' && opts.holdMainScreenshot !== undefined) {
-          await opts.holdMainScreenshot(info.mainIndex);
+          await opts.holdMainScreenshot(jobTag);
         }
         shotCount += 1;
         return { data: 'AAAA' };
@@ -587,8 +593,10 @@ describe('P1-17 adapter singleton browser real recycle and activeTasks==0 gate',
 
     const { adapter, browsers } = await makeP117Adapter({
       browserRecycleExports: 1,
-      holdMainScreenshot: async (mainIndex) => {
-        if (mainIndex === 1) {
+      // Tag jobs by their own init fps so jobB is always the parked screenshotter
+      // regardless of which concurrent execute() creates its browser target first.
+      holdMainScreenshot: async (jobTag) => {
+        if (jobTag === 'fps:24') {
           jobBEnteredShot();
           await gateB;
         }
@@ -597,11 +605,11 @@ describe('P1-17 adapter singleton browser real recycle and activeTasks==0 gate',
 
     try {
       const jobA = adapter.execute(
-        { story },
+        { story, video: { fps: 30 } },
         { jobId: 'conc-A', signal: new AbortController().signal, report: () => undefined },
       );
       const jobB = adapter.execute(
-        { story },
+        { story, video: { fps: 24 } },
         { jobId: 'conc-B', signal: new AbortController().signal, report: () => undefined },
       );
 

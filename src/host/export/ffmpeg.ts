@@ -22,6 +22,7 @@ import path from 'node:path';
 import ffmpegStatic from 'ffmpeg-static';
 
 import { RUST_EXPORT_DEFAULTS, type VideoCodec } from '../../common/rustTypes.js';
+import { killProcessTree as killChildProcessTree, waitForChildExit } from '../pool/processTree.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -753,4 +754,146 @@ export async function selectWorkingEncoderArgs(
 
   const args = encoderArgs({ family, codec, crf, lowPower: false, vaapiDevice });
   return { family, lowPower: false, args, label: encoderName(family, codec), fellBack: false };
+}
+
+// ---------------------------------------------------------------------------
+// Cancellable / timeout-bounded external media commands
+// ---------------------------------------------------------------------------
+
+const SECRET_ENV_KEY_RE =
+  /(?:API_KEY|APIKEY|ACCESS_KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|PRIVATE_KEY)/i;
+
+/** FFmpeg only needs PATH/system libs/temp dirs, never LLM/TTS credentials. */
+export function sanitizedSubprocessEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined || SECRET_ENV_KEY_RE.test(key)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+export interface RunFfmpegCommandOptions {
+  readonly signal?: AbortSignal;
+  /** Hard timeout in ms (`<= 0` or undefined = no timer). */
+  readonly timeoutMs?: number;
+  /** FFmpeg binary path (defaults to `resolveFfmpegPath() ?? 'ffmpeg'`). */
+  readonly ffmpegPath?: string;
+  /** Test hook invoked synchronously with the spawned child PID (and handle). */
+  readonly onSpawn?: (pid: number | undefined, child: ChildProcess) => void;
+  /** Test spawn override. */
+  readonly spawnImpl?: typeof spawn;
+  /** Kill-tree override for fake PID tests. */
+  readonly treeKillImpl?: (child: ChildProcess) => void | Promise<void>;
+  /** Bounded wait after SIGKILL/taskkill before rejecting on cancel/timeout (default 4000 ms). */
+  readonly killExitWaitMs?: number;
+}
+
+function signalAbortError(signal?: AbortSignal): Error {
+  return signal?.reason instanceof Error ? signal.reason : new Error('Export cancelled');
+}
+
+function makeTimeoutError(timeoutMs: number, stderrTail: string): Error & { code?: string } {
+  const err: Error & { code?: string } = new Error(
+    `ffmpeg timed out after ${Math.round(timeoutMs)} ms${stderrTail.length > 0 ? `: ${stderrTail.trim()}` : ''}`,
+  );
+  err.code = 'ETIMEDOUT';
+  return err;
+}
+
+/**
+ * Run an external media command (`spawn` argv array, sanitized env) with:
+ * - pre-abort reject (never spawns),
+ * - mid-run abort → process-tree kill (`SIGKILL` + Windows `taskkill /T /F`) →
+ *   bounded wait for real child exit → reject with `signal.reason`,
+ * - `timeoutMs` expiry → process-tree kill → bounded exit wait → reject with
+ *   `ETIMEDOUT` error containing `timed out`,
+ * - stderr pipe error guard, `finally`-style removal of abort listener and timer.
+ *
+ * Intended for host-spawned ffmpeg processes only (never interrupts an in-process
+ * Rust NAPI `AsyncTask`).
+ */
+export function runFfmpegCommand(
+  args: readonly string[],
+  options: RunFfmpegCommandOptions = {},
+): Promise<void> {
+  const signal = options.signal;
+  if (signal?.aborted) return Promise.reject(signalAbortError(signal));
+  const bin = options.ffmpegPath ?? resolveFfmpegPath() ?? 'ffmpeg';
+  const timeoutMs = options.timeoutMs;
+  const spawnImpl = options.spawnImpl ?? spawn;
+
+  return new Promise<void>((resolve, reject) => {
+    let proc: ChildProcess;
+    try {
+      proc = spawnImpl(bin, [...args], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        windowsHide: true,
+        env: sanitizedSubprocessEnv(),
+      });
+    } catch (error) {
+      reject(error);
+      return;
+    }
+
+    let settled = false;
+    let timedOut = false;
+    let stderrTail = '';
+    options.onSpawn?.(proc.pid, proc);
+
+    let timer: NodeJS.Timeout | undefined;
+    const cleanup = (): void => {
+      if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    const finishRejectAfterKill = (makeError: () => Error): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      void (async () => {
+        await killChildProcessTree(proc, {
+          ...(options.treeKillImpl === undefined ? {} : { treeKillImpl: options.treeKillImpl }),
+        }).catch(() => undefined);
+        await waitForChildExit(proc, options.killExitWaitMs ?? 4_000).catch(() => false);
+        reject(makeError());
+      })();
+    };
+
+    const onAbort = (): void => {
+      finishRejectAfterKill(() => signalAbortError(signal));
+    };
+
+    proc.stderr?.on('error', () => undefined);
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      stderrTail = (stderrTail + chunk.toString('utf8')).slice(-2_000);
+    });
+    proc.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    });
+    proc.once('exit', (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (timedOut) reject(makeTimeoutError(timeoutMs ?? 0, stderrTail));
+      else if (signal?.aborted) reject(signalAbortError(signal));
+      else if (code === 0) resolve();
+      else reject(new Error(`ffmpeg exited with code ${String(code)}: ${stderrTail.trim()}`));
+    });
+
+    if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        timedOut = true;
+        finishRejectAfterKill(() => makeTimeoutError(timeoutMs, stderrTail));
+      }, timeoutMs);
+      timer.unref?.();
+    }
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+  });
 }

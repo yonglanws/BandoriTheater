@@ -52,9 +52,11 @@ import {
   listFfmpegHwaccels,
   resolveFfmpeg,
   resolveFfmpegPath,
+  sanitizedSubprocessEnv,
   selectWorkingEncoderArgs,
   type EncoderFamily,
 } from './ffmpeg.js';
+import { killProcessTree } from '../pool/processTree.js';
 import {
   buildLipSyncTrackFromMono,
   type LipSyncTrackData,
@@ -65,6 +67,7 @@ import { ALIMITER_SUFFIX } from './audioMixPlan.js';
 import { mixExportAudio } from './audioMux.js';
 
 export { ALIMITER_SUFFIX };
+export { sanitizedSubprocessEnv };
 import { PARALLEL_SEGMENT_MIN_FRAMES, shouldUseParallelSegments } from './segmentCoordinator.js';
 
 const MAX_VIDEO_SECONDS = 900; // 15 min safety cap per single export job.
@@ -555,19 +558,6 @@ function buildJpegToBt709Filter(video: VideoConfig, family: EncoderFamily): stri
   ].join(',');
 }
 
-const SECRET_ENV_KEY_RE =
-  /(?:API_KEY|APIKEY|ACCESS_KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|PRIVATE_KEY)/i;
-
-/** FFmpeg only needs PATH/system libs/temp dirs, never LLM/TTS credentials. */
-export function sanitizedSubprocessEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const out: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (value === undefined || SECRET_ENV_KEY_RE.test(key)) continue;
-    out[key] = value;
-  }
-  return out;
-}
-
 export function shouldUseSwiftShader(
   video: Pick<VideoConfig, 'encoder'>,
   env: NodeJS.ProcessEnv = process.env,
@@ -605,18 +595,14 @@ export function computeRenderableSegments(
   return out;
 }
 
-/** Kill a child and wait (bounded) until it releases file handles on its exit. */
+/** Kill a child (process tree on Windows) and wait (bounded) until it releases file handles on its exit. */
 async function stopChild(
   proc: ChildProcess | null,
   exitPromise: Promise<unknown> | null,
   timeoutMs = 2000,
 ): Promise<void> {
   if (proc === null) return;
-  try {
-    proc.kill('SIGKILL');
-  } catch {
-    // ignore
-  }
+  void killProcessTree(proc).catch(() => undefined);
   if (exitPromise === null) return;
   await Promise.race([
     exitPromise.catch(() => undefined),
@@ -631,7 +617,9 @@ export function runProcess(
   bin: string,
   args: readonly string[],
   signal?: AbortSignal,
+  options?: { readonly timeoutMs?: number },
 ): Promise<void> {
+  const timeoutMs = options?.timeoutMs;
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(abortReason(signal));
@@ -649,21 +637,21 @@ export function runProcess(
       return;
     }
     let settled = false;
+    let timedOut = false;
     let stderrTail = '';
+    let timer: NodeJS.Timeout | undefined;
     const finish = (fn: () => void): void => {
       if (settled) return;
       settled = true;
+      if (timer !== undefined) clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       fn();
     };
     const onAbort = (): void => {
-      try {
-        proc.kill('SIGKILL');
-      } catch {
-        // ignore
-      }
+      void killProcessTree(proc).catch(() => undefined);
       finish(() => reject(abortReason(signal)));
     };
+    proc.stderr?.on('error', () => undefined);
     proc.stderr?.on('data', (chunk: Buffer) => {
       stderrTail = (stderrTail + chunk.toString('utf8')).slice(-2_000);
     });
@@ -672,11 +660,30 @@ export function runProcess(
     });
     proc.once('exit', (code) => {
       finish(() => {
-        if (signal?.aborted) reject(abortReason(signal));
+        if (timedOut) {
+          const err: Error & { code?: string } = new Error(
+            `ffmpeg timed out after ${Math.round(timeoutMs ?? 0)} ms: ${stderrTail.trim()}`,
+          );
+          err.code = 'ETIMEDOUT';
+          reject(err);
+        } else if (signal?.aborted) reject(abortReason(signal));
         else if (code === 0) resolve();
         else reject(new Error(`ffmpeg exited with code ${code}: ${stderrTail.trim()}`));
       });
     });
+    if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        timedOut = true;
+        void killProcessTree(proc).catch(() => undefined);
+        const err: Error & { code?: string } = new Error(
+          `ffmpeg timed out after ${Math.round(timeoutMs)} ms: ${stderrTail.trim()}`,
+        );
+        err.code = 'ETIMEDOUT';
+        finish(() => reject(err));
+      }, timeoutMs);
+      timer.unref?.();
+    }
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) onAbort();
   });
@@ -793,6 +800,8 @@ export interface ExportBridgeAdapterDeps {
   readonly devToolsFetch?: typeof fetch;
   readonly rustExporter?: RustExporter | null;
   readonly mkdtemp?: (prefix: string) => Promise<string>;
+  /** Timeout budget per external audio/mux ffmpeg command (default 10 min). */
+  readonly ffmpegCommandTimeoutMs?: number;
 }
 
 function resolveDefaultSdkUrl(config: BandoriConfig, cwd: string, cacheRoot: string): string {
@@ -884,6 +893,21 @@ export async function createExportBridgeAdapter(
   let browserPromise: Promise<DirectChromiumBrowser> | null = null;
   let disposed = false;
 
+  // Serialize browser launch / stale close / recycle so concurrent ensureBrowser
+  // calls share one in-flight launch and never race a recycle close.
+  let browserChain: Promise<unknown> = Promise.resolve();
+  const withBrowserLock = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = browserChain.then(
+      () => fn(),
+      () => fn(),
+    );
+    browserChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+
   const ensureStaticServer = (): Promise<StaticServer> => {
     if (disposed) return Promise.reject(new Error('Export bridge adapter is disposed'));
     if (staticServer !== null) return Promise.resolve(staticServer);
@@ -905,10 +929,14 @@ export async function createExportBridgeAdapter(
     return staticServerPromise;
   };
 
-  const ensureBrowser = (video: VideoConfig): Promise<DirectChromiumBrowser> => {
-    if (disposed) return Promise.reject(new Error('Export bridge adapter is disposed'));
-    if (browser !== null && !browser.isClosed) return Promise.resolve(browser);
-    if (browserPromise !== null) return browserPromise;
+  const launchBrowserLocked = async (video: VideoConfig): Promise<DirectChromiumBrowser> => {
+    if (disposed) throw new Error('Export bridge adapter is disposed');
+    if (browser !== null && !browser.isClosed) return browser;
+    if (browser !== null) {
+      const stale = browser;
+      browser = null;
+      await stale.close().catch(() => undefined);
+    }
     const extraArgs: string[] = ['--enable-webgl'];
     if (shouldUseSwiftShader(video, process.env)) {
       extraArgs.push('--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader');
@@ -923,20 +951,24 @@ export async function createExportBridgeAdapter(
       deps.launchBrowser !== undefined
         ? deps.launchBrowser(launchOptions)
         : DirectChromiumBrowser.launch(launchOptions);
-    browserPromise = launchPromise
-      .then((launched) => {
-        if (disposed) {
-          void launched.close().catch(() => undefined);
-          throw new Error('Export bridge adapter is disposed');
-        }
-        browser = launched;
-        return launched;
-      })
-      .catch((error: unknown) => {
-        browserPromise = null;
-        throw error;
-      });
-    return browserPromise;
+    browserPromise = launchPromise;
+    try {
+      const launched = await launchPromise;
+      if (disposed) {
+        await launched.close().catch(() => undefined);
+        throw new Error('Export bridge adapter is disposed');
+      }
+      browser = launched;
+      return launched;
+    } finally {
+      if (browserPromise === launchPromise) browserPromise = null;
+    }
+  };
+
+  const ensureBrowser = (video: VideoConfig): Promise<DirectChromiumBrowser> => {
+    if (disposed) return Promise.reject(new Error('Export bridge adapter is disposed'));
+    if (browser !== null && !browser.isClosed) return Promise.resolve(browser);
+    return withBrowserLock(() => launchBrowserLocked(video));
   };
 
   const sdkUrl = resolveDefaultSdkUrl(config, cwd, cacheRoot);
@@ -1988,7 +2020,10 @@ export async function createExportBridgeAdapter(
           finalMp4Path,
           warn: (message, code) => warn(message, code),
           deps: {
-            runFfmpeg: (args, sig) => runProcess(ffmpegInfo.path, args, sig ?? signal),
+            runFfmpeg: (args, sig) =>
+              runProcess(ffmpegInfo.path, args, sig ?? signal, {
+                timeoutMs: deps.ffmpegCommandTimeoutMs ?? 10 * 60_000,
+              }),
             moveFile: (src, dest) => moveFile(src, dest),
           },
         });
@@ -2096,9 +2131,11 @@ export async function createExportBridgeAdapter(
         const s = await pendingServer.catch(() => null);
         if (s !== null) servers.add(s);
       }
-      for (const b of browsers) {
-        await b.close().catch(() => undefined);
-      }
+      await withBrowserLock(async () => {
+        for (const b of browsers) {
+          await b.close().catch(() => undefined);
+        }
+      });
       for (const s of servers) {
         await s.close().catch(() => undefined);
       }

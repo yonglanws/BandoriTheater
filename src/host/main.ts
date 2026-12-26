@@ -68,6 +68,7 @@ import {
   type EnvRecord,
 } from './config/index.js';
 import { RenderPool, type RenderWorkerFactory } from './pool/index.js';
+import { startStaleTempSweeper } from './api/tempSweep.js';
 import {
   BandoriRagRetriever,
   chunkPersonaMarkdown,
@@ -937,6 +938,10 @@ export async function createHostRuntime(options: HostRuntimeOptions = {}): Promi
   });
 
   const httpServer = server;
+  const tempSweeper = startStaleTempSweeper({
+    outputDir,
+    onWarn: (message) => logger.warn(message),
+  });
   let closed = false;
 
   const runtime: HostRuntime = {
@@ -956,6 +961,7 @@ export async function createHostRuntime(options: HostRuntimeOptions = {}): Promi
     async close() {
       if (closed) return;
       closed = true;
+      tempSweeper.stop();
       httpServer.beginDrain();
       llm.abortAll();
       await pool.stop();

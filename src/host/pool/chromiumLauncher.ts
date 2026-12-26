@@ -28,6 +28,7 @@ import { homedir as osHomedir, tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { DEFAULT_CONFIG } from '../../common/configSchema.js';
+import { killProcessTree, waitForChildExit } from './processTree.js';
 
 export type EnvRecord = Record<string, string | undefined>;
 
@@ -526,25 +527,22 @@ export interface DirectChromiumLaunchOptions {
   fetchImpl?: typeof fetch;
   /** Injectable temp-dir factory (tests). */
   makeTempDir?: () => Promise<string>;
+  /** Injectable process-tree kill override after SIGKILL (tests with fake PIDs). */
+  killTreeImpl?: (child: ChildProcess) => void | Promise<void>;
+  /** Delay before removing an unexpectedly-exited browser's temp profile (default 2000 ms). */
+  exitCleanupDelayMs?: number;
 }
 
 const STDERR_TAIL_CHARS = 2_000;
+const PROFILE_RM_OPTIONS = {
+  recursive: true,
+  force: true,
+  maxRetries: 10,
+  retryDelay: 200,
+} as const;
 
 function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
-  if (child.exitCode !== null) return Promise.resolve(true);
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (exited: boolean): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(exited);
-    };
-    const timer = setTimeout(() => finish(false), timeoutMs);
-    timer.unref?.();
-    child.once('exit', () => finish(true));
-    child.once('error', () => finish(true));
-  });
+  return waitForChildExit(child, timeoutMs);
 }
 
 /**
@@ -561,8 +559,13 @@ export class DirectChromiumBrowser {
   private readonly child: ChildProcess;
   private readonly killGraceMs: number;
   private readonly ownsUserDataDir: boolean;
+  private readonly platform: NodeJS.Platform;
+  private readonly treeKillImpl: ((child: ChildProcess) => void | Promise<void>) | undefined;
+  private readonly exitCleanupDelayMs: number;
   private closed = false;
   private exited = false;
+  private closePromise: Promise<void> | null = null;
+  private exitCleanupTimer: NodeJS.Timeout | null = null;
 
   private constructor(init: {
     chromePath: string;
@@ -573,6 +576,9 @@ export class DirectChromiumBrowser {
     child: ChildProcess;
     killGraceMs: number;
     ownsUserDataDir: boolean;
+    platform: NodeJS.Platform;
+    treeKillImpl?: (child: ChildProcess) => void | Promise<void>;
+    exitCleanupDelayMs: number;
   }) {
     this.chromePath = init.chromePath;
     this.userDataDir = init.userDataDir;
@@ -583,8 +589,12 @@ export class DirectChromiumBrowser {
     this.child = init.child;
     this.killGraceMs = init.killGraceMs;
     this.ownsUserDataDir = init.ownsUserDataDir;
+    this.platform = init.platform;
+    this.treeKillImpl = init.treeKillImpl;
+    this.exitCleanupDelayMs = init.exitCleanupDelayMs;
     this.child.once('exit', () => {
       this.exited = true;
+      if (!this.closed && this.ownsUserDataDir) this.scheduleUnexpectedExitCleanup();
     });
   }
 
@@ -594,6 +604,29 @@ export class DirectChromiumBrowser {
 
   get isClosed(): boolean {
     return this.closed || this.exited;
+  }
+
+  private scheduleUnexpectedExitCleanup(): void {
+    if (this.exitCleanupTimer !== null) return;
+    const timer = setTimeout(
+      () => {
+        this.exitCleanupTimer = null;
+        if (this.closed || !this.ownsUserDataDir) return;
+        void rm(this.userDataDir, PROFILE_RM_OPTIONS).catch(() => undefined);
+      },
+      Math.max(0, this.exitCleanupDelayMs),
+    );
+    timer.unref?.();
+    this.exitCleanupTimer = timer;
+  }
+
+  private async killTree(child: ChildProcess): Promise<void> {
+    await killProcessTree(
+      child,
+      this.treeKillImpl !== undefined
+        ? { platform: this.platform, treeKillImpl: this.treeKillImpl }
+        : { platform: this.platform },
+    );
   }
 
   /** Spawn Chromium and wait for its `DevTools listening on …` stderr line. */
@@ -647,11 +680,19 @@ export class DirectChromiumBrowser {
         child,
         killGraceMs,
         ownsUserDataDir,
+        platform,
+        ...(options.killTreeImpl === undefined ? {} : { treeKillImpl: options.killTreeImpl }),
+        exitCleanupDelayMs: options.exitCleanupDelayMs ?? 2_000,
       });
     } catch (error) {
-      child.kill('SIGKILL');
-      if (ownsUserDataDir)
-        await rm(userDataDir, { recursive: true, force: true }).catch(() => undefined);
+      await killProcessTree(
+        child,
+        options.killTreeImpl !== undefined
+          ? { platform, treeKillImpl: options.killTreeImpl }
+          : { platform },
+      ).catch(() => undefined);
+      await waitForExit(child, Math.max(3_000, killGraceMs)).catch(() => false);
+      if (ownsUserDataDir) await rm(userDataDir, PROFILE_RM_OPTIONS).catch(() => undefined);
       throw error;
     }
   }
@@ -666,19 +707,40 @@ export class DirectChromiumBrowser {
     return this.devTools.closeTarget(targetId);
   }
 
-  /** `SIGTERM` → grace → `SIGKILL`, then remove the temp profile dir. */
+  /**
+   * `SIGTERM` → grace → `SIGKILL` (process tree on Windows) → wait for real exit →
+   * remove owned temp profile (`maxRetries`). Concurrent `close()` calls share one run.
+   */
   async close(): Promise<void> {
-    if (this.closed) return;
+    if (this.closePromise !== null) return this.closePromise;
     this.closed = true;
+    this.closePromise = this.doClose();
+    return this.closePromise;
+  }
 
-    if (!this.exited && this.child.exitCode === null) {
-      this.child.kill('SIGTERM');
-      const exited = await waitForExit(this.child, this.killGraceMs);
-      if (!exited) this.child.kill('SIGKILL');
+  private async doClose(): Promise<void> {
+    if (this.exitCleanupTimer !== null) {
+      clearTimeout(this.exitCleanupTimer);
+      this.exitCleanupTimer = null;
     }
 
+    if (!this.exited && this.child.exitCode === null && this.child.signalCode === null) {
+      try {
+        this.child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      const exited = await waitForExit(this.child, this.killGraceMs);
+      if (!exited && !this.exited && this.child.exitCode === null) {
+        await this.killTree(this.child);
+      }
+    }
+
+    // Never delete the profile before SIGKILL/SIGTERM child has actually exited.
+    await waitForExit(this.child, Math.max(3_000, this.killGraceMs));
+
     if (this.ownsUserDataDir) {
-      await rm(this.userDataDir, { recursive: true, force: true }).catch(() => undefined);
+      await rm(this.userDataDir, PROFILE_RM_OPTIONS).catch(() => undefined);
     }
   }
 }

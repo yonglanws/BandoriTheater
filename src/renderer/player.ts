@@ -83,6 +83,7 @@ import {
   resolveBgmPlayback,
   sampleBlink,
   sampleBreathing,
+  easeOutSlide,
   slotX,
   type BgmPlaybackState,
   type StageCharacter,
@@ -90,23 +91,16 @@ import {
 } from './live2d/stageLayout.js';
 import { TIMINGS_MS, typewriterVisibleChars } from './theme/tokens.js';
 import { StoryOverlay } from './ui/storyOverlay.js';
+import { sayDurationFrames } from '../common/sayTiming.js';
+
+export { SAY_BASE_SEC, SAY_PER_CHAR_SEC, sayDurationFrames } from '../common/sayTiming.js';
 
 // ---------------------------------------------------------------------------
 // Deterministic duration helpers (pure, exported for tests)
 // ---------------------------------------------------------------------------
 
-/** Fixed speech lead-in before the first character (seconds). */
-export const SAY_BASE_SEC = 0.9;
-/** Per-character typewriter cadence (108 ms/char, doc 03 §5.1). */
-export const SAY_PER_CHAR_SEC = 0.108;
 /** Figure enter / layout move settle time (seconds). */
-export const LAYOUT_SETTLE_SEC = 0.3;
-
-export function sayDurationFrames(beat: SayBeat): number {
-  const bodyFrames = framesForSeconds(SAY_BASE_SEC + beat.body.length * SAY_PER_CHAR_SEC);
-  const waitFrames = beat.waitAfterSec !== undefined ? framesForSeconds(beat.waitAfterSec) : 0;
-  return Math.max(1, bodyFrames + waitFrames);
-}
+export const LAYOUT_SETTLE_SEC = 0.28;
 
 export function estimateBeatFrames(beat: StoryBeat): number {
   switch (beat.kind) {
@@ -303,6 +297,14 @@ interface ActiveEmotion {
   readonly beat: EmotionIconBeat;
   readonly x: number;
   readonly y: number;
+  readonly startMs: number;
+}
+
+interface PendingMotionCue {
+  readonly triggerAtMs: number;
+  readonly characterId: number;
+  readonly motionName: string;
+  readonly expressionName: string;
 }
 
 export class StoryPlayer implements RenderDriver {
@@ -318,11 +320,13 @@ export class StoryPlayer implements RenderDriver {
   private readonly backgroundLayer = new Container();
   private readonly characterLayer = new Container();
   private readonly screenFxLayer = new Container();
+  private readonly ambientLayer = new Graphics();
   private readonly bgCurrent = new Sprite();
   private readonly bgNext = new Sprite();
   private readonly blackRect = new Graphics();
   private readonly whiteRect = new Graphics();
   private readonly flashbackRect = new Graphics();
+  private readonly moodRect = new Graphics();
 
   private story: StoryScript | null = null;
   private resolvedAssets: ResolvedAssetMap | null = null;
@@ -338,7 +342,16 @@ export class StoryPlayer implements RenderDriver {
   private currentSpeakerIds: number[] = [];
   private currentSpeakerId = 0;
   private dialogueVisible = false;
+  private dialogueAlpha = 0;
+  private dialogueFadeFrom = 0;
+  private dialogueFadeTarget = 0;
+  private dialogueFadeStartMs = 0;
+  private dialogueFadeDurationMs = 0;
+  private dialogueTextKey = '';
+  private lastRenderedTypewriterChars = 0;
   private activeEmotion: ActiveEmotion | null = null;
+  private pendingMotions: PendingMotionCue[] = [];
+  private activePrefabsKey = '';
   private bgmState: BgmPlaybackState = { silent: true, bgmId: null, volume: 0 };
 
   private beatIndex = 0;
@@ -403,8 +416,15 @@ export class StoryPlayer implements RenderDriver {
     };
     drawFull(this.blackRect, 0x000000);
     drawFull(this.whiteRect, 0xffffff);
-    drawFull(this.flashbackRect, 0x8a6a3a);
-    this.screenFxLayer.addChild(this.flashbackRect, this.blackRect, this.whiteRect);
+    drawFull(this.flashbackRect, 0xd8c29d);
+    drawFull(this.moodRect, 0x18253a);
+    this.screenFxLayer.addChild(
+      this.moodRect,
+      this.ambientLayer,
+      this.flashbackRect,
+      this.blackRect,
+      this.whiteRect,
+    );
     this.app.stage.addChild(this.cameraRoot, this.screenFxLayer);
   }
 
@@ -519,7 +539,18 @@ export class StoryPlayer implements RenderDriver {
     this.currentSpeakerIds = [];
     this.currentSpeakerId = 0;
     this.dialogueVisible = false;
+    this.dialogueAlpha = 0;
+    this.dialogueFadeFrom = 0;
+    this.dialogueFadeTarget = 0;
+    this.dialogueFadeStartMs = 0;
+    this.dialogueFadeDurationMs = 0;
+    this.dialogueTextKey = '';
+    this.lastRenderedTypewriterChars = 0;
     this.activeEmotion = null;
+    this.pendingMotions = [];
+    this.activePrefabsKey = '';
+    this.ambientLayer.clear();
+    this.moodRect.alpha = 0;
     this.beatIndex = 0;
     this.beatFrame = 0;
     this.beatDuration = 0;
@@ -721,11 +752,53 @@ export class StoryPlayer implements RenderDriver {
     this.startBeat(beat);
   }
 
+  private setDialogueTargetVisible(visible: boolean, nowMs: number): void {
+    this.dialogueVisible = visible;
+    const target = visible ? 1 : 0;
+    if (Math.abs(this.dialogueFadeTarget - target) < 1e-4 && this.dialogueFadeDurationMs > 0) {
+      return;
+    }
+    this.dialogueFadeFrom = this.dialogueAlpha;
+    this.dialogueFadeTarget = target;
+    this.dialogueFadeStartMs = nowMs;
+    this.dialogueFadeDurationMs = TIMINGS_MS.dialogueFade;
+  }
+
+  private shouldCloseWindowAfterSay(): boolean {
+    const story = this.story;
+    if (story === null) return true;
+    let waitAccum = 0;
+    for (let k = this.beatIndex + 1; k < story.beats.length; k += 1) {
+      const next = story.beats[k]!;
+      if (next.kind === 'say') return waitAccum >= 0.85;
+      if (next.kind === 'telop') return true;
+      if (next.kind === 'effect') {
+        if (
+          next.effectType === 1 ||
+          next.effectType === 2 ||
+          next.effectType === 3 ||
+          next.effectType === 4 ||
+          next.effectType === 7
+        ) {
+          return true;
+        }
+        continue;
+      }
+      if (next.kind === 'wait') {
+        waitAccum += next.durationSec;
+        if (waitAccum >= 0.85) return true;
+      }
+    }
+    return true;
+  }
+
   private finishBeat(beat: StoryBeat): void {
     switch (beat.kind) {
       case 'say':
-        if (beat.closeWindow) this.overlay.hideDialogue();
-        this.dialogueVisible = false;
+        this.pendingMotions = [];
+        if (beat.closeWindow && this.shouldCloseWindowAfterSay()) {
+          this.setDialogueTargetVisible(false, this.clock.nowMs);
+        }
         for (const id of this.currentSpeakerIds.length > 0
           ? this.currentSpeakerIds
           : [this.currentSpeakerId]) {
@@ -783,6 +856,8 @@ export class StoryPlayer implements RenderDriver {
   }
 
   private startSayBeat(beat: SayBeat): void {
+    const nowMs = this.clock.nowMs;
+    this.pendingMotions = [];
     this.currentSpeakerId = beat.speakerId;
     this.currentSpeakerIds =
       beat.speakerId === DUO_SPEAKER_ID
@@ -792,6 +867,16 @@ export class StoryPlayer implements RenderDriver {
           : [];
 
     for (const motion of beat.motions) {
+      const delaySec = motion.delaySec ?? 0;
+      if (delaySec > 0.02) {
+        this.pendingMotions.push({
+          triggerAtMs: nowMs + delaySec * 1000,
+          characterId: motion.characterId,
+          motionName: motion.motionName,
+          expressionName: motion.expressionName,
+        });
+        continue;
+      }
       if (motion.motionName.length > 0) {
         this.live2d.playMotion(motion.characterId, motion.motionName, 0);
       }
@@ -805,8 +890,10 @@ export class StoryPlayer implements RenderDriver {
 
     this.refreshStageLayout();
 
-    this.dialogueVisible = !beat.hideWindowOnStart;
-    if (this.dialogueVisible) {
+    const showWindow = !beat.hideWindowOnStart;
+    if (showWindow) {
+      this.dialogueTextKey = beat.id;
+      this.lastRenderedTypewriterChars = 0;
       this.overlay.renderDialogue({
         visible: true,
         speakerName: beat.displayName,
@@ -814,56 +901,117 @@ export class StoryPlayer implements RenderDriver {
         visibleChars: 0,
         lipSyncMode: beat.lipSyncMode,
       });
+      this.setDialogueTargetVisible(true, nowMs);
+      if (this.dialogueAlpha >= 0.99) {
+        this.dialogueAlpha = 1;
+        this.dialogueFadeDurationMs = 0;
+        this.overlay.setDialogueOpacity(1);
+      } else {
+        this.overlay.setDialogueOpacity(this.dialogueAlpha);
+      }
     } else {
-      this.overlay.hideDialogue();
+      this.setDialogueTargetVisible(false, nowMs);
     }
   }
 
   private startLayoutBeat(beat: LayoutBeat): void {
+    const nowMs = this.clock.nowMs;
     switch (beat.layoutType) {
-      case 0: // motion
+      case 0: // motion (actionType 4 — schedule if delaySec > 0)
         this.ensureCastMember(beat);
-        if (beat.motionName) this.live2d.playMotion(beat.characterId, beat.motionName, 0);
-        if (beat.expressionName) this.live2d.setExpression(beat.characterId, beat.expressionName);
+        if ((beat.delaySec ?? 0) > 0.02) {
+          this.pendingMotions.push({
+            triggerAtMs: nowMs + (beat.delaySec ?? 0) * 1000,
+            characterId: beat.characterId,
+            motionName: beat.motionName ?? '',
+            expressionName: beat.expressionName ?? '',
+          });
+        } else {
+          if (beat.motionName) this.live2d.playMotion(beat.characterId, beat.motionName, 0, true);
+          if (beat.expressionName) {
+            this.live2d.setExpression(beat.characterId, beat.expressionName);
+          }
+        }
         break;
       case 1: {
-        // move (smooth slide interpolated in updateVisuals)
-        this.ensureCastMember(beat);
-        const existing = this.cast.get(beat.characterId)!;
-        const speedMs = beat.moveSpeedType === 2 ? 220 : beat.moveSpeedType === 1 ? 360 : 480;
+        // move (smooth slide interpolated in updateVisuals; supports offscreen 0->3/7/4!)
+        const alreadyOnStage = this.cast.has(beat.characterId);
+        const existing = this.cast.get(beat.characterId);
+        const fromSlot = existing?.slot ?? beat.sideFrom;
+        const fromOffsetX = existing?.offsetX ?? beat.sideFromOffsetX;
+        const speedMs = beat.moveSpeedType === 2 ? 240 : beat.moveSpeedType === 1 ? 380 : 480;
         this.cast.set(beat.characterId, {
           characterId: beat.characterId,
           slot: beat.sideTo,
           offsetX: beat.sideToOffsetX,
           depthType: beat.depthType,
-          moveFromSlot: existing.slot,
-          moveFromOffsetX: existing.offsetX,
-          moveStartMs: this.clock.nowMs,
+          moveFromSlot: fromSlot,
+          moveFromOffsetX: fromOffsetX,
+          moveStartMs: nowMs,
           moveDurationMs: speedMs,
         });
+        if (!alreadyOnStage) {
+          this.live2d.beginFadeIn(beat.characterId, nowMs, Math.min(200, speedMs));
+          if (beat.motionName) {
+            this.live2d.playMotion(beat.characterId, beat.motionName, 0, true, true);
+          }
+          if (beat.expressionName) {
+            this.live2d.setExpression(beat.characterId, beat.expressionName, true);
+          }
+        }
         break;
       }
-      case 2: // appear (smooth fade-in holding initial pose immediately)
-        this.cast.set(beat.characterId, {
-          characterId: beat.characterId,
-          slot: beat.sideTo,
-          offsetX: beat.sideToOffsetX,
-          depthType: beat.depthType,
-        });
-        this.live2d.beginFadeIn(beat.characterId, this.clock.nowMs, TIMINGS_MS.figEnter);
-        if (beat.motionName) {
-          this.live2d.playMotion(beat.characterId, beat.motionName, 0, true, true);
-        }
-        if (beat.expressionName) {
-          this.live2d.setExpression(beat.characterId, beat.expressionName, true);
+      case 2: {
+        // Official GBP re-uses layoutType=2 on already-shown actors to shift solo(4) -> duo(3/7).
+        // Smoothly slide instead of blinking fadeAlpha back to 0!
+        const existing = this.cast.get(beat.characterId);
+        const actor = this.live2d.get(beat.characterId);
+        if (
+          existing !== undefined &&
+          actor !== undefined &&
+          actor.model.visible &&
+          actor.fadeAlpha > 0.35
+        ) {
+          const slotChanged =
+            existing.slot !== beat.sideTo || existing.offsetX !== beat.sideToOffsetX;
+          this.cast.set(beat.characterId, {
+            characterId: beat.characterId,
+            slot: beat.sideTo,
+            offsetX: beat.sideToOffsetX,
+            depthType: beat.depthType,
+            ...(slotChanged
+              ? {
+                  moveFromSlot: existing.slot,
+                  moveFromOffsetX: existing.offsetX,
+                  moveStartMs: nowMs,
+                  moveDurationMs: 240,
+                }
+              : {}),
+          });
+          if (beat.motionName) this.live2d.playMotion(beat.characterId, beat.motionName, 0);
+          if (beat.expressionName) this.live2d.setExpression(beat.characterId, beat.expressionName);
+        } else {
+          this.cast.set(beat.characterId, {
+            characterId: beat.characterId,
+            slot: beat.sideTo,
+            offsetX: beat.sideToOffsetX,
+            depthType: beat.depthType,
+          });
+          this.live2d.beginFadeIn(beat.characterId, nowMs, TIMINGS_MS.figEnter);
+          if (beat.motionName) {
+            this.live2d.playMotion(beat.characterId, beat.motionName, 0, true, true);
+          }
+          if (beat.expressionName) {
+            this.live2d.setExpression(beat.characterId, beat.expressionName, true);
+          }
         }
         break;
+      }
       case 3: // hide (smooth fade-out before hiding)
         this.cast.delete(beat.characterId);
-        this.live2d.beginFadeOut(beat.characterId, this.clock.nowMs, TIMINGS_MS.figExit);
-        if (beat.characterId === this.currentSpeakerId || this.cast.size === 0) {
-          this.dialogueVisible = false;
-          this.overlay.hideDialogue();
+        this.live2d.beginFadeOut(beat.characterId, nowMs, TIMINGS_MS.figExit);
+        if (this.cast.size === 0) {
+          this.setDialogueTargetVisible(false, nowMs);
         }
         break;
       default:
@@ -923,8 +1071,9 @@ export class StoryPlayer implements RenderDriver {
   private startEmotionIconBeat(beat: EmotionIconBeat): void {
     const entry = this.currentLayout.find((item) => item.characterId === beat.characterId);
     const x = (entry?.x ?? LOGICAL_STAGE_WIDTH / 2) + (beat.offsetX ?? 0);
-    const y = (entry?.y ?? LOGICAL_STAGE_HEIGHT) - 400 + (beat.offsetY ?? 0);
-    this.activeEmotion = { beat, x, y };
+    // Logical 720p head crown sits ~30–75 px from top; icon anchors subtract ~128–156 px.
+    const y = 235 + (beat.offsetY ?? 0);
+    this.activeEmotion = { beat, x, y, startMs: this.clock.nowMs };
   }
 
   private peekNextSpeakerWorldX(): number | undefined {
@@ -982,6 +1131,27 @@ export class StoryPlayer implements RenderDriver {
       speakerCharacterIds: this.currentSpeakerIds,
     });
     this.live2d.applyLayout(this.currentLayout);
+    // Keep actively sliding actors at their current interpolated X (no 1-frame snap).
+    for (const member of this.cast.values()) {
+      if (
+        member.moveFromSlot !== undefined &&
+        member.moveStartMs !== undefined &&
+        member.moveDurationMs !== undefined
+      ) {
+        const t = Math.max(
+          0,
+          Math.min(1, (this.clock.nowMs - member.moveStartMs) / member.moveDurationMs),
+        );
+        const eased = easeOutSlide(t);
+        const fromX = slotX(member.moveFromSlot, member.moveFromOffsetX ?? 0);
+        const toX = slotX(member.slot, member.offsetX);
+        const actor = this.live2d.get(member.characterId);
+        if (actor !== undefined) {
+          actor.baseX = fromX + (toX - fromX) * eased;
+          actor.model.x = actor.baseX;
+        }
+      }
+    }
   }
 
   private advanceTimelineFrame(): void {
@@ -1039,13 +1209,147 @@ export class StoryPlayer implements RenderDriver {
     this.cameraRoot.position.set(clampedX + shakeX, clampedY + shakeY);
   }
 
+  private updateAmbientOverlays(fx: EffectSample, nowMs: number): void {
+    const g = this.ambientLayer;
+    g.clear();
+    const hasOutdoorRain = fx.prefabs.some(
+      (p) => /rain/i.test(p) && !/indoor|room|studio/i.test(p),
+    );
+    const hasIndoorRain = fx.prefabs.some((p) => /rain/i.test(p) && /indoor|room|studio/i.test(p));
+    const hasDamageMood = fx.prefabs.some((p) => /fillter_damage|mood_dark|overcast/i.test(p));
+    const hasEvening = fx.prefabs.some((p) => /evening|sunset/i.test(p));
+    const hasNight = fx.prefabs.some((p) => /night/i.test(p));
+    const hasFilmNoise = fx.prefabs.some((p) => /film_noise|reminiscence/i.test(p));
+    const hasKira = fx.prefabs.some((p) => /kira|sparkle/i.test(p));
+    const hasSnow = fx.prefabs.some((p) => /snow/i.test(p));
+
+    if (hasOutdoorRain || hasIndoorRain || hasDamageMood || hasNight) {
+      this.moodRect.tint = hasNight ? 0x162244 : 0x203048;
+      this.moodRect.alpha = hasNight ? 0.24 : hasDamageMood ? 0.18 : hasIndoorRain ? 0.11 : 0.14;
+    } else if (hasEvening) {
+      this.moodRect.tint = 0xff9a52;
+      this.moodRect.alpha = 0.14;
+    } else {
+      this.moodRect.alpha = 0;
+    }
+
+    if (hasOutdoorRain) {
+      g.lineStyle(1.4, 0xd8ecff, 0.26);
+      const t = nowMs * 0.001;
+      for (let i = 0; i < 64; i += 1) {
+        const seed = (i * 2654435761) >>> 0;
+        const fx0 = (seed & 0xffff) / 65536;
+        const fy0 = ((seed >>> 16) & 0xffff) / 65536;
+        const speed = 1.15 + (seed % 7) * 0.08;
+        const y = ((fy0 + t * speed) % 1.15) * LOGICAL_STAGE_HEIGHT - 40;
+        const x = ((((fx0 - t * 0.18) % 1) + 1) % 1) * (LOGICAL_STAGE_WIDTH + 120) - 60;
+        g.moveTo(x, y);
+        g.lineTo(x - 10, y + 48);
+      }
+    }
+    if (hasSnow) {
+      const t = nowMs * 0.001;
+      for (let i = 0; i < 36; i += 1) {
+        const seed = (i * 1597334677) >>> 0;
+        const fx0 = (seed & 0xffff) / 65536;
+        const fy0 = ((seed >>> 16) & 0xffff) / 65536;
+        const y = ((fy0 + t * (0.12 + (i % 5) * 0.02)) % 1.05) * LOGICAL_STAGE_HEIGHT;
+        const x =
+          (fx0 * LOGICAL_STAGE_WIDTH + Math.sin(t * 1.1 + i) * 18 + LOGICAL_STAGE_WIDTH) %
+          LOGICAL_STAGE_WIDTH;
+        const r = 1.8 + (i % 3) * 0.9;
+        g.beginFill(0xffffff, 0.55);
+        g.drawCircle(x, y, r);
+        g.endFill();
+      }
+    }
+    if (hasKira) {
+      const t = nowMs * 0.001;
+      for (let i = 0; i < 20; i += 1) {
+        const seed = (i * 374761393) >>> 0;
+        const x = ((seed & 0xffff) / 65536) * LOGICAL_STAGE_WIDTH;
+        const y = (((seed >>> 16) & 0xffff) / 65536) * (LOGICAL_STAGE_HEIGHT * 0.72);
+        const pulse = Math.max(0, Math.sin(t * 2.2 + i * 1.7));
+        if (pulse < 0.15) continue;
+        const sz = 4 + pulse * 8;
+        g.beginFill(0xfff5c0, pulse * 0.6);
+        g.drawPolygon([
+          x,
+          y - sz,
+          x + sz * 0.25,
+          y - sz * 0.25,
+          x + sz,
+          y,
+          x + sz * 0.25,
+          y + sz * 0.25,
+          x,
+          y + sz,
+          x - sz * 0.25,
+          y + sz * 0.25,
+          x - sz,
+          y,
+          x - sz * 0.25,
+          y - sz * 0.25,
+        ]);
+        g.endFill();
+      }
+    }
+    if (hasFilmNoise) {
+      const frameBucket = Math.floor(nowMs / 120);
+      g.lineStyle(1, 0xffffff, 0.08);
+      for (let i = 0; i < 4; i += 1) {
+        const sx = ((frameBucket * 73856093 + i * 19349663) >>> 0) % LOGICAL_STAGE_WIDTH;
+        g.moveTo(sx, 0);
+        g.lineTo(sx, LOGICAL_STAGE_HEIGHT);
+      }
+    }
+    this.activePrefabsKey = fx.prefabs.join(',');
+  }
+
   private updateVisuals(nowMs: number): void {
     const fx = this.effects.sample(nowMs);
     this.lastEffectSample = fx;
     this.blackRect.alpha = fx.blackAlpha;
     this.whiteRect.alpha = fx.whiteAlpha;
-    this.flashbackRect.alpha = 0.34 * fx.flashbackAmount;
+    this.flashbackRect.alpha = 0.22 * fx.flashbackAmount;
     this.overlay.setFlashbackLetterbox(fx.flashbackAmount > 0.05);
+    this.updateAmbientOverlays(fx, nowMs);
+
+    // Deterministic dialogue box fade on VirtualClock (no wall-clock CSS transitions).
+    if (this.dialogueFadeDurationMs > 0) {
+      const t = Math.max(
+        0,
+        Math.min(1, (nowMs - this.dialogueFadeStartMs) / this.dialogueFadeDurationMs),
+      );
+      const eased = this.dialogueFadeTarget > this.dialogueFadeFrom ? 1 - (1 - t) ** 2 : t * t;
+      this.dialogueAlpha =
+        this.dialogueFadeFrom + (this.dialogueFadeTarget - this.dialogueFadeFrom) * eased;
+      if (t >= 1) {
+        this.dialogueAlpha = this.dialogueFadeTarget;
+        this.dialogueFadeDurationMs = 0;
+      }
+      this.overlay.setDialogueOpacity(this.dialogueAlpha);
+    }
+
+    // Drain scheduled mid-line async motions (`actionType: 4` / `motion.delaySec > 0`).
+    if (this.pendingMotions.length > 0) {
+      const ready: PendingMotionCue[] = [];
+      const waiting: PendingMotionCue[] = [];
+      for (const cue of this.pendingMotions) {
+        if (nowMs >= cue.triggerAtMs) ready.push(cue);
+        else waiting.push(cue);
+      }
+      this.pendingMotions = waiting;
+      for (const cue of ready) {
+        if (cue.motionName.length > 0) {
+          this.live2d.playMotion(cue.characterId, cue.motionName, 0, true);
+        }
+        // Keep deliberate opening expression alive instead of resetting to blank `default` mid-sentence.
+        if (cue.expressionName.length > 0 && cue.expressionName !== 'default') {
+          this.live2d.setExpression(cue.characterId, cue.expressionName);
+        }
+      }
+    }
 
     const camFrame = this.camera.sample(nowMs);
     this.lastCameraFrame = camFrame;
@@ -1066,7 +1370,7 @@ export class StoryPlayer implements RenderDriver {
         member.moveDurationMs !== undefined
       ) {
         const t = Math.max(0, Math.min(1, (nowMs - member.moveStartMs) / member.moveDurationMs));
-        const eased = 1 - (1 - t) ** 3;
+        const eased = easeOutSlide(t);
         const fromX = slotX(member.moveFromSlot, member.moveFromOffsetX ?? 0);
         const toX = slotX(member.slot, member.offsetX);
         const actor = this.live2d.get(member.characterId);
@@ -1093,6 +1397,7 @@ export class StoryPlayer implements RenderDriver {
         elapsedMs,
         TIMINGS_MS.typewriterDefaultMsPerChar,
       );
+      this.lastRenderedTypewriterChars = visibleChars;
       this.overlay.setTypewriterChars(visibleChars);
       const waiting = visibleChars >= beat.body.length;
       const speakerIds =
@@ -1136,13 +1441,20 @@ export class StoryPlayer implements RenderDriver {
 
     if (this.activeEmotion !== null) {
       const emotion = this.activeEmotion;
-      this.overlay.renderEmotionIcon(
-        emotion.beat.icon,
-        emotion.x,
-        emotion.y,
-        elapsedMs,
-        emotion.beat.durationSec * 1000,
-      );
+      const emElapsed = nowMs - emotion.startMs;
+      const emDurationMs = emotion.beat.durationSec * 1000;
+      if (emElapsed >= emDurationMs) {
+        this.activeEmotion = null;
+        this.overlay.clearEmotionIcon();
+      } else {
+        this.overlay.renderEmotionIcon(
+          emotion.beat.icon,
+          emotion.x,
+          emotion.y,
+          emElapsed,
+          emDurationMs,
+        );
+      }
     }
 
     this.live2d.updateFrame(nowMs);
@@ -1240,9 +1552,19 @@ export class StoryPlayer implements RenderDriver {
 
   async stepFrames(storySteps: number): Promise<{ storyFrame: number; storyMs: number }> {
     const steps = Math.max(0, Math.floor(storySteps));
+    // Substep visual/Live2D state updates (<= 4 story steps ≈ 66.7 ms at 60 Hz, well
+    // inside Live2D's 200 ms delta clamp) so large segment seeks do not drop delayed
+    // motions, slide poses, or motion playhead positions. Render GPU once at the end.
+    const VISUAL_CHUNK_STEPS = 4;
+    let sinceVisual = 0;
     for (let i = 0; i < steps; i += 1) {
       this.clock.step();
       this.advanceTimelineFrame();
+      sinceVisual += 1;
+      if (sinceVisual >= VISUAL_CHUNK_STEPS && i < steps - 1) {
+        this.updateVisuals(this.clock.nowMs);
+        sinceVisual = 0;
+      }
     }
     this.updateVisuals(this.clock.nowMs);
     this.renderStage();
@@ -1383,7 +1705,6 @@ export class StoryPlayer implements RenderDriver {
       const factor = 10 ** digits;
       return Math.round(value * factor) / factor;
     };
-    const beat = this.story?.beats[this.beatIndex];
     const cam = this.lastCameraFrame;
     const fx = this.lastEffectSample;
     const actors = this.live2d.list().map((actor) => {
@@ -1397,8 +1718,14 @@ export class StoryPlayer implements RenderDriver {
         round(blink.amount, 2),
         round(breathing.paramBreath, 2),
         round(mouthOpenValue(actor.lipSyncMode, actor.rms), 2),
+        actor.lastMotionGroup ?? '',
+        actor.lastExpressionName ?? '',
       ];
     });
+    const prefabs = fx?.prefabs ?? [];
+    const ambientAnimated = prefabs.some((p) =>
+      /rain|snow|kira|sparkle|film_noise|reminiscence/i.test(p),
+    );
     return JSON.stringify({
       storyId: this.story?.id ?? '',
       beatIndex: this.beatIndex,
@@ -1422,9 +1749,10 @@ export class StoryPlayer implements RenderDriver {
         round(entry.brightness, 2),
       ]),
       dialogue:
-        beat?.kind === 'say' && this.dialogueVisible
-          ? [beat.id, this.overlayBodyChars(), round(this.clock.nowMs % 1000, 0)]
+        this.dialogueAlpha > 0.004
+          ? [this.dialogueTextKey, this.lastRenderedTypewriterChars, round(this.dialogueAlpha, 3)]
           : null,
+      ambientTick: ambientAnimated ? Math.round(this.clock.nowMs) : 0,
       effects: fx
         ? [
             round(fx.blackAlpha, 3),
@@ -1432,22 +1760,12 @@ export class StoryPlayer implements RenderDriver {
             round(fx.flashbackAmount, 3),
             round(fx.screenShake.x, 2),
             round(fx.screenShake.y, 2),
-            fx.prefabs.join(','),
+            this.activePrefabsKey,
           ]
         : null,
       actors,
       finished: this.finished,
     });
-  }
-
-  private overlayBodyChars(): number {
-    const beat = this.story?.beats[this.beatIndex];
-    if (beat?.kind !== 'say') return 0;
-    return typewriterVisibleChars(
-      beat.body.length,
-      this.beatElapsedMs(),
-      TIMINGS_MS.typewriterDefaultMsPerChar,
-    );
   }
 
   getState(): RendererState {

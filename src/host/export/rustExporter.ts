@@ -456,6 +456,13 @@ function parseJsonResult<T>(json: string, what: string): T {
   }
 }
 
+/** Throw `signal.reason` (when aborted) before or after native work so cancel never reports success. */
+export function throwIfSignalAborted(signal?: AbortSignal): void {
+  if (signal?.aborted === true) {
+    throw signal.reason instanceof Error ? signal.reason : new Error('Export cancelled');
+  }
+}
+
 export class RustExporter {
   readonly mode: RustExporterMode;
   readonly cliPath: string | null;
@@ -518,16 +525,18 @@ export class RustExporter {
     return this.mode !== 'none';
   }
 
-  private async cli<T>(args: readonly string[]): Promise<T> {
+  private async cli<T>(args: readonly string[], signal?: AbortSignal): Promise<T> {
     if (this.cliPath === null) {
       throw new RustCliError('bandori-export-rs CLI is not available');
     }
+    throwIfSignalAborted(signal);
     const runner = this.options.runCli ?? runRustCli;
     return await runner<T>(args, {
       binaryPath: this.cliPath,
       cwd: this.options.cwd,
       env: this.options.env,
       timeoutMs: this.options.timeoutMs,
+      ...(signal !== undefined ? { signal } : {}),
     });
   }
 
@@ -575,57 +584,89 @@ export class RustExporter {
   }
 
   /** `plan-segments` — GOP-aligned split of `[startFrame, endFrame)` into `jobs` slices. */
-  async planSegments(range: SegmentRange, jobs: number): Promise<SegmentPlan> {
+  async planSegments(
+    range: SegmentRange,
+    jobs: number,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<SegmentPlan> {
+    throwIfSignalAborted(options.signal);
     if (this.addon !== null) {
-      return parseJsonResult<SegmentPlan>(
+      const result = parseJsonResult<SegmentPlan>(
         this.addon.planSegments(JSON.stringify(range), jobs),
         'planSegments',
       );
+      throwIfSignalAborted(options.signal);
+      return result;
     }
-    return await this.cli<SegmentPlan>([
-      'plan-segments',
-      '--range',
-      JSON.stringify(range),
-      '--jobs',
-      String(jobs),
-    ]);
+    return await this.cli<SegmentPlan>(
+      ['plan-segments', '--range', JSON.stringify(range), '--jobs', String(jobs)],
+      options.signal,
+    );
   }
 
   /** `mix-wav` — mix BGM / SE / voice cues into a 48 kHz stereo WAV. */
-  async mixWav(spec: MixAudioPlanRequest): Promise<RustMixReport> {
+  async mixWav(
+    spec: MixAudioPlanRequest,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<RustMixReport> {
+    throwIfSignalAborted(options.signal);
     if (this.addon !== null) {
-      return parseJsonResult<RustMixReport>(
+      const result = parseJsonResult<RustMixReport>(
         await this.addon.mixWavAsync(JSON.stringify(spec), spec.outPath),
         'mixWav',
       );
+      // NAPI AsyncTask cannot be aborted natively; never report success for an aborted job.
+      throwIfSignalAborted(options.signal);
+      return result;
     }
-    return await this.cli<RustMixReport>(['mix-wav', '--spec', JSON.stringify(spec)]);
+    return await this.cli<RustMixReport>(
+      ['mix-wav', '--spec', JSON.stringify(spec)],
+      options.signal,
+    );
   }
 
   /** `lipsync` — 60 Hz RMS envelope resampled to `fps` values. */
-  async lipSyncFromWav(wavPath: string, fps: number): Promise<LipSyncEnvelope> {
+  async lipSyncFromWav(
+    wavPath: string,
+    fps: number,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<LipSyncEnvelope> {
+    throwIfSignalAborted(options.signal);
     if (this.addon !== null) {
-      return { fps, values: this.addon.computeLipSyncFromFile(wavPath, fps) };
+      const values = this.addon.computeLipSyncFromFile(wavPath, fps);
+      throwIfSignalAborted(options.signal);
+      return { fps, values };
     }
-    return await this.cli<LipSyncEnvelope>(['lipsync', '--wav', wavPath, '--fps', String(fps)]);
+    return await this.cli<LipSyncEnvelope>(
+      ['lipsync', '--wav', wavPath, '--fps', String(fps)],
+      options.signal,
+    );
   }
 
   /** `concat-mix` — lossless `-c:v copy` join + BT.709 VUI BSF + AAC mux. */
   async concatMix(
     spec: ConcatMixSpec,
-    options: { ffmpegPath?: string } = {},
+    options: { ffmpegPath?: string; signal?: AbortSignal } = {},
   ): Promise<RustConcatMixReport> {
+    throwIfSignalAborted(options.signal);
     if (this.addon !== null) {
-      return parseJsonResult<RustConcatMixReport>(
-        await this.addon.concatSegmentsAsync(JSON.stringify(spec)),
+      const result = parseJsonResult<RustConcatMixReport>(
+        await this.addon.concatSegmentsAsync(
+          JSON.stringify(spec),
+          options.ffmpegPath !== undefined && options.ffmpegPath.length > 0
+            ? options.ffmpegPath
+            : null,
+        ),
         'concatMix',
       );
+      throwIfSignalAborted(options.signal);
+      return result;
     }
     const args = ['concat-mix', '--spec', JSON.stringify(spec)];
     if (options.ffmpegPath !== undefined && options.ffmpegPath.length > 0) {
       args.push('--ffmpeg', options.ffmpegPath);
     }
-    return await this.cli<RustConcatMixReport>(args);
+    return await this.cli<RustConcatMixReport>(args, options.signal);
   }
 }
 

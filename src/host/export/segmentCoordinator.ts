@@ -95,8 +95,15 @@ export function readQueuedPeerCount(pool: SegmentPoolLike): number {
 }
 
 export interface SegmentExporterLike {
-  planSegments(range: SegmentRange, jobs: number): Promise<SegmentPlan>;
-  concatMix(spec: ConcatMixSpec, options?: { ffmpegPath?: string }): Promise<RustConcatMixReport>;
+  planSegments(
+    range: SegmentRange,
+    jobs: number,
+    options?: { signal?: AbortSignal },
+  ): Promise<SegmentPlan>;
+  concatMix(
+    spec: ConcatMixSpec,
+    options?: { ffmpegPath?: string; signal?: AbortSignal },
+  ): Promise<RustConcatMixReport>;
 }
 
 export type PlannedSegment = SegmentPlan['segments'][number];
@@ -351,10 +358,12 @@ export class SegmentCoordinator {
       }
 
       // Phase 2 — plan-segments, then render every slice in parallel.
-      const plan = await this.exporter.planSegments(
-        { startFrame: 0, endFrame: totalFrames, fps },
-        request.jobs ?? this.exportJobs,
-      );
+      const range = { startFrame: 0, endFrame: totalFrames, fps };
+      const jobs = request.jobs ?? this.exportJobs;
+      const plan =
+        external !== undefined
+          ? await this.exporter.planSegments(range, jobs, { signal: abort.signal })
+          : await this.exporter.planSegments(range, jobs);
       if (plan.segments.length === 0) {
         throw new Error(`segment job ${request.jobId}: plan-segments returned no segments`);
       }
@@ -383,6 +392,9 @@ export class SegmentCoordinator {
         }),
       );
       if (failure.failed) throw failure.error;
+      if (abort.signal.aborted) {
+        throw abortError(request.jobId, external?.reason ?? abort.signal.reason);
+      }
       const segmentPaths = new Array<string>(plan.segments.length);
       for (const outcome of settled) {
         if (outcome.status === 'fulfilled') {
@@ -404,10 +416,17 @@ export class SegmentCoordinator {
         listPath: path.join(tempDir, 'concat.ffconcat'),
         totalFrames: plan.totalFrames,
       };
+      const concatOptions: { ffmpegPath?: string; signal?: AbortSignal } = {
+        ...(this.ffmpegPath !== undefined ? { ffmpegPath: this.ffmpegPath } : {}),
+        ...(external !== undefined ? { signal: abort.signal } : {}),
+      };
       const concat = await this.exporter.concatMix(
         concatSpec,
-        this.ffmpegPath !== undefined ? { ffmpegPath: this.ffmpegPath } : undefined,
+        Object.keys(concatOptions).length > 0 ? concatOptions : undefined,
       );
+      if (abort.signal.aborted) {
+        throw abortError(request.jobId, external?.reason ?? abort.signal.reason);
+      }
 
       return {
         outPath: request.outPath,

@@ -14,5 +14,6 @@ export * from './bridgeProtocol.js';
 export * from './configSchema.js';
 export * from './pathUtils.js';
 export * from './rustTypes.js';
+export * from './sayTiming.js';
 export * from './storySchema.js';
 export * from './timing.js';

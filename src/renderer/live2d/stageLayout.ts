@@ -54,9 +54,9 @@ export interface FiveSlotDefinition {
 
 const FIVE_SLOT_X_RATIOS: Readonly<Record<FiveSlotName, number>> = {
   Left: 0.166,
-  LeftInside: 0.332,
+  LeftInside: 0.344,
   Center: 0.5,
-  RightInside: 0.668,
+  RightInside: 0.656,
   Right: 0.834,
 };
 
@@ -103,11 +103,11 @@ export const SLOT_X_RATIOS: Readonly<Record<StageSlot, number>> = {
   0: -0.2,
   1: 0.166,
   2: 0.0,
-  3: 0.332,
+  3: 0.344,
   4: 0.5,
   5: 0.834,
   6: 1.0,
-  7: 0.668,
+  7: 0.656,
   8: 1.2,
 };
 
@@ -118,6 +118,12 @@ export function slotXRatio(slot: StageSlot): number {
 /** Logical 1280×720 x position for a slot plus optional offset (e.g. ±95 trio). */
 export function slotX(slot: StageSlot, offsetX = 0): number {
   return slotXRatio(slot) * LOGICAL_STAGE_WIDTH + offsetX;
+}
+
+/** Shared slide easing (`easeOutCubic`) used by both refreshStageLayout and updateVisuals. */
+export function easeOutSlide(t: number): number {
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(t) ? t : 0));
+  return 1 - (1 - clamped) ** 3;
 }
 
 /** Centered stage-width-normalized x (`-0.5 … +0.5`) for camera math. */
@@ -392,7 +398,7 @@ export const BLINK_INTERVAL_MAX_MS = 6000;
 /** Mean blink cadence used for diagnostics (ms). */
 export const BLINK_MEAN_MS = (BLINK_INTERVAL_MIN_MS + BLINK_INTERVAL_MAX_MS) / 2;
 /** One full close→open blink duration (ms). */
-export const BLINK_DURATION_MS = 160;
+export const BLINK_DURATION_MS = 180;
 /** The classic unit bug: treating seconds as milliseconds → 24 h gaps. */
 export const BLINK_24H_BUG_MS = 24 * 60 * 60 * 1000;
 

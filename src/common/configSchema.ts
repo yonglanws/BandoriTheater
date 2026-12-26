@@ -113,6 +113,17 @@ export type AssetsConfig = z.infer<typeof AssetsConfigSchema>;
 export const AI_PIPELINES = ['staged', 'agent', 'single'] as const;
 export type AiPipeline = (typeof AI_PIPELINES)[number];
 
+export const StageModelOverrideSchema = z.union([
+  z.string().min(1),
+  z.object({
+    model: z.string().min(1).optional(),
+    fallbackModels: z.array(z.string().min(1)).optional(),
+    temperature: z.number().min(0).max(2).optional(),
+    maxTokens: z.number().int().min(128).max(65_536).optional(),
+  }),
+]);
+export type StageModelOverride = z.infer<typeof StageModelOverrideSchema>;
+
 export const AiConfigSchema = z.object({
   baseUrl: z.string().default(''),
   apiKey: z.string().default(''),
@@ -120,6 +131,10 @@ export const AiConfigSchema = z.object({
   fallbackModels: z.array(z.string()).default([]),
   pipeline: z.enum(AI_PIPELINES).default('staged'),
   personaDir: z.string().default('personas/bandori'),
+  stageModels: z.record(z.string(), StageModelOverrideSchema).default({}),
+  enablePolish: z.boolean().default(true),
+  enableVoiceDirection: z.boolean().default(true),
+  enableDirectorReview: z.boolean().default(true),
   maxTokens: z.number().int().min(512).max(65_536).default(16_384),
   timeoutMs: z.number().int().min(5_000).max(600_000).default(180_000),
   maxRetries: z.number().int().min(0).max(6).default(2),
@@ -133,10 +148,20 @@ export const RagConfigSchema = z.object({
   enabled: z.boolean().default(true),
   magic: z.literal(RAG_MAGIC).default(RAG_MAGIC),
   embeddingBaseUrl: z.string().default(''),
+  embeddingApiKey: z.string().default(''),
   embeddingModel: z.string().default('qwen3-embedding-8b'),
+  embeddingDimensions: z.number().int().min(0).max(8192).default(0),
+  embeddingQueryInstruct: z.string().default(''),
+  rerankEnabled: z.boolean().default(true),
   rerankBaseUrl: z.string().default(''),
-  rerankModel: z.string().default('qwen3-reranker-8b'),
+  rerankApiKey: z.string().default(''),
+  rerankModel: z.string().default('bge-reranker-v2-m3'),
+  rerankEndpointPath: z.string().default('/rerank'),
   candidatePool: z.number().int().min(1).default(32),
+  includePersonas: z.boolean().default(true),
+  loreDirs: z.array(z.string()).default([]),
+  dialogueDirs: z.array(z.string()).default([]),
+  cachePath: z.string().default(''),
 });
 export type RagConfig = z.infer<typeof RagConfigSchema>;
 
@@ -221,7 +246,7 @@ export const MEMORY_PROFILE_PRESETS: Record<MemoryProfile, BandoriPreset> = {
 // `BANDORI_*` env mapping
 // ---------------------------------------------------------------------------
 
-export type EnvValueKind = 'string' | 'int' | 'float' | 'bool' | 'csv' | 'regionCsv';
+export type EnvValueKind = 'string' | 'int' | 'float' | 'bool' | 'csv' | 'regionCsv' | 'json';
 
 export interface BandoriEnvSpec {
   readonly env: string;
@@ -291,13 +316,27 @@ export const BANDORI_ENV_SPECS: readonly BandoriEnvSpec[] = [
   envSpec('BANDORI_LLM_FALLBACK_MODELS', 'ai', 'fallbackModels', 'csv'),
   envSpec('BANDORI_AI_PIPELINE', 'ai', 'pipeline', 'string'),
   envSpec('BANDORI_PERSONA_DIR', 'ai', 'personaDir', 'string'),
+  envSpec('BANDORI_LLM_STAGE_MODELS', 'ai', 'stageModels', 'json'),
+  envSpec('BANDORI_AI_ENABLE_POLISH', 'ai', 'enablePolish', 'bool'),
+  envSpec('BANDORI_AI_ENABLE_VOICE_DIRECTION', 'ai', 'enableVoiceDirection', 'bool'),
+  envSpec('BANDORI_AI_ENABLE_DIRECTOR_REVIEW', 'ai', 'enableDirectorReview', 'bool'),
   // rag
   envSpec('BANDORI_RAG_ENABLED', 'rag', 'enabled', 'bool'),
   envSpec('BANDORI_EMBEDDING_BASE_URL', 'rag', 'embeddingBaseUrl', 'string'),
+  envSpec('BANDORI_EMBEDDING_API_KEY', 'rag', 'embeddingApiKey', 'string'),
   envSpec('BANDORI_EMBEDDING_MODEL', 'rag', 'embeddingModel', 'string'),
+  envSpec('BANDORI_EMBEDDING_DIMENSIONS', 'rag', 'embeddingDimensions', 'int'),
+  envSpec('BANDORI_EMBEDDING_QUERY_INSTRUCT', 'rag', 'embeddingQueryInstruct', 'string'),
+  envSpec('BANDORI_RAG_RERANK_ENABLED', 'rag', 'rerankEnabled', 'bool'),
   envSpec('BANDORI_RERANK_BASE_URL', 'rag', 'rerankBaseUrl', 'string'),
+  envSpec('BANDORI_RERANK_API_KEY', 'rag', 'rerankApiKey', 'string'),
   envSpec('BANDORI_RERANK_MODEL', 'rag', 'rerankModel', 'string'),
+  envSpec('BANDORI_RERANK_ENDPOINT_PATH', 'rag', 'rerankEndpointPath', 'string'),
   envSpec('BANDORI_RAG_CANDIDATE_POOL', 'rag', 'candidatePool', 'int'),
+  envSpec('BANDORI_RAG_INCLUDE_PERSONAS', 'rag', 'includePersonas', 'bool'),
+  envSpec('BANDORI_RAG_LORE_DIRS', 'rag', 'loreDirs', 'csv'),
+  envSpec('BANDORI_RAG_DIALOGUE_DIRS', 'rag', 'dialogueDirs', 'csv'),
+  envSpec('BANDORI_RAG_CACHE_PATH', 'rag', 'cachePath', 'string'),
   // tts
   envSpec('BANDORI_TTS_PROVIDER', 'tts', 'provider', 'string'),
   envSpec('BANDORI_TTS_BASE_URL', 'tts', 'baseUrl', 'string'),
@@ -315,7 +354,7 @@ export function parseEnvBoolean(raw: string): boolean {
   const normalized = raw.trim().toLowerCase();
   if (TRUTHY.has(normalized)) return true;
   if (FALSY.has(normalized)) return false;
-  throw new Error(`Invalid boolean env value: ${JSON.stringify(raw)}`);
+  throw new Error('Invalid boolean env value (expected true/false or 1/0)');
 }
 
 export function parseEnvValue(raw: string, kind: EnvValueKind): unknown {
@@ -324,16 +363,19 @@ export function parseEnvValue(raw: string, kind: EnvValueKind): unknown {
     case 'string':
       return trimmed;
     case 'int': {
-      const parsed = Number.parseInt(trimmed, 10);
-      if (!Number.isFinite(parsed)) {
-        throw new Error(`Invalid integer env value: ${JSON.stringify(raw)}`);
+      if (!/^[+-]?\d+$/.test(trimmed)) {
+        throw new Error('Invalid integer env value (expected base-10 integer)');
+      }
+      const parsed = Number(trimmed);
+      if (!Number.isSafeInteger(parsed)) {
+        throw new Error('Invalid integer env value (outside safe integer range)');
       }
       return parsed;
     }
     case 'float': {
       const parsed = Number(trimmed);
-      if (!Number.isFinite(parsed)) {
-        throw new Error(`Invalid numeric env value: ${JSON.stringify(raw)}`);
+      if (trimmed === '' || !Number.isFinite(parsed)) {
+        throw new Error('Invalid numeric env value');
       }
       return parsed;
     }
@@ -353,15 +395,27 @@ export function parseEnvValue(raw: string, kind: EnvValueKind): unknown {
         .filter((part) => part.length > 0);
       for (const part of parts) {
         if (!RegionTagSchema.safeParse(part).success) {
-          throw new Error(`Invalid region tag in env: ${JSON.stringify(part)}`);
+          throw new Error('Invalid region tag in env');
         }
       }
       return parts;
+    }
+    case 'json': {
+      try {
+        return JSON.parse(trimmed) as unknown;
+      } catch {
+        // Never echo JSON.parse snippets: env values may contain credentials.
+        throw new Error('Invalid JSON env value');
+      }
     }
   }
 }
 
 type ConfigDraft = Record<string, Record<string, unknown>>;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 function cloneDraft(config: BandoriConfig): ConfigDraft {
   return JSON.parse(JSON.stringify(config)) as ConfigDraft;
@@ -403,7 +457,27 @@ export function applyBandoriEnv(
     const [section, key] = spec.path;
     const target = draft[section];
     if (target === undefined) continue;
-    target[key] = parseEnvValue(raw, spec.kind);
+    let parsed: unknown;
+    try {
+      parsed = parseEnvValue(raw, spec.kind);
+    } catch (error) {
+      throw new Error(
+        `Invalid value for ${spec.env}: ${error instanceof Error ? error.message : 'invalid env value'}`,
+      );
+    }
+    if (section === 'ai' && key === 'stageModels' && isPlainRecord(parsed)) {
+      const current = isPlainRecord(target[key]) ? target[key] : {};
+      const merged: Record<string, unknown> = { ...current };
+      for (const [stage, override] of Object.entries(parsed)) {
+        merged[stage] =
+          isPlainRecord(merged[stage]) && isPlainRecord(override)
+            ? { ...merged[stage], ...override }
+            : override;
+      }
+      target[key] = merged;
+    } else {
+      target[key] = parsed;
+    }
   }
 
   const render = draft.render;

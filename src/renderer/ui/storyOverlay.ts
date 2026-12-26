@@ -72,6 +72,8 @@ function createElement<K extends keyof HTMLElementTagNameMap>(
 export class StoryOverlay {
   private readonly doc: Document;
   private readonly root: HTMLElement;
+  private stageWidth: number;
+  private stageHeight: number;
   private readonly letterboxTopEl: HTMLDivElement;
   private readonly letterboxBottomEl: HTMLDivElement;
   private readonly dialogueEl: HTMLDivElement;
@@ -90,6 +92,8 @@ export class StoryOverlay {
     }
     this.doc = document;
     this.root = options.root;
+    this.stageWidth = options.stageWidth;
+    this.stageHeight = options.stageHeight;
 
     const layout = resolveThemeLayout(options.stageWidth, options.stageHeight);
     this.root.classList.add('bt-overlay');
@@ -145,6 +149,8 @@ export class StoryOverlay {
   }
 
   setStageSize(stageWidth: number, stageHeight: number): void {
+    this.stageWidth = stageWidth;
+    this.stageHeight = stageHeight;
     applyCssVars(this.root, stageCssVars(resolveThemeLayout(stageWidth, stageHeight)));
   }
 
@@ -203,8 +209,22 @@ export class StoryOverlay {
     this.renderBody(clamped);
   }
 
+  setDialogueOpacity(alpha: number): void {
+    const clamped = Math.max(0, Math.min(1, alpha));
+    this.dialogueEl.style.opacity = clamped.toFixed(3);
+    if (clamped <= 0.004) {
+      this.dialogueEl.dataset.visible = 'false';
+      this.dialogueEl.style.visibility = 'hidden';
+    } else {
+      this.dialogueEl.dataset.visible = 'true';
+      this.dialogueEl.style.visibility = 'visible';
+    }
+  }
+
   hideDialogue(): void {
     this.dialogueEl.dataset.visible = 'false';
+    this.dialogueEl.style.opacity = '0';
+    this.dialogueEl.style.visibility = 'hidden';
   }
 
   renderTelop(presentation: TelopPresentation): void {
@@ -217,6 +237,7 @@ export class StoryOverlay {
     const visible = alpha > 0.001;
     this.telopEl.dataset.visible = String(visible);
     this.telopEl.style.opacity = String(alpha);
+    this.telopEl.style.transform = 'translate(-50%, -50%) rotate(-0.9deg)';
     this.telopTextEl.textContent = presentation.text;
   }
 
@@ -238,12 +259,14 @@ export class StoryOverlay {
       return;
     }
     const spec = EMOTION_ICON_SPECS[icon];
+    const sx = this.stageWidth / 1280;
+    const sy = this.stageHeight / 720;
     this.emotionEl.style.display = 'inline-flex';
     this.emotionEl.textContent = spec.glyph;
-    this.emotionEl.style.left = `${x + frame.offsetX}px`;
-    this.emotionEl.style.top = `${y + frame.offsetY}px`;
+    this.emotionEl.style.left = `${(x + frame.offsetX) * sx}px`;
+    this.emotionEl.style.top = `${(y + frame.offsetY) * sy}px`;
     this.emotionEl.style.opacity = String(frame.opacity);
-    this.emotionEl.style.transform = `scale(${frame.scale.toFixed(3)}) rotate(${frame.rotationDeg.toFixed(2)}deg)`;
+    this.emotionEl.style.transform = `translate(-50%, -50%) scale(${(frame.scale * sy).toFixed(3)}) rotate(${frame.rotationDeg.toFixed(2)}deg)`;
   }
 
   clearEmotionIcon(): void {

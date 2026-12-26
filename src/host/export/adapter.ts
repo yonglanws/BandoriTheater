@@ -20,6 +20,7 @@
  *      into `output/<jobId>.mp4` and emits `<jobId>.diagnostics.json`.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createReadStream, promises as fs } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import path from 'node:path';
@@ -36,6 +37,8 @@ import type {
 } from '../../common/bridgeProtocol.js';
 import type { VideoCodec } from '../../common/rustTypes.js';
 import { isSilenceBgm, type StoryScript } from '../../common/storySchema.js';
+import { baseSayDurationSec } from '../../common/sayTiming.js';
+import { storyFrameForVideoFrame, storyStepsForVideoFrame } from '../../common/timing.js';
 import { isPathInside, toPosixPath } from '../../common/pathUtils.js';
 import type { ExportAdapterContext, ExportBridgeAdapter } from '../main.js';
 import { AssetCache, BestdoriClient, loadCatalog } from '../assets/index.js';
@@ -48,12 +51,12 @@ import {
   vuiBsfForCodec,
   type EncoderFamily,
 } from './ffmpeg.js';
+import { computeVowelAwareEnvelope } from '../../renderer/live2d/lipSyncEnvelope.js';
 import { createRustExporter, type RustExporterMode } from './rustExporter.js';
+import { PARALLEL_SEGMENT_MIN_FRAMES, shouldUseParallelSegments } from './segmentCoordinator.js';
 
-// Must match `SAY_BASE_SEC` / `SAY_PER_CHAR_SEC` in `src/renderer/player.ts`.
-const SAY_BASE_SEC = 0.9;
-const SAY_PER_CHAR_SEC = 0.108;
 const MAX_VIDEO_SECONDS = 900; // 15 min safety cap per single export job.
+const AMBIENT_SE_RE = /RAIN|WIND|WATERFALL|CROWD|AUDIENCE|CITY|TRAIN|CICADA|WAVE|NOISE/i;
 
 const STATIC_MIME: Readonly<Record<string, string>> = {
   '.html': 'text/html; charset=utf-8',
@@ -113,32 +116,19 @@ export function parseWavEnvelopeFromBuffer(buf: Uint8Array, fps = 30): WavEnvelo
   const bytesPerSample = Math.max(1, Math.floor(bits / 8));
   const frameStride = bytesPerSample * channels;
   const totalSamples = Math.floor(dataSize / frameStride);
-  const durationSec = totalSamples / sampleRate;
-  const win = Math.max(1, Math.round(sampleRate / Math.max(1, fps)));
-  const rawRms: number[] = [];
-  let peak = 0.001;
-  for (let s = 0; s < totalSamples; s += win) {
-    const end = Math.min(totalSamples, s + win);
-    let sumSq = 0;
-    for (let i = s; i < end; i += 1) {
-      const sampleOffset = dataStart + i * frameStride;
-      let sample = 0;
-      if (bytesPerSample === 2 && sampleOffset + 2 <= nodeBuf.byteLength) {
-        sample = nodeBuf.readInt16LE(sampleOffset) / 32768;
-      } else if (bytesPerSample === 4 && sampleOffset + 4 <= nodeBuf.byteLength) {
-        sample = nodeBuf.readFloatLE(sampleOffset);
-      }
-      sumSq += sample * sample;
+  if (totalSamples <= 0) return { fps, durationSec: 0, rms: [] };
+
+  const mono = new Float32Array(totalSamples);
+  for (let i = 0; i < totalSamples; i += 1) {
+    const sampleOffset = dataStart + i * frameStride;
+    if (bytesPerSample === 2 && sampleOffset + 2 <= nodeBuf.byteLength) {
+      mono[i] = nodeBuf.readInt16LE(sampleOffset) / 32768;
+    } else if (bytesPerSample === 4 && sampleOffset + 4 <= nodeBuf.byteLength) {
+      mono[i] = nodeBuf.readFloatLE(sampleOffset);
     }
-    const v = Math.sqrt(sumSq / Math.max(1, end - s));
-    rawRms.push(v);
-    if (v > peak) peak = v;
   }
-  const rms = rawRms.map((v) => {
-    const n = v / Math.max(peak * 0.85, 0.04);
-    return n < 0.09 ? 0 : Math.min(0.92, n ** 0.85);
-  });
-  return { fps, durationSec, rms };
+  const env = computeVowelAwareEnvelope(mono, sampleRate, { fps });
+  return { fps: env.fps, durationSec: env.durationSec, rms: [...env.rms] };
 }
 
 // ---------------------------------------------------------------------------
@@ -331,42 +321,143 @@ function resolveEncoderFamily(video: VideoConfig): EncoderFamily {
 
 function buildJpegToBt709Filter(video: VideoConfig, family: EncoderFamily): string {
   const pixFmt = backendPixelFormat(family);
-  // Convert JPEG full-range (pc / yuvj420p) explicitly to BT.709 limited-range (tv),
-  // tagging `setparams` cleanly before and after `scale=` (FFmpeg 7.0.2 guard).
+  // Chromium JPEG (`mjpeg` / yuvj420p) is BT.601 full-range (pc). Declare
+  // `bt470bg` before `scale=` so FFmpeg converts accurately to BT.709 limited-
+  // range (tv) without shifting vivid pinks/reds toward coral (+20 green).
   return [
-    'setparams=range=pc:colorspace=bt709:color_primaries=bt709:color_trc=bt709',
+    'setparams=range=pc:colorspace=bt470bg:color_primaries=bt709:color_trc=bt709',
     `fps=${video.fps}`,
-    `scale=${video.width}:${video.height}:flags=bicubic:in_color_matrix=bt709:out_color_matrix=bt709:in_range=pc:out_range=tv`,
+    `scale=${video.width}:${video.height}:flags=bicubic:in_color_matrix=bt470bg:out_color_matrix=bt709:in_range=pc:out_range=tv`,
     'setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709',
     `format=${pixFmt}`,
     'setsar=1',
   ].join(',');
 }
 
-function runProcess(bin: string, args: readonly string[], signal?: AbortSignal): Promise<void> {
+const SECRET_ENV_KEY_RE =
+  /(?:API_KEY|APIKEY|ACCESS_KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|PRIVATE_KEY)/i;
+
+/** FFmpeg only needs PATH/system libs/temp dirs, never LLM/TTS credentials. */
+export function sanitizedSubprocessEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined || SECRET_ENV_KEY_RE.test(key)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+export function shouldUseSwiftShader(
+  video: Pick<VideoConfig, 'encoder'>,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return video.encoder === 'cpu' || video.encoder === 'auto' || env['BANDORI_SWIFTSHADER'] === '1';
+}
+
+function abortReason(signal?: AbortSignal): Error {
+  return signal?.reason instanceof Error ? signal.reason : new Error('Export cancelled');
+}
+
+export interface RenderableSegment {
+  readonly index: number;
+  readonly startFrame: number;
+  readonly endFrame: number;
+  readonly frames: number;
+}
+
+/** Clip planned slices to the frames actually present in the story and drop zero-frame tails. */
+export function computeRenderableSegments(
+  segments: ReadonlyArray<{ index: number; startFrame: number; endFrame: number }>,
+  totalFrames: number,
+): RenderableSegment[] {
+  const limit = Number.isFinite(totalFrames) ? Math.max(0, Math.floor(totalFrames)) : 0;
+  const out: RenderableSegment[] = [];
+  if (limit <= 0) return out;
+  for (const seg of segments) {
+    const start = Math.max(0, Math.floor(seg.startFrame));
+    const end = Math.min(limit, Math.floor(seg.endFrame));
+    const frames = end - start;
+    if (frames > 0) {
+      out.push({ index: seg.index, startFrame: start, endFrame: end, frames });
+    }
+  }
+  return out;
+}
+
+/** Kill a child and wait (bounded) until it releases file handles on its exit. */
+async function stopChild(
+  proc: ChildProcess | null,
+  exitPromise: Promise<unknown> | null,
+  timeoutMs = 2000,
+): Promise<void> {
+  if (proc === null) return;
+  try {
+    proc.kill('SIGKILL');
+  } catch {
+    // ignore
+  }
+  if (exitPromise === null) return;
+  await Promise.race([
+    exitPromise.catch(() => undefined),
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, timeoutMs);
+      timer.unref?.();
+    }),
+  ]);
+}
+
+export function runProcess(
+  bin: string,
+  args: readonly string[],
+  signal?: AbortSignal,
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, [...args], {
-      stdio: ['ignore', 'ignore', 'pipe'],
-      windowsHide: true,
-    });
+    if (signal?.aborted) {
+      reject(abortReason(signal));
+      return;
+    }
+    let proc: ChildProcess;
+    try {
+      proc = spawn(bin, [...args], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        windowsHide: true,
+        env: sanitizedSubprocessEnv(),
+      });
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    let settled = false;
     let stderrTail = '';
-    child.stderr?.on('data', (chunk: Buffer) => {
+    const finish = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      fn();
+    };
+    const onAbort = (): void => {
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      finish(() => reject(abortReason(signal)));
+    };
+    proc.stderr?.on('data', (chunk: Buffer) => {
       stderrTail = (stderrTail + chunk.toString('utf8')).slice(-2_000);
     });
-    const onAbort = (): void => {
-      child.kill('SIGKILL');
-      reject(signal?.reason instanceof Error ? signal.reason : new Error('Aborted'));
-    };
+    proc.once('error', (err) => {
+      finish(() => reject(err));
+    });
+    proc.once('exit', (code) => {
+      finish(() => {
+        if (signal?.aborted) reject(abortReason(signal));
+        else if (code === 0) resolve();
+        else reject(new Error(`ffmpeg exited with code ${code}: ${stderrTail.trim()}`));
+      });
+    });
     signal?.addEventListener('abort', onAbort, { once: true });
-    child.once('error', (err) => {
-      signal?.removeEventListener('abort', onAbort);
-      reject(err);
-    });
-    child.once('exit', (code) => {
-      signal?.removeEventListener('abort', onAbort);
-      if (code === 0) resolve();
-      else reject(new Error(`ffmpeg exited with code ${code}: ${stderrTail.trim()}`));
-    });
+    if (signal?.aborted) onAbort();
   });
 }
 
@@ -388,10 +479,6 @@ function writeStdin(proc: ChildProcess, chunk: Buffer): Promise<void> {
     stdin.once('drain', onDrain);
     stdin.once('error', onErr);
   });
-}
-
-function baseSayDurationSec(body: string): number {
-  return SAY_BASE_SEC + body.length * SAY_PER_CHAR_SEC;
 }
 
 function mergeVideoConfig(base: VideoConfig, patch: ExportRequest['video']): VideoConfig {
@@ -499,29 +586,59 @@ export async function createExportBridgeAdapter(
   }
 
   let staticServer: StaticServer | null = null;
+  let staticServerPromise: Promise<StaticServer> | null = null;
   let browser: DirectChromiumBrowser | null = null;
+  let browserPromise: Promise<DirectChromiumBrowser> | null = null;
   let disposed = false;
 
-  const ensureStaticServer = async (): Promise<StaticServer> => {
-    if (staticServer === null) {
-      staticServer = await startLoopbackAssetServer(rendererDir, cacheRoot);
+  const ensureStaticServer = (): Promise<StaticServer> => {
+    if (disposed) return Promise.reject(new Error('Export bridge adapter is disposed'));
+    if (staticServer !== null) return Promise.resolve(staticServer);
+    if (staticServerPromise === null) {
+      staticServerPromise = startLoopbackAssetServer(rendererDir, cacheRoot)
+        .then((srv) => {
+          if (disposed) {
+            void srv.close().catch(() => undefined);
+            throw new Error('Export bridge adapter is disposed');
+          }
+          staticServer = srv;
+          return srv;
+        })
+        .catch((error: unknown) => {
+          staticServerPromise = null;
+          throw error;
+        });
     }
-    return staticServer;
+    return staticServerPromise;
   };
 
-  const ensureBrowser = async (video: VideoConfig): Promise<DirectChromiumBrowser> => {
-    if (browser !== null && !browser.isClosed) return browser;
+  const ensureBrowser = (video: VideoConfig): Promise<DirectChromiumBrowser> => {
+    if (disposed) return Promise.reject(new Error('Export bridge adapter is disposed'));
+    if (browser !== null && !browser.isClosed) return Promise.resolve(browser);
+    if (browserPromise !== null) return browserPromise;
     const extraArgs: string[] = ['--enable-webgl'];
-    if (video.encoder === 'cpu' || process.env['BANDORI_SWIFTSHADER'] === '1') {
+    if (shouldUseSwiftShader(video, process.env)) {
       extraArgs.push('--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader');
     }
-    browser = await DirectChromiumBrowser.launch({
+    browserPromise = DirectChromiumBrowser.launch({
       chromePath: config.render.chromePath.trim() === '' ? undefined : config.render.chromePath,
       devShmMinMb: config.render.devShmMinMb,
       windowSize: { width: video.width, height: video.height },
       extraArgs,
-    });
-    return browser;
+    })
+      .then((launched) => {
+        if (disposed) {
+          void launched.close().catch(() => undefined);
+          throw new Error('Export bridge adapter is disposed');
+        }
+        browser = launched;
+        return launched;
+      })
+      .catch((error: unknown) => {
+        browserPromise = null;
+        throw error;
+      });
+    return browserPromise;
   };
 
   const sdkUrl = resolveDefaultSdkUrl(config, cwd, cacheRoot);
@@ -568,6 +685,7 @@ export async function createExportBridgeAdapter(
       let cdp: PageCdpClient | null = null;
       let targetId: string | null = null;
       let ffProc: ChildProcess | null = null;
+      let ffExitPromise: Promise<void> | null = null;
 
       try {
         // ---- Phase 1: materialize referenced Bestdori assets --------------
@@ -623,6 +741,7 @@ export async function createExportBridgeAdapter(
               ...(actor.accentColor === undefined ? {} : { accentColor: actor.accentColor }),
             };
           } catch (error) {
+            throwIfAborted(signal);
             warn(
               `Live2D bundle unavailable for ${actor.costumeType}: ${
                 error instanceof Error ? error.message : String(error)
@@ -655,6 +774,7 @@ export async function createExportBridgeAdapter(
               displayAspectRatio: video.backgroundDisplayAspect,
             };
           } catch (error) {
+            throwIfAborted(signal);
             warn(
               `Background unavailable for ${bgId}: ${
                 error instanceof Error ? error.message : String(error)
@@ -699,6 +819,7 @@ export async function createExportBridgeAdapter(
             bgmPaths.set(bgmId.toLowerCase(), asset.absolutePath);
             bgmAssets[bgmId] = { id: bgmId, url: cacheUrlFor(cacheRoot, asset.absolutePath) };
           } catch (error) {
+            throwIfAborted(signal);
             warn(
               `BGM unavailable for ${bgmId}: ${
                 error instanceof Error ? error.message : String(error)
@@ -728,6 +849,7 @@ export async function createExportBridgeAdapter(
             sePaths.set(seKey, asset.absolutePath);
             seAssets[seKey] = { id: seKey, url: cacheUrlFor(cacheRoot, asset.absolutePath) };
           } catch (error) {
+            throwIfAborted(signal);
             warn(
               `SE unavailable for ${seKey}: ${
                 error instanceof Error ? error.message : String(error)
@@ -740,7 +862,9 @@ export async function createExportBridgeAdapter(
 
         // ---- Phase 2: optional TTS synthesis + RMS envelopes --------------
         const tTts = Date.now();
-        const envelopes: Record<string, { fps: number; rms: number[] }> = {};
+        const envelopes: Record<string, { fps: number; rms: number[] }> = Object.create(
+          null,
+        ) as Record<string, { fps: number; rms: number[] }>;
         const voiceWavs = new Map<string, { path: string; durationSec: number; volume: number }>();
         if (tts.enabled) {
           report({ type: 'phase', phase: 'tts', message: 'Synthesizing voice lines' });
@@ -753,7 +877,7 @@ export async function createExportBridgeAdapter(
               const idx = cursor++;
               const beat = sayBeats[idx];
               if (beat === undefined || beat.kind !== 'say') continue;
-              if (beat.lipSyncMode !== 1 || beat.speakerId <= 0 || beat.speakerId >= 900_000) {
+              if (beat.lipSyncMode === 0 || beat.speakerId <= 0 || beat.speakerId >= 900_000) {
                 continue;
               }
               const spokenText = (beat.voice?.textOverride ?? '').trim();
@@ -772,15 +896,18 @@ export async function createExportBridgeAdapter(
                 lipSyncMode: beat.lipSyncMode,
                 signal,
               });
+              throwIfAborted(signal);
               if (res.silent) {
                 if (res.fallbackReason !== undefined && res.fallbackReason !== null) {
                   warn(`TTS silent for ${beat.id}: ${res.fallbackReason}`, 'tts_fallback');
                 }
                 continue;
               }
-              const wavPath = path.join(outputDir, `.tmp-${stem}-tts-${beat.id}.wav`);
-              await fs.writeFile(wavPath, res.audio);
+              const idHash = createHash('sha256').update(beat.id).digest('hex').slice(0, 10);
+              const safePart = safeFileStem(beat.id).slice(0, 40) || 'line';
+              const wavPath = path.join(outputDir, `.tmp-${stem}-tts-${safePart}-${idHash}.wav`);
               tempFiles.push(wavPath);
+              await fs.writeFile(wavPath, res.audio);
               const env = parseWavEnvelopeFromBuffer(res.audio, video.fps);
               if (env.durationSec > 0.05) {
                 envelopes[beat.id] = { fps: env.fps, rms: env.rms };
@@ -790,14 +917,21 @@ export async function createExportBridgeAdapter(
                   volume: beat.voice?.volume ?? 1,
                 });
                 const neededPad = Math.max(
-                  0.2,
-                  Number((env.durationSec + 0.45 - baseSayDurationSec(beat.body)).toFixed(3)),
+                  0.15,
+                  Number((env.durationSec + 0.38 - baseSayDurationSec(beat.body)).toFixed(3)),
                 );
                 beat.waitAfterSec = Math.max(beat.waitAfterSec ?? 0, neededPad);
               }
             }
           };
-          await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+          const ttsSettled = await Promise.allSettled(
+            Array.from({ length: workerCount }, () => runWorker()),
+          );
+          throwIfAborted(signal);
+          const ttsFailed = ttsSettled.find((r) => r.status === 'rejected');
+          if (ttsFailed !== undefined && ttsFailed.status === 'rejected') {
+            throw ttsFailed.reason;
+          }
         }
         phaseTimings['ttsMs'] = Date.now() - tTts;
 
@@ -875,10 +1009,9 @@ export async function createExportBridgeAdapter(
         const loadRes = await cdp.eval<{ estimatedFrames: number }>(
           `window.__BANDORI_THEATER__.loadStory(${JSON.stringify(story)}, ${JSON.stringify(resolvedAssets)})`,
         );
-        const storyStepsPerVideoFrame = Math.max(1, Math.round(60 / video.fps));
         const estimatedTotalFrames = Math.max(
           1,
-          Math.ceil(loadRes.estimatedFrames / storyStepsPerVideoFrame),
+          Math.ceil((loadRes.estimatedFrames * video.fps) / 60),
         );
 
         const family = resolveEncoderFamily(video);
@@ -916,68 +1049,465 @@ export async function createExportBridgeAdapter(
           tempVideoPath,
         ];
 
-        let ffStderr = '';
-        ffProc = spawn(ffmpegInfo.path, ffArgs, {
-          stdio: ['pipe', 'ignore', 'pipe'],
-          windowsHide: true,
-        });
-        ffProc.stderr?.on('data', (chunk: Buffer) => {
-          ffStderr = (ffStderr + chunk.toString('utf8')).slice(-2_000);
-        });
-        const ffExit = new Promise<void>((resolve, reject) => {
-          ffProc?.once('error', reject);
-          ffProc?.once('exit', (code) => {
-            if (code === 0) resolve();
-            else reject(new Error(`ffmpeg video encode exited ${code}: ${ffStderr.trim()}`));
-          });
-        });
-
         const beatStartMs = new Map<string, number>();
         if (story.beats[0] !== undefined) beatStartMs.set(story.beats[0].id, 0);
+        let lastRecordedBi = 0;
+        const recordBeatProgress = (bi: number, ms: number): void => {
+          const clamped = Math.min(bi, story.beats.length - 1);
+          for (let k = lastRecordedBi + 1; k <= clamped; k += 1) {
+            const skipped = story.beats[k];
+            if (skipped !== undefined && !beatStartMs.has(skipped.id)) {
+              beatStartMs.set(skipped.id, ms);
+            }
+          }
+          if (clamped > lastRecordedBi) lastRecordedBi = clamped;
+        };
         const maxVideoFrames = Math.min(
           video.fps * MAX_VIDEO_SECONDS,
           estimatedTotalFrames + video.fps * 4,
         );
         let frameCount = 0;
+        const segPageErrors: string[] = [];
 
-        for (let vf = 0; vf < maxVideoFrames; vf += 1) {
-          throwIfAborted(signal);
-          if (vf > 0) {
-            await cdp.eval(`window.__BANDORI_THEATER__.stepFrames(${storyStepsPerVideoFrame})`);
-          }
-          const diag = await cdp.eval<{ timings?: { beatIndex?: number } }>(
-            'window.__BANDORI_THEATER__.getDiagnostics()',
-          );
-          const bi = diag.timings?.beatIndex ?? 0;
-          const curBeat = story.beats[bi];
-          if (curBeat !== undefined && !beatStartMs.has(curBeat.id)) {
-            beatStartMs.set(curBeat.id, Math.round((vf / video.fps) * 1000));
-          }
-
-          const shot = await cdp.send('Page.captureScreenshot', {
-            format: 'jpeg',
-            quality: 92,
+        // ---- Optional multi-browser parallel segment rendering ------------
+        const activeRust = rustExporter;
+        const useParallelSegs =
+          activeRust !== null &&
+          activeRust.available &&
+          shouldUseParallelSegments({
+            totalFrames: estimatedTotalFrames,
+            exportJobs: config.export.exportJobs,
+            useRustExporter: config.export.useRustExporter,
+            memoryGuardrailOk: true,
+            idleWorkers: config.export.exportJobs,
+            queuedPeers: 0,
+            snippetCount: story.beats.length,
           });
-          const dataB64 = typeof shot['data'] === 'string' ? shot['data'] : '';
-          await writeStdin(ffProc, Buffer.from(dataB64, 'base64'));
-          frameCount = vf + 1;
 
-          if (vf % 15 === 0 || bi >= story.beats.length) {
-            report({
-              type: 'progress',
-              frame: frameCount,
-              totalFrames: estimatedTotalFrames,
-              progress: Math.min(0.95, frameCount / estimatedTotalFrames),
-              fps: Number(((frameCount / Math.max(1, Date.now() - tRender)) * 1000).toFixed(2)),
-            });
+        if (
+          activeRust !== null &&
+          useParallelSegs &&
+          estimatedTotalFrames >= PARALLEL_SEGMENT_MIN_FRAMES
+        ) {
+          try {
+            const plan = await activeRust.planSegments(
+              { startFrame: 0, endFrame: estimatedTotalFrames, fps: video.fps },
+              config.export.exportJobs,
+              { signal },
+            );
+            if (plan.segments.length > 1) {
+              // Pre-scan on its own temporary target so the main prepared tab stays at frame 0
+              // and sequential rendering remains available as a clean fallback.
+              let lastStoryVideoFrame = estimatedTotalFrames;
+              let prescanCdp: PageCdpClient | null = null;
+              let prescanTargetId: string | null = null;
+              try {
+                const psResp = await fetch(newTargetUrl, { method: 'PUT', signal });
+                if (!psResp.ok) {
+                  throw new Error(`Pre-scan /json/new HTTP ${psResp.status}`);
+                }
+                const psTarget = (await psResp.json()) as {
+                  id?: string;
+                  webSocketDebuggerUrl?: string;
+                };
+                prescanTargetId = typeof psTarget.id === 'string' ? psTarget.id : null;
+                if (!psTarget.id || !psTarget.webSocketDebuggerUrl) {
+                  throw new Error('Pre-scan target missing debugger URL');
+                }
+                prescanCdp = new PageCdpClient(psTarget.webSocketDebuggerUrl);
+                await prescanCdp.open();
+                await prescanCdp.send('Runtime.enable');
+                await prescanCdp.send('Emulation.setDeviceMetricsOverride', {
+                  width: video.width,
+                  height: video.height,
+                  deviceScaleFactor: 1,
+                  mobile: false,
+                });
+                await prescanCdp.send('Page.navigate', { url: pageUrl });
+                let psReady = false;
+                for (let a = 0; a < 80; a += 1) {
+                  throwIfAborted(signal);
+                  if (await prescanCdp.eval<boolean>('Boolean(window.__BANDORI_THEATER__)')) {
+                    psReady = true;
+                    break;
+                  }
+                  await new Promise((r) => setTimeout(r, 150));
+                }
+                if (!psReady) throw new Error('Pre-scan renderer bridge did not become ready');
+                await prescanCdp.eval(
+                  `window.__BANDORI_THEATER__.init(${JSON.stringify({
+                    width: video.width,
+                    height: video.height,
+                    fps: video.fps,
+                    pboRingSize: config.render.pboRingSize,
+                    cubism2SdkUrl: sdkUrl,
+                    fontUrl,
+                    bridgeToken: context.bridgeToken,
+                    preferredPixelFormat: 'yuv420p',
+                  })})`,
+                );
+                if (Object.keys(envelopes).length > 0) {
+                  await prescanCdp.eval(
+                    `window.__BANDORI_THEATER_AUDIO__?.setVoiceEnvelopes(${JSON.stringify(envelopes)})`,
+                  );
+                }
+                await prescanCdp.eval(
+                  `window.__BANDORI_THEATER__.loadStory(${JSON.stringify(story)}, ${JSON.stringify(resolvedAssets)})`,
+                );
+                for (let vf = 0; vf < maxVideoFrames; vf += 1) {
+                  throwIfAborted(signal);
+                  if (vf > 0) {
+                    const steps = storyStepsForVideoFrame(vf - 1, video.fps);
+                    if (steps > 0) {
+                      await prescanCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${steps})`);
+                    }
+                  }
+                  const diag = await prescanCdp.eval<{ timings?: { beatIndex?: number } }>(
+                    'window.__BANDORI_THEATER__.getDiagnostics()',
+                  );
+                  const bi = diag.timings?.beatIndex ?? 0;
+                  recordBeatProgress(bi, Math.round((vf / video.fps) * 1000));
+                  lastStoryVideoFrame = vf + 1;
+                  if (bi >= story.beats.length) break;
+                }
+              } finally {
+                prescanCdp?.close();
+                if (prescanTargetId !== null) {
+                  await chrome.devTools.closeTarget(prescanTargetId).catch(() => undefined);
+                }
+              }
+
+              const effectiveSegments = computeRenderableSegments(
+                plan.segments,
+                lastStoryVideoFrame,
+              );
+              const renderedTotalFrames = effectiveSegments.reduce((sum, s) => sum + s.frames, 0);
+              if (renderedTotalFrames <= 0) {
+                throw new Error('Parallel segment plan produced zero renderable frames');
+              }
+
+              const renderOneSegment = async (
+                seg: RenderableSegment,
+                workerSignal: AbortSignal,
+              ): Promise<{ path: string; frames: number }> => {
+                const segPath = path.join(outputDir, `.tmp-${stem}-seg-${seg.index}.mp4`);
+                tempFiles.push(segPath);
+                let segTargetId: string | null = null;
+                let segCdp: PageCdpClient | null = null;
+                let segFf: ChildProcess | null = null;
+                let segExit: Promise<void> | null = null;
+                const killSegFf = (): void => {
+                  try {
+                    segFf?.kill('SIGKILL');
+                  } catch {
+                    // ignore
+                  }
+                };
+                workerSignal.addEventListener('abort', killSegFf, { once: true });
+                try {
+                  const segTargetResp = await fetch(newTargetUrl, {
+                    method: 'PUT',
+                    signal: workerSignal,
+                  });
+                  if (!segTargetResp.ok) {
+                    throw new Error(`Segment ${seg.index} /json/new HTTP ${segTargetResp.status}`);
+                  }
+                  const segTarget = (await segTargetResp.json()) as {
+                    id?: string;
+                    webSocketDebuggerUrl?: string;
+                  };
+                  segTargetId = typeof segTarget.id === 'string' ? segTarget.id : null;
+                  if (!segTarget.id || !segTarget.webSocketDebuggerUrl) {
+                    throw new Error(`Segment ${seg.index} missing debugger URL`);
+                  }
+                  segCdp = new PageCdpClient(segTarget.webSocketDebuggerUrl);
+                  await segCdp.open();
+                  await segCdp.send('Runtime.enable');
+                  await segCdp.send('Emulation.setDeviceMetricsOverride', {
+                    width: video.width,
+                    height: video.height,
+                    deviceScaleFactor: 1,
+                    mobile: false,
+                  });
+                  await segCdp.send('Page.navigate', { url: pageUrl });
+                  let segBridgeReady = false;
+                  for (let a = 0; a < 80; a += 1) {
+                    throwIfAborted(workerSignal);
+                    if (await segCdp.eval<boolean>('Boolean(window.__BANDORI_THEATER__)')) {
+                      segBridgeReady = true;
+                      break;
+                    }
+                    await new Promise((r) => setTimeout(r, 150));
+                  }
+                  if (!segBridgeReady) {
+                    throw new Error(`Segment ${seg.index} renderer bridge timeout`);
+                  }
+                  await segCdp.eval(
+                    `window.__BANDORI_THEATER__.init(${JSON.stringify({
+                      width: video.width,
+                      height: video.height,
+                      fps: video.fps,
+                      pboRingSize: config.render.pboRingSize,
+                      cubism2SdkUrl: sdkUrl,
+                      fontUrl,
+                      bridgeToken: context.bridgeToken,
+                      preferredPixelFormat: 'yuv420p',
+                    })})`,
+                  );
+                  if (Object.keys(envelopes).length > 0) {
+                    await segCdp.eval(
+                      `window.__BANDORI_THEATER_AUDIO__?.setVoiceEnvelopes(${JSON.stringify(envelopes)})`,
+                    );
+                  }
+                  await segCdp.eval(
+                    `window.__BANDORI_THEATER__.loadStory(${JSON.stringify(story)}, ${JSON.stringify(resolvedAssets)})`,
+                  );
+                  const targetStoryFrame = storyFrameForVideoFrame(seg.startFrame, video.fps);
+                  if (targetStoryFrame > 0) {
+                    await segCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${targetStoryFrame})`);
+                  }
+                  throwIfAborted(workerSignal);
+                  let segErr = '';
+                  segFf = spawn(
+                    ffmpegInfo.path,
+                    [
+                      '-y',
+                      '-f',
+                      'image2pipe',
+                      '-vcodec',
+                      'mjpeg',
+                      '-framerate',
+                      String(video.fps),
+                      '-i',
+                      'pipe:0',
+                      '-vf',
+                      buildJpegToBt709Filter(video, family),
+                      '-colorspace',
+                      'bt709',
+                      '-color_primaries',
+                      'bt709',
+                      '-color_trc',
+                      'bt709',
+                      '-color_range',
+                      'tv',
+                      ...encArgs,
+                      '-an',
+                      '-movflags',
+                      '+faststart',
+                      segPath,
+                    ],
+                    {
+                      stdio: ['pipe', 'ignore', 'pipe'],
+                      windowsHide: true,
+                      env: sanitizedSubprocessEnv(),
+                    },
+                  );
+                  const ffChild = segFf;
+                  segFf.stderr?.on('data', (c: Buffer) => {
+                    segErr = (segErr + c.toString('utf8')).slice(-2_000);
+                  });
+                  segExit = new Promise<void>((resolve, reject) => {
+                    ffChild.once('error', reject);
+                    ffChild.once('exit', (code) => {
+                      if (code === 0) resolve();
+                      else {
+                        reject(new Error(`seg ${seg.index} ffmpeg exited ${code}: ${segErr}`));
+                      }
+                    });
+                  });
+                  void segExit.catch(() => undefined);
+
+                  for (let f = 0; f < seg.frames; f += 1) {
+                    throwIfAborted(workerSignal);
+                    if (f > 0) {
+                      const steps = storyStepsForVideoFrame(seg.startFrame + f - 1, video.fps);
+                      if (steps > 0) {
+                        await segCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${steps})`);
+                      }
+                    }
+                    const shot = await segCdp.send('Page.captureScreenshot', {
+                      format: 'jpeg',
+                      quality: 92,
+                    });
+                    await writeStdin(
+                      ffChild,
+                      Buffer.from(typeof shot['data'] === 'string' ? shot['data'] : '', 'base64'),
+                    );
+                    if (f % 15 === 0) {
+                      report({
+                        type: 'progress',
+                        frame: Math.min(renderedTotalFrames, seg.startFrame + f + 1),
+                        totalFrames: renderedTotalFrames,
+                        progress: Math.min(
+                          0.95,
+                          (seg.startFrame + f + 1) / Math.max(1, renderedTotalFrames),
+                        ),
+                        fps: Number(
+                          (
+                            ((seg.startFrame + f + 1) / Math.max(1, Date.now() - tRender)) *
+                            1000
+                          ).toFixed(2),
+                        ),
+                      });
+                    }
+                  }
+                  ffChild.stdin?.end();
+                  await segExit;
+                  throwIfAborted(workerSignal);
+                  for (const pe of segCdp.pageErrors) segPageErrors.push(String(pe));
+                  return { path: segPath, frames: seg.frames };
+                } finally {
+                  workerSignal.removeEventListener('abort', killSegFf);
+                  await stopChild(segFf, segExit);
+                  segCdp?.close();
+                  if (segTargetId !== null) {
+                    await chrome.devTools.closeTarget(segTargetId).catch(() => undefined);
+                  }
+                }
+              };
+
+              const childAbort = new AbortController();
+              const onOuterAbort = (): void => {
+                childAbort.abort(abortReason(signal));
+              };
+              if (signal.aborted) throwIfAborted(signal);
+              signal.addEventListener('abort', onOuterAbort, { once: true });
+              let failed = false;
+              let firstFailure: unknown;
+              let settled: PromiseSettledResult<{ path: string; frames: number }>[];
+              try {
+                settled = await Promise.allSettled(
+                  effectiveSegments.map((seg) =>
+                    renderOneSegment(seg, childAbort.signal).catch((error: unknown) => {
+                      if (!failed) {
+                        failed = true;
+                        firstFailure = error;
+                      }
+                      childAbort.abort(error);
+                      throw error;
+                    }),
+                  ),
+                );
+              } finally {
+                signal.removeEventListener('abort', onOuterAbort);
+              }
+              throwIfAborted(signal);
+              if (failed) throw firstFailure;
+              const segOutputs: Array<{ path: string; frames: number }> = [];
+              for (const outcome of settled) {
+                if (outcome.status === 'fulfilled') segOutputs.push(outcome.value);
+              }
+
+              const concatListPath = path.join(outputDir, `.tmp-${stem}-concat.ffconcat`);
+              tempFiles.push(concatListPath, `${tempVideoPath}.partial.mp4`);
+              await activeRust.concatMix(
+                {
+                  outPath: tempVideoPath,
+                  fps: video.fps,
+                  segments: segOutputs,
+                  codec,
+                  listPath: concatListPath,
+                  totalFrames: renderedTotalFrames,
+                },
+                { ffmpegPath: ffmpegInfo.path, signal },
+              );
+              throwIfAborted(signal);
+              frameCount = renderedTotalFrames;
+              phaseTimings['parallelSegments'] = segOutputs.length;
+            }
+          } catch (error) {
+            throwIfAborted(signal);
+            frameCount = 0;
+            warn(
+              `Parallel segment render failed, falling back to sequential: ${error instanceof Error ? error.message : String(error)}`,
+              'parallel_segment_fallback',
+            );
           }
-          if (bi >= story.beats.length) break;
         }
 
-        ffProc.stdin?.end();
-        await ffExit;
-        ffProc = null;
-        if (cdp.pageErrors.length > 0) {
+        if ((phaseTimings['parallelSegments'] ?? 0) === 0) {
+          const mainCdp = cdp;
+          if (mainCdp === null) {
+            throw new Error('Main render CDP session is unavailable');
+          }
+          frameCount = 0;
+          let ffStderr = '';
+          ffProc = spawn(ffmpegInfo.path, ffArgs, {
+            stdio: ['pipe', 'ignore', 'pipe'],
+            windowsHide: true,
+            env: sanitizedSubprocessEnv(),
+          });
+          const ffChild = ffProc;
+          ffProc.stderr?.on('data', (chunk: Buffer) => {
+            ffStderr = (ffStderr + chunk.toString('utf8')).slice(-2_000);
+          });
+          const ffExit = new Promise<void>((resolve, reject) => {
+            ffChild.once('error', reject);
+            ffChild.once('exit', (code) => {
+              if (code === 0) resolve();
+              else reject(new Error(`ffmpeg video encode exited ${code}: ${ffStderr.trim()}`));
+            });
+          });
+          ffExitPromise = ffExit;
+          void ffExit.catch(() => undefined);
+          const onSeqAbort = (): void => {
+            try {
+              ffChild.kill('SIGKILL');
+            } catch {
+              // ignore
+            }
+          };
+          signal.addEventListener('abort', onSeqAbort, { once: true });
+          try {
+            for (let vf = 0; vf < maxVideoFrames; vf += 1) {
+              throwIfAborted(signal);
+              if (vf > 0) {
+                const steps = storyStepsForVideoFrame(vf - 1, video.fps);
+                if (steps > 0) {
+                  await mainCdp.eval(`window.__BANDORI_THEATER__.stepFrames(${steps})`);
+                }
+              }
+              const diag = await mainCdp.eval<{ timings?: { beatIndex?: number } }>(
+                'window.__BANDORI_THEATER__.getDiagnostics()',
+              );
+              const bi = diag.timings?.beatIndex ?? 0;
+              recordBeatProgress(bi, Math.round((vf / video.fps) * 1000));
+
+              const shot = await mainCdp.send('Page.captureScreenshot', {
+                format: 'jpeg',
+                quality: 92,
+              });
+              const dataB64 = typeof shot['data'] === 'string' ? shot['data'] : '';
+              await writeStdin(ffChild, Buffer.from(dataB64, 'base64'));
+              frameCount = vf + 1;
+
+              if (vf % 15 === 0 || bi >= story.beats.length) {
+                report({
+                  type: 'progress',
+                  frame: frameCount,
+                  totalFrames: estimatedTotalFrames,
+                  progress: Math.min(0.95, frameCount / estimatedTotalFrames),
+                  fps: Number(((frameCount / Math.max(1, Date.now() - tRender)) * 1000).toFixed(2)),
+                });
+              }
+              if (bi >= story.beats.length) break;
+            }
+
+            ffChild.stdin?.end();
+            await ffExit;
+            throwIfAborted(signal);
+            ffProc = null;
+          } finally {
+            signal.removeEventListener('abort', onSeqAbort);
+          }
+        }
+        if (segPageErrors.length > 0) {
+          warn(
+            `Segment renderer logged ${segPageErrors.length} exception(s): ${segPageErrors[0]}`,
+            'page_error',
+          );
+        }
+        if (cdp !== null && cdp.pageErrors.length > 0) {
           warn(
             `Renderer logged ${cdp.pageErrors.length} exception(s): ${cdp.pageErrors[0]}`,
             'page_error',
@@ -1020,9 +1550,9 @@ export async function createExportBridgeAdapter(
           const durSec = Math.max(0.2, (nextMs - ev.ms) / 1000);
           ffInputs.push('-stream_loop', '-1', '-i', filePath);
           const lbl = `bgm_${i}`;
-          const vol = Math.max(0.05, Math.min(1, ev.volume)) * 0.25;
+          const vol = Math.max(0.05, Math.min(1, ev.volume)) * 0.38;
           filterParts.push(
-            `[${inputIdx}:a]atrim=0:${durSec.toFixed(3)},asetpts=PTS-STARTPTS,aresample=48000,volume=${vol.toFixed(3)},afade=t=in:st=0:d=0.6,afade=t=out:st=${Math.max(0, durSec - 0.8).toFixed(3)}:d=0.8,adelay=${ev.ms}|${ev.ms}[${lbl}]`,
+            `[${inputIdx}:a]atrim=0:${durSec.toFixed(3)},asetpts=PTS-STARTPTS,aresample=48000,volume=${vol.toFixed(3)},afade=t=in:st=0:d=1.2,afade=t=out:st=${Math.max(0, durSec - 1.4).toFixed(3)}:d=1.4,adelay=${ev.ms}|${ev.ms}[${lbl}]`,
           );
           mixLabels.push(`[${lbl}]`);
           inputIdx += 1;
@@ -1035,10 +1565,13 @@ export async function createExportBridgeAdapter(
           if (beat.kind === 'sound' && beat.channel === 'se' && beat.seBundleName && beat.se) {
             const p = sePaths.get(`${beat.seBundleName}:${beat.se}`);
             if (p === undefined) continue;
+            const isAmb = AMBIENT_SE_RE.test(beat.se);
             ffInputs.push('-i', p);
             const lbl = `se_${inputIdx}`;
+            const seVol = (isAmb ? 0.16 : 0.48) * beat.volume;
+            const ambFx = isAmb ? ',lowpass=f=3200,afade=t=in:st=0:d=1.5' : '';
             filterParts.push(
-              `[${inputIdx}:a]aresample=48000,volume=${(0.55 * beat.volume).toFixed(3)},adelay=${ms}|${ms}[${lbl}]`,
+              `[${inputIdx}:a]aresample=48000${ambFx},volume=${seVol.toFixed(3)},adelay=${ms}|${ms}[${lbl}]`,
             );
             mixLabels.push(`[${lbl}]`);
             inputIdx += 1;
@@ -1046,10 +1579,13 @@ export async function createExportBridgeAdapter(
           } else if (beat.kind === 'say' && beat.inlineSound !== undefined) {
             const p = sePaths.get(`${beat.inlineSound.seBundleName}:${beat.inlineSound.se}`);
             if (p === undefined) continue;
+            const isAmb = AMBIENT_SE_RE.test(beat.inlineSound.se);
             ffInputs.push('-i', p);
             const lbl = `ise_${inputIdx}`;
+            const seVol = (isAmb ? 0.16 : 0.48) * beat.inlineSound.volume;
+            const ambFx = isAmb ? ',lowpass=f=3200,afade=t=in:st=0:d=1.5' : '';
             filterParts.push(
-              `[${inputIdx}:a]aresample=48000,volume=${(0.55 * beat.inlineSound.volume).toFixed(3)},adelay=${ms}|${ms}[${lbl}]`,
+              `[${inputIdx}:a]aresample=48000${ambFx},volume=${seVol.toFixed(3)},adelay=${ms}|${ms}[${lbl}]`,
             );
             mixLabels.push(`[${lbl}]`);
             inputIdx += 1;
@@ -1070,7 +1606,147 @@ export async function createExportBridgeAdapter(
           voiceTracks += 1;
         }
 
-        if (mixLabels.length > 0) {
+        let mixedByRust = false;
+        if (activeRust !== null && activeRust.available && mixLabels.length > 0) {
+          try {
+            const ensurePcmWav = async (
+              srcPath: string,
+              tag: string,
+              ambient = false,
+            ): Promise<string> => {
+              if (!ambient && srcPath.toLowerCase().endsWith('.wav')) return srcPath;
+              const wavTmp = path.join(outputDir, `.tmp-${stem}-pcm-${tag}.wav`);
+              tempFiles.push(wavTmp);
+              await runProcess(
+                ffmpegInfo.path,
+                [
+                  '-y',
+                  '-i',
+                  srcPath,
+                  ...(ambient ? ['-af', 'lowpass=f=3200,afade=t=in:st=0:d=1.5'] : []),
+                  '-ar',
+                  '48000',
+                  '-ac',
+                  '2',
+                  '-c:a',
+                  'pcm_s16le',
+                  wavTmp,
+                ],
+                signal,
+              );
+              return wavTmp;
+            };
+            const rustBgm: NonNullable<Parameters<typeof activeRust.mixWav>[0]['bgm']> = [];
+            for (let i = 0; i < bgmEvents.length; i += 1) {
+              const ev = bgmEvents[i];
+              if (ev === undefined || ev.id === null || isSilenceBgm(ev.id)) continue;
+              const fp = bgmPaths.get(ev.id.toLowerCase());
+              if (fp === undefined) continue;
+              const nextMs = bgmEvents[i + 1]?.ms ?? totalMs;
+              const durSec = Math.max(0.2, (nextMs - ev.ms) / 1000);
+              rustBgm.push({
+                path: await ensurePcmWav(fp, `bgm-${i}`),
+                startSec: ev.ms / 1000,
+                durationSec: durSec,
+                volume: Math.max(0.05, Math.min(1, ev.volume)) * 0.38,
+                fadeInSec: 1.2,
+                fadeOutSec: 1.4,
+                loop: true,
+              });
+            }
+            const rustSe: NonNullable<Parameters<typeof activeRust.mixWav>[0]['se']> = [];
+            let seSeq = 0;
+            for (const beat of story.beats) {
+              const ms = beatStartMs.get(beat.id);
+              if (ms === undefined) continue;
+              if (beat.kind === 'sound' && beat.channel === 'se' && beat.seBundleName && beat.se) {
+                const fp = sePaths.get(`${beat.seBundleName}:${beat.se}`);
+                if (fp === undefined) continue;
+                const isAmb = AMBIENT_SE_RE.test(beat.se);
+                rustSe.push({
+                  path: await ensurePcmWav(fp, `se-${seSeq++}`, isAmb),
+                  atSec: ms / 1000,
+                  volume: (isAmb ? 0.16 : 0.48) * beat.volume,
+                });
+              } else if (beat.kind === 'say' && beat.inlineSound !== undefined) {
+                const fp = sePaths.get(`${beat.inlineSound.seBundleName}:${beat.inlineSound.se}`);
+                if (fp === undefined) continue;
+                const isAmb = AMBIENT_SE_RE.test(beat.inlineSound.se);
+                rustSe.push({
+                  path: await ensurePcmWav(fp, `ise-${seSeq++}`, isAmb),
+                  atSec: ms / 1000,
+                  volume: (isAmb ? 0.16 : 0.48) * beat.inlineSound.volume,
+                });
+              }
+            }
+            const rustVoice: NonNullable<Parameters<typeof activeRust.mixWav>[0]['voice']> = [];
+            for (const [beatId, wav] of voiceWavs.entries()) {
+              const ms = beatStartMs.get(beatId);
+              if (ms === undefined) continue;
+              rustVoice.push({ path: wav.path, atSec: ms / 1000, volume: 1.05 * wav.volume });
+            }
+            const tempMixedWav = path.join(outputDir, `.tmp-${stem}-rust-mix.wav`);
+            tempFiles.push(tempMixedWav);
+            await activeRust.mixWav(
+              {
+                sampleRate: 48_000,
+                channels: 2,
+                totalFrames: frameCount,
+                fps: video.fps,
+                bgm: rustBgm,
+                se: rustSe,
+                voice: rustVoice,
+                outPath: tempMixedWav,
+              },
+              { signal },
+            );
+            throwIfAborted(signal);
+            await runProcess(
+              ffmpegInfo.path,
+              [
+                '-y',
+                '-i',
+                tempVideoPath,
+                '-i',
+                tempMixedWav,
+                '-map',
+                '0:v',
+                '-map',
+                '1:a',
+                '-c:v',
+                'copy',
+                '-bsf:v',
+                vuiBsfForCodec(codec),
+                '-c:a',
+                'aac',
+                '-ar',
+                '48000',
+                '-ac',
+                '2',
+                '-b:a',
+                '160k',
+                '-t',
+                totalSec.toFixed(3),
+                '-movflags',
+                '+faststart',
+                tempMuxPath,
+              ],
+              signal,
+            );
+            throwIfAborted(signal);
+            await fs.rename(tempMuxPath, finalMp4Path);
+            mixedByRust = true;
+            phaseTimings['audioMixer'] = 1;
+          } catch (error) {
+            throwIfAborted(signal);
+            warn(
+              `Rust mixWav fallback to FFmpeg: ${error instanceof Error ? error.message : String(error)}`,
+              'rust_mix_fallback',
+            );
+          }
+        }
+
+        if (!mixedByRust && mixLabels.length > 0) {
           filterParts.push(
             `${mixLabels.join('')}amix=inputs=${mixLabels.length}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]`,
           );
@@ -1102,8 +1778,10 @@ export async function createExportBridgeAdapter(
             tempMuxPath,
           ];
           await runProcess(ffmpegInfo.path, muxArgs, signal);
+          throwIfAborted(signal);
           await fs.rename(tempMuxPath, finalMp4Path);
-        } else {
+        } else if (!mixedByRust) {
+          throwIfAborted(signal);
           await fs.rename(tempVideoPath, finalMp4Path);
         }
         phaseTimings['muxMs'] = Date.now() - tMux;
@@ -1131,6 +1809,7 @@ export async function createExportBridgeAdapter(
           phaseTimings,
           warnings,
         };
+        throwIfAborted(signal);
         await fs.writeFile(diagPath, JSON.stringify(diagnostics, null, 2), 'utf8');
 
         return {
@@ -1139,32 +1818,51 @@ export async function createExportBridgeAdapter(
           diagnosticsUrl: `/api/v1/download/${diagName}`,
         };
       } finally {
-        if (ffProc !== null) {
-          try {
-            ffProc.kill('SIGKILL');
-          } catch {
-            // ignore
-          }
-        }
+        await stopChild(ffProc, ffExitPromise);
         cdp?.close();
         if (targetId !== null && browser !== null && !browser.isClosed) {
           await browser.devTools.closeTarget(targetId).catch(() => undefined);
         }
         for (const tmp of tempFiles) {
-          await fs.unlink(tmp).catch(() => undefined);
+          for (let attempt = 0; attempt < 3; attempt += 1) {
+            try {
+              await fs.unlink(tmp);
+              break;
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') break;
+              if (attempt === 2) break;
+              await new Promise((resolve) => setTimeout(resolve, 60));
+            }
+          }
         }
       }
     },
     async dispose() {
       if (disposed) return;
       disposed = true;
-      if (browser !== null) {
-        await browser.close().catch(() => undefined);
-        browser = null;
+      const browsers = new Set<DirectChromiumBrowser>();
+      const servers = new Set<StaticServer>();
+      if (browser !== null) browsers.add(browser);
+      if (staticServer !== null) servers.add(staticServer);
+      const pendingBrowser = browserPromise;
+      const pendingServer = staticServerPromise;
+      browser = null;
+      staticServer = null;
+      browserPromise = null;
+      staticServerPromise = null;
+      if (pendingBrowser !== null) {
+        const b = await pendingBrowser.catch(() => null);
+        if (b !== null) browsers.add(b);
       }
-      if (staticServer !== null) {
-        await staticServer.close().catch(() => undefined);
-        staticServer = null;
+      if (pendingServer !== null) {
+        const s = await pendingServer.catch(() => null);
+        if (s !== null) servers.add(s);
+      }
+      for (const b of browsers) {
+        await b.close().catch(() => undefined);
+      }
+      for (const s of servers) {
+        await s.close().catch(() => undefined);
       }
     },
   };

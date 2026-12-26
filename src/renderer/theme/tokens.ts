@@ -29,16 +29,16 @@ export const STAGE_HEIGHT_720 = 720;
 // ---------------------------------------------------------------------------
 
 export const COLOR_TOKENS = {
-  /** Exact vibrant pink RGB(255, 59, 118) measured on GBP CN nameplate & telop rim. */
-  brandPinkPrimary: '#FF3B76',
-  brandPinkHighlight: '#FF6B96',
+  /** Exact vibrant rose-pink RGB(255, 69, 124) measured on official GBP CN nameplate & telop rim. */
+  brandPinkPrimary: '#FF457C',
+  brandPinkHighlight: '#FF709B',
   boxSurface: 'rgba(255, 255, 255, 0.89)',
-  boxShadow: 'rgba(0, 0, 0, 0.20)',
-  halftoneDot: '#C0C0C8',
-  dialogueText: '#4A4A4F',
+  boxShadow: 'rgba(0, 0, 0, 0.16)',
+  halftoneDot: '#DDE2EB',
+  dialogueText: '#565459',
   dialogueTextRead: 'transparent',
   nameplateText: '#FFFFFF',
-  telopText: '#444448',
+  telopText: '#565459',
   telopSurface: '#FFFFFF',
   letterbox: '#000000',
 } as const;
@@ -87,94 +87,95 @@ export interface TelopMetrics {
 }
 
 export const DIALOGUE_BOX_1080: DialogueBoxMetrics = {
-  w: 1580,
-  h: 184,
-  x: 170,
+  w: 1660,
+  h: 204,
+  x: 130,
   bottom: 42,
-  radius: 26,
-  padTop: 22,
-  padRight: 44,
-  padBottom: 18,
+  radius: 28,
+  padTop: 34,
+  padRight: 52,
+  padBottom: 24,
   padLeft: 38,
   shadowY: 4,
-  fontSize: 40,
-  lineHeight: 56,
+  fontSize: 42,
+  lineHeight: 52,
 };
 
 export const DIALOGUE_BOX_720: DialogueBoxMetrics = {
-  w: 1053,
-  h: 123,
-  x: 113,
+  w: 1107,
+  h: 136,
+  x: 87,
   bottom: 28,
-  radius: 17,
-  padTop: 15,
-  padRight: 29,
-  padBottom: 12,
+  radius: 19,
+  padTop: 23,
+  padRight: 35,
+  padBottom: 16,
   padLeft: 25,
   shadowY: 3,
-  fontSize: 27,
-  lineHeight: 37,
+  fontSize: 28,
+  lineHeight: 35,
 };
 
 export const NAMEPLATE_1080: NameplateMetrics = {
-  h: 64,
-  minW: 340,
+  h: 70,
+  minW: 376,
   maxW: 620,
   offsetX: 0,
-  offsetTop: -61,
+  offsetTop: -48,
   border: 3,
-  padLeft: 38,
-  padRight: 36,
-  fontSize: 42,
-  meteorSize: 66,
+  padLeft: 30,
+  padRight: 26,
+  fontSize: 41,
+  meteorSize: 70,
 };
 
 export const NAMEPLATE_720: NameplateMetrics = {
-  h: 43,
-  minW: 227,
+  h: 47,
+  minW: 251,
   maxW: 413,
   offsetX: 0,
-  offsetTop: -41,
+  offsetTop: -32,
   border: 2,
-  padLeft: 25,
-  padRight: 24,
-  fontSize: 28,
-  meteorSize: 44,
+  padLeft: 20,
+  padRight: 17,
+  fontSize: 27,
+  meteorSize: 47,
 };
 
 export const TELOP_1080: TelopMetrics = {
-  w: 660,
-  h: 64,
-  innerH: 46,
-  rimX: 29,
-  fontSize: 30,
-  tiltDeg: -1.4,
+  w: 960,
+  h: 90,
+  innerH: 66,
+  rimX: 42,
+  fontSize: 35,
+  tiltDeg: -0.9,
 };
 
 export const TELOP_720: TelopMetrics = {
-  w: 440,
-  h: 43,
-  innerH: 31,
-  rimX: 19,
-  fontSize: 20,
-  tiltDeg: -1.4,
+  w: 640,
+  h: 60,
+  innerH: 44,
+  rimX: 28,
+  fontSize: 23,
+  tiltDeg: -0.9,
 };
 
 /** Flashback black letterbox height (measured from `full_045s.png` at 1080p). */
 export const LETTERBOX_HEIGHT_1080 = 74;
 export const LETTERBOX_HEIGHT_720 = 49;
 
-/** Deterministic animation timings in ms (measured from real GBP CN footage). */
+/** Deterministic animation timings in ms (calibrated against official GBP CN footage). */
 export const TIMINGS_MS = {
-  figEnter: 380,
-  figExit: 360,
-  bgEnter: 700,
-  bgExit: 700,
-  telopDefault: 2400,
-  telopIn: 320,
-  telopOut: 320,
+  figEnter: 280,
+  figExit: 260,
+  bgEnter: 600,
+  bgExit: 600,
+  dialogueFade: 120,
+  telopDefault: 2200,
+  telopIn: 260,
+  telopOut: 260,
   emotionIconDefault: 1000,
-  typewriterDefaultMsPerChar: 92,
+  typewriterDefaultMsPerChar: 65,
 } as const;
 
 export type TimingsMs = typeof TIMINGS_MS;
@@ -412,43 +413,47 @@ export interface SvgMotif {
   readonly markup: string;
 }
 
-/** Delicate staggered light-grey halftone dots for box corner & telop right edge. */
+/** Crisp staggered light blue-grey halftone dots for box bottom-right triangle & telop right edge. */
 export const HALFTONE_MOTIF: SvgMotif = {
-  viewBox: '0 0 56 48',
+  viewBox: '0 0 36 32',
   markup:
-    '<svg xmlns="http://www.w3.org/2000/svg" width="56" height="48" viewBox="0 0 56 48">' +
-    '<circle cx="14" cy="12" r="5.6" fill="#C0C0C8"/>' +
-    '<circle cx="42" cy="36" r="5.6" fill="#C0C0C8"/>' +
+    '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="32" viewBox="0 0 36 32">' +
+    '<circle cx="9" cy="8" r="4.2" fill="#DDE2EB"/>' +
+    '<circle cx="27" cy="24" r="4.2" fill="#DDE2EB"/>' +
     '</svg>',
 };
 
 /** Subtle translucent white halftone dots inside the pink nameplate pill. */
 export const NAMEPLATE_HALFTONE_MOTIF: SvgMotif = {
-  viewBox: '0 0 44 36',
+  viewBox: '0 0 40 34',
   markup:
-    '<svg xmlns="http://www.w3.org/2000/svg" width="44" height="36" viewBox="0 0 44 36">' +
-    '<circle cx="11" cy="9" r="5.2" fill="rgba(255,255,255,0.30)"/>' +
-    '<circle cx="33" cy="27" r="5.2" fill="rgba(255,255,255,0.30)"/>' +
+    '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="34" viewBox="0 0 40 34">' +
+    '<circle cx="10" cy="8.5" r="4.8" fill="rgba(255,255,255,0.16)"/>' +
+    '<circle cx="30" cy="25.5" r="4.8" fill="rgba(255,255,255,0.16)"/>' +
     '</svg>',
 };
 
 /**
- * Nameplate right-edge slanted cap matching `crop_nameplate.png`:
- * continues the pink body & 3 px top/bottom white rim into a 48° diagonal
- * right cut lined by 3 parallel white streaks + a hollow white-outlined
- * 5-point star resting cleanly at the bottom edge.
+ * Nameplate right-edge shooting-star cap matching official GBP CN (`zoom_off_meteor.png`):
+ * vertical rounded-corner white backing extending the #FF457C body and 3 px white rim,
+ * 5 parallel 45-degree pink speed-line rays shooting up-right straight to the vertical
+ * edge, anchored by a plump white-outlined 5-point star tucked along the bottom edge.
  */
 export const METEOR_MOTIF: SvgMotif = {
-  viewBox: '0 0 78 68',
+  viewBox: '0 0 70 70',
   markup:
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 78 68">' +
-    '<path d="M0 2.5 H68 C71.5 2.5 73 5.5 70 9 L22 62.5 H0 Z" fill="#FF3B76"/>' +
-    '<path d="M0 1.5 H68 C72 1.5 73.5 4.8 70.5 8.5 L22 62.5 H0" fill="none" stroke="#FFFFFF" stroke-width="3.2" stroke-linejoin="round"/>' +
-    '<g stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round">' +
-    '<line x1="61" y1="3" x2="14" y2="57"/>' +
-    '<line x1="50" y1="3" x2="5" y2="54"/>' +
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 70 70">' +
+    '<path d="M0 0 H64 Q70 0 70 6 V64 Q70 70 64 70 H0 Z" fill="#FFFFFF"/>' +
+    '<path d="M0 3 H57 L18 42 V67 H0 Z" fill="#FF457C"/>' +
+    '<g stroke="#FF457C" stroke-width="4.8" stroke-linecap="round">' +
+    '<line x1="23" y1="49" x2="64.5" y2="7.5"/>' +
+    '<line x1="31" y1="53" x2="64.5" y2="19.5"/>' +
+    '<line x1="37" y1="59" x2="64.5" y2="31.5"/>' +
+    '<line x1="44" y1="64" x2="64.5" y2="43.5"/>' +
+    '<line x1="56" y1="64" x2="64.5" y2="55.5"/>' +
     '</g>' +
-    '<path d="M18 33 L22.7 43.2 L33.8 44.6 L25.6 52.1 L27.8 63 L18 57.3 L8.2 63 L10.4 52.1 L2.2 44.6 L13.3 43.2 Z" fill="#FF3B76" stroke="#FFFFFF" stroke-width="3.2" stroke-linejoin="round"/>' +
+    '<path d="M23 32 L28.2 42.6 L39.9 44.3 L31.4 52.6 L33.4 64.2 L23 58.7 L12.6 64.2 L14.6 52.6 L6.1 44.3 L17.8 42.6 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="5.6" stroke-linejoin="round"/>' +
+    '<path d="M23 32 L28.2 42.6 L39.9 44.3 L31.4 52.6 L33.4 64.2 L23 58.7 L12.6 64.2 L14.6 52.6 L6.1 44.3 L17.8 42.6 Z" fill="#FF457C" stroke="#FF457C" stroke-width="0.6" stroke-linejoin="round"/>' +
     '</svg>',
 };
 

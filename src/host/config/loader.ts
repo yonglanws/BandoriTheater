@@ -320,6 +320,8 @@ export const REDACTED = '[redacted]';
 export const SECRET_CONFIG_PATHS: readonly (readonly [keyof BandoriConfig, string])[] = [
   ['server', 'apiKey'],
   ['ai', 'apiKey'],
+  ['rag', 'embeddingApiKey'],
+  ['rag', 'rerankApiKey'],
   ['tts', 'apiKey'],
 ];
 

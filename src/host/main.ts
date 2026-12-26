@@ -67,7 +67,13 @@ import {
   type EnvRecord,
 } from './config/index.js';
 import { RenderPool, type RenderWorkerFactory } from './pool/index.js';
-import { Sq8VectorIndex } from './rag/index.js';
+import {
+  BandoriRagRetriever,
+  chunkPersonaMarkdown,
+  EmbeddingClient,
+  RerankClient,
+  Sq8VectorIndex,
+} from './rag/index.js';
 import {
   TtsClient,
   loadBangOneshotRegistry,
@@ -76,14 +82,19 @@ import {
 } from './tts/index.js';
 import {
   createLlmClient,
+  generateAgentBandoriStory,
   generateLongBandoriStory,
+  generateSingleBandoriStory,
   generateStagedStory,
   lintStoryScript,
+  loadDefaultPersonas,
+  loadPersonaDir,
   repairStoryScriptDeterministically,
   reviseBandoriStory,
   type BandoriLinterOptions,
   type LlmClient,
   type LintReport,
+  type PersonaEntry,
   type StagedAssetCatalog,
 } from './ai/index.js';
 
@@ -185,6 +196,8 @@ export interface HostRuntime {
   readonly assetCache: AssetCache;
   readonly catalog: CatalogService;
   readonly ragIndex: Sq8VectorIndex | null;
+  readonly ragRetriever: BandoriRagRetriever | null;
+  readonly personas: readonly PersonaEntry[];
   readonly adapter: ExportBridgeAdapter | null;
   readonly bridgeToken: string;
   /** Stop the pool, close the HTTP server and dispose the adapter (idempotent). */
@@ -342,7 +355,7 @@ async function buildLintOptions(catalog: CatalogService): Promise<BandoriLinterO
   }
 }
 
-function buildStoryService(
+export function buildStoryService(
   catalog: CatalogService,
   llm: LlmClient,
   ragIndex: Sq8VectorIndex | null,
@@ -350,6 +363,15 @@ function buildStoryService(
   catalogDir?: string,
   logger: ApiLogger = consoleLogger,
   storiesDir?: string,
+  ragRetriever?: BandoriRagRetriever | null,
+  personas: readonly PersonaEntry[] = [],
+  aiOptions: {
+    pipeline?: 'staged' | 'agent' | 'single';
+    enablePolish?: boolean;
+    enableVoiceDirection?: boolean;
+    enableDirectorReview?: boolean;
+    cacheRoot?: string;
+  } = {},
 ): StoryService {
   const memoryStories = new Map<string, StoryScript>();
   const MAX_MEMORY_STORIES = 200;
@@ -376,8 +398,15 @@ function buildStoryService(
     }
   };
 
+  const throwIfRequestAborted = (signal?: AbortSignal): void => {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error('Request aborted');
+    }
+  };
+
   return {
-    async generate(request) {
+    async generate(request, context) {
+      const signal = context?.signal;
       if (!llm.available) {
         throw new ApiHttpError(
           503,
@@ -385,12 +414,64 @@ function buildStoryService(
           'LLM is not configured (set BANDORI_LLM_BASE_URL and BANDORI_LLM_MODEL)',
         );
       }
+      throwIfRequestAborted(signal);
       const [backgrounds, bgm, se, outfits] = await Promise.all([
         catalog.backgrounds(),
         catalog.bgm(),
         catalog.se(),
         catalog.outfits(),
       ]);
+      throwIfRequestAborted(signal);
+      const activePipeline = request.mode ?? aiOptions.pipeline ?? 'staged';
+      if (activePipeline === 'agent') {
+        const agentRes = await generateAgentBandoriStory({
+          prompt: request.prompt,
+          llm,
+          catalog: { backgrounds, bgm, se, outfits },
+          ...(personas.length === 0 ? {} : { personas }),
+          ...(ragRetriever === null || ragRetriever === undefined ? {} : { ragRetriever }),
+          ...(request.bandIds === undefined ? {} : { bandIds: request.bandIds }),
+          ...(request.language === undefined ? {} : { language: request.language }),
+          ...(request.targetDurationSec === undefined
+            ? {}
+            : { targetDurationSec: request.targetDurationSec }),
+          ...(aiOptions.cacheRoot === undefined ? {} : { cacheRoot: aiOptions.cacheRoot }),
+          ...(signal === undefined ? {} : { signal }),
+        });
+        if (agentRes.warnings.length > 0) {
+          logger.warn(`[story/agent] ${agentRes.story.id}: ${agentRes.warnings.join('; ')}`);
+        }
+        throwIfRequestAborted(signal);
+        await rememberStory(agentRes.story);
+        return {
+          story: agentRes.story,
+          diagnostics: lintToDiagnostics(agentRes.lint),
+          ragHits: [],
+        };
+      }
+      if (activePipeline === 'single') {
+        const singleRes = await generateSingleBandoriStory({
+          prompt: request.prompt,
+          llm,
+          catalog: { backgrounds, bgm, se, outfits },
+          ...(personas.length === 0 ? {} : { personas }),
+          ...(ragRetriever === null || ragRetriever === undefined ? {} : { ragRetriever }),
+          ...(request.bandIds === undefined ? {} : { bandIds: request.bandIds }),
+          ...(request.language === undefined ? {} : { language: request.language }),
+          ...(request.targetDurationSec === undefined
+            ? {}
+            : { targetDurationSec: request.targetDurationSec }),
+          ...(signal === undefined ? {} : { signal }),
+        });
+        throwIfRequestAborted(signal);
+        await rememberStory(singleRes.story);
+        return {
+          story: singleRes.story,
+          diagnostics: lintToDiagnostics(singleRes.lint),
+          ragHits: [],
+        };
+      }
+
       const useLongHarness = backgrounds.length > 0 && outfits.length > 0;
       if (useLongHarness) {
         const targetLines =
@@ -405,6 +486,13 @@ function buildStoryService(
           ...(request.language === undefined ? {} : { language: request.language }),
           ...(targetLines === undefined ? {} : { targetLines }),
           ...(ragIndex === null ? {} : { exemplarSource: ragIndex }),
+          ...(ragRetriever === null || ragRetriever === undefined ? {} : { ragRetriever }),
+          ...(personas.length === 0 ? {} : { personas }),
+          enablePolish: aiOptions.enablePolish ?? false,
+          enableVoiceDirection: aiOptions.enableVoiceDirection ?? false,
+          enableDirectorReview: aiOptions.enableDirectorReview ?? false,
+          ...(aiOptions.cacheRoot === undefined ? {} : { cacheRoot: aiOptions.cacheRoot }),
+          ...(signal === undefined ? {} : { signal }),
           ...(assetCache === undefined
             ? {}
             : {
@@ -422,6 +510,7 @@ function buildStoryService(
             `[story] ${longRes.story.id} JP TTS untranslated (${longRes.ttsReport.failedBeatIds.length}): ${longRes.ttsReport.failedBeatIds.join(', ')}`,
           );
         }
+        throwIfRequestAborted(signal);
         await rememberStory(longRes.story);
         return {
           story: longRes.story,
@@ -444,7 +533,11 @@ function buildStoryService(
           ? {}
           : { targetDurationSec: request.targetDurationSec }),
         ...(ragIndex === null ? {} : { exemplarSource: ragIndex }),
+        ...(ragRetriever === null || ragRetriever === undefined ? {} : { ragRetriever }),
+        ...(personas.length === 0 ? {} : { personas }),
+        ...(signal === undefined ? {} : { signal }),
       });
+      throwIfRequestAborted(signal);
       await rememberStory(result.story);
       return {
         story: result.story,
@@ -458,7 +551,8 @@ function buildStoryService(
       };
     },
 
-    async revise(request) {
+    async revise(request, context) {
+      const signal = context?.signal;
       if (!llm.available) {
         throw new ApiHttpError(
           503,
@@ -466,13 +560,18 @@ function buildStoryService(
           'LLM is not configured (set BANDORI_LLM_BASE_URL and BANDORI_LLM_MODEL)',
         );
       }
+      throwIfRequestAborted(signal);
       const lintOptions = await buildLintOptions(catalog);
+      throwIfRequestAborted(signal);
       const revised = await reviseBandoriStory({
         story: request.story,
         instruction: request.instruction,
         llm,
+        ...(personas.length === 0 ? {} : { personas }),
         lintOptions,
+        ...(signal === undefined ? {} : { signal }),
       });
+      throwIfRequestAborted(signal);
       await rememberStory(revised.story);
       return {
         story: revised.story,
@@ -485,12 +584,14 @@ function buildStoryService(
       if (!parsed.success) return validateStoryWithZod(request.story);
       const options = await buildLintOptions(catalog);
       const report = lintStoryScript(parsed.data, options);
-      if (report.ok) return { valid: true, diagnostics: lintToDiagnostics(report) };
+      const originalDiagnostics = lintToDiagnostics(report);
+      if (report.ok) return { valid: true, diagnostics: originalDiagnostics };
       const repaired = repairStoryScriptDeterministically(parsed.data, options);
       const after = lintStoryScript(repaired.story, options);
       return {
         valid: after.ok,
-        diagnostics: lintToDiagnostics(after),
+        diagnostics: originalDiagnostics,
+        repairedDiagnostics: lintToDiagnostics(after),
         repairedStory: repaired.story,
       };
     },
@@ -578,8 +679,80 @@ export async function createHostRuntime(options: HostRuntimeOptions = {}): Promi
     loadModel: (bundleKey) => loadModelManifest(catalogDir, bundleKey),
   });
 
-  // ---- RAG index -----------------------------------------------------------
-  const ragIndex = await loadRagIndex(path.join(cacheRoot, RAG_INDEX_RELATIVE_PATH), logger);
+  // ---- Personas & RAG retriever -------------------------------------------
+  const configuredPersonaDir = config.ai.personaDir.trim();
+  const resolvedPersonaDir =
+    configuredPersonaDir === '' ? '' : path.resolve(cwd, configuredPersonaDir);
+  const loadedFromConfigured = resolvedPersonaDir === '' ? [] : loadPersonaDir(resolvedPersonaDir);
+  const personas: PersonaEntry[] =
+    loadedFromConfigured.length > 0 ? loadedFromConfigured : loadDefaultPersonas(cwd);
+
+  const ragIndexPath =
+    config.rag.cachePath.trim() !== ''
+      ? path.resolve(cwd, config.rag.cachePath.trim())
+      : path.join(cacheRoot, RAG_INDEX_RELATIVE_PATH);
+  let ragIndex = config.rag.enabled ? await loadRagIndex(ragIndexPath, logger) : null;
+
+  // Ensure built-in persona lore is searchable even if the disk index predates persona ingestion.
+  if (config.rag.enabled && config.rag.includePersonas && personas.length > 0) {
+    if (ragIndex === null) {
+      ragIndex = new Sq8VectorIndex(1);
+    }
+    const hasPersonaChunks = ragIndex.records.some((r) => r.metadata.kind === 'persona');
+    if (!hasPersonaChunks) {
+      for (const persona of personas) {
+        const chunks = chunkPersonaMarkdown(persona.prompt, {
+          sourceFile: persona.source,
+          ...(persona.characterId === undefined ? {} : { characterId: persona.characterId }),
+          ...(persona.bandId === undefined ? {} : { bandId: persona.bandId }),
+          label: persona.name,
+        });
+        for (const chunk of chunks) {
+          ragIndex.add(chunk, null);
+        }
+      }
+      logger.info(`[rag] appended in-memory persona lore from ${personas.length} persona(s)`);
+    }
+  }
+
+  const embedBase = config.rag.embeddingBaseUrl.trim() || config.ai.baseUrl.trim();
+  const embedApiKey = config.rag.embeddingApiKey.trim() || config.ai.apiKey.trim();
+  const embeddingClient =
+    config.rag.enabled && embedBase !== ''
+      ? new EmbeddingClient({
+          enabled: config.rag.enabled,
+          baseUrl: embedBase,
+          apiKey: embedApiKey,
+          model: config.rag.embeddingModel,
+          dimensions: config.rag.embeddingDimensions,
+          queryInstruct: config.rag.embeddingQueryInstruct,
+          logger,
+        })
+      : undefined;
+  const rerankBase = config.rag.rerankBaseUrl.trim() || embedBase;
+  const rerankApiKey = config.rag.rerankApiKey.trim() || embedApiKey;
+  const rerankClient =
+    config.rag.enabled && config.rag.rerankEnabled && rerankBase !== ''
+      ? new RerankClient({
+          enabled: config.rag.rerankEnabled,
+          baseUrl: rerankBase,
+          apiKey: rerankApiKey,
+          model: config.rag.rerankModel,
+          endpointPath: config.rag.rerankEndpointPath,
+          candidatePool: config.rag.candidatePool,
+          logger,
+        })
+      : undefined;
+  const ragRetriever =
+    config.rag.enabled && ragIndex !== null
+      ? new BandoriRagRetriever({
+          index: ragIndex,
+          ...(embeddingClient === undefined ? {} : { embeddingClient }),
+          ...(rerankClient === undefined ? {} : { rerankClient }),
+          candidatePool: config.rag.candidatePool,
+          logger,
+        })
+      : null;
 
   // ---- AI + TTS ------------------------------------------------------------
   const llm = createLlmClient(config.ai);
@@ -613,6 +786,15 @@ export async function createHostRuntime(options: HostRuntimeOptions = {}): Promi
     catalogDir,
     logger,
     storiesDir,
+    ragRetriever,
+    personas,
+    {
+      pipeline: config.ai.pipeline,
+      enablePolish: config.ai.enablePolish,
+      enableVoiceDirection: config.ai.enableVoiceDirection,
+      enableDirectorReview: config.ai.enableDirectorReview,
+      cacheRoot,
+    },
   );
 
   // ---- Render pool + optional export bridge --------------------------------
@@ -734,6 +916,8 @@ export async function createHostRuntime(options: HostRuntimeOptions = {}): Promi
     assetCache,
     catalog,
     ragIndex,
+    ragRetriever,
+    personas,
     adapter,
     bridgeToken,
     async close() {
@@ -756,7 +940,9 @@ export async function createHostRuntime(options: HostRuntimeOptions = {}): Promi
   logger.info(
     `[host] runtime ready: cache=${cacheRoot} output=${outputDir} ` +
       `export=${adapter === null ? 'disabled' : adapter.mode} tts=${config.tts.provider} ` +
-      `llm=${llm.available ? 'configured' : 'disabled'} rag=${ragIndex === null ? 'off' : ragIndex.size}`,
+      `llm=${llm.available ? 'configured' : 'disabled'} ` +
+      `personas=${personas.length} ` +
+      `rag=${ragIndex === null ? 'off' : `${ragIndex.size}(${ragRetriever?.canDense ? 'hybrid' : 'lexical'})`}`,
   );
   return runtime;
 }

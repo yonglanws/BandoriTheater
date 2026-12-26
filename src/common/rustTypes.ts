@@ -155,8 +155,8 @@ export interface BandoriNativeAddon {
   mixWavAsync(specJson: string, outPath: string): Promise<string>;
   /** BT.709 VUI BSF + `maxOutputMbps` gate. */
   runRemuxAsync(specJson: string): Promise<string>;
-  /** Lossless `ffconcat -c:v copy` + VUI BSF + AAC mux. */
-  concatSegmentsAsync(specJson: string): Promise<string>;
+  /** Lossless `ffconcat -c:v copy` + VUI BSF + AAC mux (`ffmpegPath` -> Rust `Option<String>`). */
+  concatSegmentsAsync(specJson: string, ffmpegPath?: string | null): Promise<string>;
 }
 
 /** Result envelope of the standalone `bandori-export-rs` CLI (single-line JSON stdout). */

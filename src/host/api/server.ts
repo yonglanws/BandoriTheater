@@ -305,10 +305,18 @@ export interface CatalogService {
   refresh(): Promise<{ started: boolean; lastSyncedAt: string | null }>;
 }
 
+export interface StoryRequestContext {
+  /** Aborts when the HTTP client disconnects before the response completes. */
+  readonly signal?: AbortSignal;
+}
+
 /** Story endpoints (`generate` / `revise` / `validate` / `import-gbp` / `export-gbp`). */
 export interface StoryService {
-  generate?(request: StoryGenerateRequest): Promise<StoryGenerateResponse>;
-  revise?(request: StoryReviseRequest): Promise<StoryReviseResponse>;
+  generate?(
+    request: StoryGenerateRequest,
+    context?: StoryRequestContext,
+  ): Promise<StoryGenerateResponse>;
+  revise?(request: StoryReviseRequest, context?: StoryRequestContext): Promise<StoryReviseResponse>;
   validate?(request: StoryValidateRequest): Promise<StoryValidateResponse>;
   importGbp?(request: StoryImportGbpRequest): Promise<StoryImportGbpResponse>;
   exportGbp?(request: StoryExportGbpRequest): Promise<StoryExportGbpResponse>;
@@ -1016,6 +1024,7 @@ export function validateStoryWithZod(story: unknown): StoryValidateResponse {
 export function redactHealth(health: HealthResponse): HealthResponse {
   return {
     ...health,
+    authenticated: false,
     rustExporter: { available: health.rustExporter.available, mode: health.rustExporter.mode },
     assets: {
       catalogReady: health.assets.catalogReady,
@@ -1386,7 +1395,7 @@ export function createHostApiServer(options: HostApiServerOptions): HostApiServe
         status: draining ? 'draining' : snapshot.status,
       };
       const authenticated = !authRequired || res.locals['authenticated'] === true;
-      res.json(authenticated ? base : redactHealth(base));
+      res.json(authenticated ? { ...base, authenticated: true } : redactHealth(base));
     }),
   );
 
@@ -1474,6 +1483,25 @@ export function createHostApiServer(options: HostApiServerOptions): HostApiServe
   );
 
   // ---- Story ---------------------------------------------------------------
+  const withDisconnectSignal = async <T>(
+    res: Response,
+    run: (signal: AbortSignal) => Promise<T>,
+  ): Promise<{ ok: true; value: T } | { ok: false }> => {
+    const controller = new AbortController();
+    const onClose = (): void => {
+      // `close` also fires after normal completion; only abort if response never finished.
+      if (!res.writableEnded && !controller.signal.aborted) {
+        controller.abort(new Error('Client disconnected'));
+      }
+    };
+    res.on('close', onClose);
+    try {
+      return { ok: true, value: await run(controller.signal) };
+    } finally {
+      res.off('close', onClose);
+    }
+  };
+
   app.post(
     `${API_BASE_PATH}/story/generate`,
     requireAuth,
@@ -1490,7 +1518,10 @@ export function createHostApiServer(options: HostApiServerOptions): HostApiServe
         sendError(res, 503, 'missing_sdk', 'Story generation is not configured');
         return;
       }
-      res.json(await handler(parsed.data));
+      const result = await withDisconnectSignal(res, (signal) => handler(parsed.data, { signal }));
+      if (result.ok && !res.writableEnded && !res.destroyed) {
+        res.json(result.value);
+      }
     }),
   );
 
@@ -1510,7 +1541,10 @@ export function createHostApiServer(options: HostApiServerOptions): HostApiServe
         sendError(res, 503, 'missing_sdk', 'Story revision is not configured');
         return;
       }
-      res.json(await handler(parsed.data));
+      const result = await withDisconnectSignal(res, (signal) => handler(parsed.data, { signal }));
+      if (result.ok && !res.writableEnded && !res.destroyed) {
+        res.json(result.value);
+      }
     }),
   );
 
@@ -1883,6 +1917,10 @@ export function createHostApiServer(options: HostApiServerOptions): HostApiServe
 
   // ---- Error handler -------------------------------------------------------
   app.use((error: unknown, _req: Request, res: Response, next: NextFunction) => {
+    // Client disconnected mid-flight: socket is gone, never write or log noisy 500s.
+    if (res.writableEnded || res.destroyed) {
+      return;
+    }
     if (res.headersSent) {
       next(error);
       return;
@@ -1904,7 +1942,7 @@ export function createHostApiServer(options: HostApiServerOptions): HostApiServe
       return;
     }
     logger?.error(`[api] unhandled error: ${describeError(error)}`);
-    sendError(res, 500, 'internal_error', describeError(error));
+    sendError(res, 500, 'internal_error', 'Internal server error');
   });
 
   // ---- WebSocket upgrade hook ---------------------------------------------

@@ -99,6 +99,8 @@ export type RagHit = z.infer<typeof RagHitSchema>;
 export const HealthResponseSchema = z.object({
   status: z.enum(['ok', 'degraded', 'draining']),
   version: z.string(),
+  /** Explicit `true` on authenticated full snapshots, `false` on redacted anonymous snapshots. */
+  authenticated: z.boolean().optional(),
   draining: z.boolean(),
   activeExports: z.number().int().min(0),
   queuedExports: z.number().int().min(0),
@@ -186,8 +188,12 @@ export const StoryValidateRequestSchema = z.object({
 export type StoryValidateRequest = z.infer<typeof StoryValidateRequestSchema>;
 
 export const StoryValidateResponseSchema = z.object({
+  /** Whether the story passes lint after applying the optional `repairedStory`. */
   valid: z.boolean(),
+  /** Diagnostics of the submitted (unmodified) story. */
   diagnostics: z.array(DiagnosticSchema),
+  /** Diagnostics of `repairedStory` (present whenever repair was attempted). */
+  repairedDiagnostics: z.array(DiagnosticSchema).optional(),
   repairedStory: StoryScriptSchema.optional(),
 });
 export type StoryValidateResponse = z.infer<typeof StoryValidateResponseSchema>;

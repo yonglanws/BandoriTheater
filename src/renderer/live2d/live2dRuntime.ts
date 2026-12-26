@@ -426,11 +426,11 @@ const BREATH_PARAM_C2 = 'PARAM_BREATH';
 const FIXED_STEP_MS = 1000 / 60;
 
 /**
- * Calm gesture playback speed matching official BanG Dream! CN feel.
- * Many GBP `.mtn` clips contain steep 0.3–0.7 s head/arm curves authored
- * for held-pose transitions; 0.72× keeps gestures graceful and unhurried.
+ * Calm gesture playback speed calibrated for BanG Dream! CN storytelling.
+ * Native `.mtn` clips run 3.5–4.9 s; 0.78× keeps head/arm gestures graceful
+ * and cohesive instead of feeling rushed or jerky during rapid dialogue cuts.
  */
-export const DEFAULT_MOTION_SPEED = 0.72;
+export const DEFAULT_MOTION_SPEED = 0.78;
 
 /**
  * Shared virtual clock read by Cubism 2.1's `UtSystem.getUserTimeMSec()`.
@@ -632,8 +632,8 @@ export class Live2dStageRuntime {
           const origCreateExpr = em.createExpression.bind(em);
           em.createExpression = (data: unknown, definition: unknown) => {
             const expr = origCreateExpr(data, definition);
-            expr.setFadeIn?.(650);
-            expr.setFadeOut?.(650);
+            expr.setFadeIn?.(500);
+            expr.setFadeOut?.(500);
             if (Array.isArray(expr.params)) {
               const exprParams = expr.params;
               expr.updateParamExe = (coreModel, _timeMSec, weight) => {
@@ -669,20 +669,24 @@ export class Live2dStageRuntime {
             return expr;
           };
         }
-        // Preserve native `.mtn` `$fadein` / `$fadeout`, slow gestures to
-        // `DEFAULT_MOTION_SPEED` (0.72×), and clamp non-idle gestures on their
-        // final keyframe (`getDurationMSec() -> -1` prevents premature fadeOut).
+        // Preserve native GBP `.mtn` `$fadein=1000` / `$fadeout=1000` crossfades.
+        // Cubism 2.1 (`live2d.min.js`) ignores per-parameter `$fadein:PARAM_*`
+        // tags and uses only global fadeIn/fadeOut — slashing them below 850 ms
+        // makes whole-body pose switches snap abruptly in a few frames.
         if (typeof mm.createMotion === 'function') {
           const origCreate = mm.createMotion.bind(mm);
           mm.createMotion = (data: ArrayBuffer, group: string, definition: unknown) => {
             const motion = origCreate(data, group, definition);
             const native = parseMtnFadeDurations(data);
             const isIdle = group === (mm.groups?.idle ?? 'idle01');
-            const fadeIn = isIdle
-              ? Math.max(native.fadeIn ?? 0, 1400)
-              : Math.max(native.fadeIn ?? 1000, 1100);
-            const fadeOut =
-              native.fadeOut !== undefined && native.fadeOut > 0 ? native.fadeOut : 1000;
+            const parsedIn =
+              native.fadeIn !== undefined && native.fadeIn >= 120 ? native.fadeIn : undefined;
+            const parsedOut =
+              native.fadeOut !== undefined && native.fadeOut >= 120 ? native.fadeOut : undefined;
+            const fadeIn = isIdle ? Math.max(parsedIn ?? 0, 1200) : Math.max(parsedIn ?? 1000, 850);
+            const fadeOut = isIdle
+              ? Math.max(parsedOut ?? 1000, 1000)
+              : Math.max(parsedOut ?? 1000, 850);
             motion.setFadeIn?.(fadeIn);
             motion.setFadeOut?.(fadeOut);
             if (!isIdle) {
@@ -747,10 +751,19 @@ export class Live2dStageRuntime {
           const breathing = sampleBreathing(nowMs, live.seed);
           const targetMouth = mouthOpenValue(live.lipSyncMode, live.rms);
           if (live.lipSyncMode !== 1) {
-            live.smoothedMouth = 0;
+            live.smoothedMouth += (0 - live.smoothedMouth) * 0.45;
+            if (live.smoothedMouth < 0.004) live.smoothedMouth = 0;
           } else {
-            const rate = targetMouth > live.smoothedMouth ? 0.38 : 0.18;
+            const rate =
+              live.smoothedMouth < 0.1
+                ? 0.58
+                : Math.abs(targetMouth - live.smoothedMouth) < 0.1
+                  ? 0.24
+                  : targetMouth > live.smoothedMouth
+                    ? 0.48
+                    : 0.26;
             live.smoothedMouth += (targetMouth - live.smoothedMouth) * rate;
+            if (targetMouth <= 0 && live.smoothedMouth < 0.004) live.smoothedMouth = 0;
           }
           const eyeId = isC2 ? BLINK_PARAM_LEFT_C2 : BLINK_PARAM_LEFT_C4;
           const currentEye = getCoreParam(live.model, eyeId);
@@ -842,23 +855,28 @@ export class Live2dStageRuntime {
       visibleIds.add(entry.characterId);
       const actor = this.actors.get(entry.characterId);
       if (actor === undefined) continue;
-      // Exact official GBP CN waist-up framing (calibrated against event190-01):
-      // scale 1.32× matches real Rui/Tae/Kasumi torso span (497 px vs 494 px @ 720p);
-      // baseY = -42 lifts crown to ~2.5–12% H and belt line right above the dialogue box (~71–74% H).
+      // Exact official GBP CN waist-up framing (pixel-fitted against event190-01):
+      // Classic (1..35): scale 1.20×, baseY = -33 @ 720p (±2.6 px error across crown/eyes/chin/bow/belt!).
+      // Modern 2023-era MyGO!!!!! / Ave Mujica (36..40, 337..341) rigs pack a larger head-to-canvas
+      // ratio, so 0.88× scale (1.056×) & baseY = -24 matches official head size and eyeline.
+      const isModernHeadRig =
+        (entry.characterId >= 36 && entry.characterId <= 40) || entry.characterId >= 337;
+      const heightFactor = isModernHeadRig ? 1.056 : 1.2;
+      const logicalBaseY = isModernHeadRig ? -24 : -33;
       let fittedScale = entry.scale;
       if (!actor.placeholder) {
         const internal = actor.model.internalModel as
           { originalHeight?: number; height?: number } | undefined;
         const rawHeight = internal?.originalHeight || internal?.height || 0;
         if (rawHeight > 0) {
-          fittedScale = (720 * 1.32 * entry.scale) / rawHeight;
+          fittedScale = (720 * heightFactor * entry.scale) / rawHeight;
         }
         const anchor = (actor.model as unknown as { anchor?: { set(x: number, y: number): void } })
           .anchor;
         anchor?.set?.(0.5, 0.0);
       }
       actor.baseX = entry.x;
-      actor.baseY = actor.placeholder ? entry.y : -42;
+      actor.baseY = actor.placeholder ? entry.y : logicalBaseY;
       actor.baseScale = fittedScale;
       actor.alpha = entry.alpha;
       actor.brightness = entry.brightness;

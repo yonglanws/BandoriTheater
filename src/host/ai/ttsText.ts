@@ -12,6 +12,7 @@
  */
 import type { SayBeat, StoryScript } from '../../common/storySchema.js';
 import { getCharacterProfile } from '../../common/bandori/characters.js';
+import { isIrodoriV5, sanitizeV5TaggedText, V5_MF_TRANSLATE_RULES } from '../tts/irodoriV5.js';
 import { isAbortError, parseJsonResponse, type LlmClient, type LlmMessage } from './llmClient.js';
 
 export const BANG_EMOTIONS = ['平静', '开心', '生气', '伤心', '害羞', '惊讶'] as const;
@@ -124,6 +125,7 @@ export interface TranslateBatchOptions {
   readonly signal?: AbortSignal;
   /** When provided, translate only `say` beats whose `id` is in this set. */
   readonly onlyBeatIds?: readonly string[];
+  readonly ttsVariant?: string;
 }
 
 function normalizeEmotion(raw: unknown, fallback: BangEmotion): BangEmotion {
@@ -154,11 +156,12 @@ function buildCanonicalJpHonorifics(castIds: readonly number[]): string {
   return rows.join('\n');
 }
 
-function buildTranslateMessages(
+export function buildTranslateMessages(
   lines: ReadonlyArray<{ beat: SayBeat; index: number }>,
   storyTitle: string,
   pairwiseAddressHint: string | undefined,
   castIds: readonly number[],
+  ttsVariant?: string,
 ): LlmMessage[] {
   const canonicalJpHonorifics = buildCanonicalJpHonorifics(castIds);
   const items = lines.map(({ beat }) => {
@@ -179,6 +182,7 @@ function buildTranslateMessages(
     };
   });
 
+  const v5 = isIrodoriV5(ttsVariant);
   const system = [
     'You are a BanG Dream! GBP Japanese voice-script translator & voice director for Irodori-TTS.',
     'Translate every Chinese subtitle line into natural, spoken Japanese matching the character voice.',
@@ -186,13 +190,20 @@ function buildTranslateMessages(
     '- Output MUST be natural spoken Japanese WITH kana (never leave simplified Chinese characters, never pure-kanji output).',
     '- Follow the EXACT canonical JP call-names/honorifics listed below consistently across every line (e.g. Kasumi calls Tae `おたえ` and Rimi `りみりん`; Tomori calls Anon `あのんちゃん`; Anon calls Tomori `ともりん`).',
     '- Match each speaker’s authentic Japanese speech register (`voiceSample` / `style` / `catchphrases`): e.g. Arisa uses rough tsundere endings (`〜だろっ！/〜じゃねーか/〜だよ`), NOT prim `〜わ/〜わね`.',
-    '- Optional Irodori inline mood emoji: add AT MOST 1 matching emoji ONLY on strong emotional lines (e.g. `😭`/`🥺` placed at the START of the clause so the opening doesn’t sound cheerful; `😆`/`😊`/`😮‍💨`/`😲`/`😠`/`🫣` sparingly; zero on calm neutral lines).',
+    ...(v5
+      ? []
+      : [
+          '- Optional Irodori inline mood emoji: add AT MOST 1 matching emoji ONLY on strong emotional lines (e.g. `😭`/`🥺` placed at the START of the clause so the opening doesn’t sound cheerful; `😆`/`😊`/`😮‍💨`/`😲`/`😠`/`🫣` sparingly; zero on calm neutral lines).',
+        ]),
     '- Preserve pauses (`……`), hesitation, breathing, and emotional subtext.',
     '- Choose emotion ONLY from: 平静, 开心, 生气, 伤心, 害羞, 惊讶.',
-    '- `ttsCaption`: 2–3 short Japanese prosody/breath phrases describing delivery ONLY (never age, gender, or voice identity).',
+    v5
+      ? '- `ttsCaption`: 1–3 short English style_caption delivery phrases with clear articulation (never age, gender, or voice identity).'
+      : '- `ttsCaption`: 2–3 short Japanese prosody/breath phrases describing delivery ONLY (never age, gender, or voice identity).',
     '- For sad/angry lines, do NOT use bright/smiling wording.',
     '- `ttsSpeed`: 0.92–1.08 normally, 0.85–1.18 only when `specialScene: true`.',
     '- Mark `specialScene: true` on at most 1–2 climax lines per batch.',
+    ...(isIrodoriV5(ttsVariant) ? [V5_MF_TRANSLATE_RULES] : []),
     'Return ONE JSON object: { "lines": [{ "beatId": "...", "jpText": "...", "emotion": "...", "ttsCaption": "...", "ttsSpeed": 1.0, "specialScene": false }] }.',
   ].join('\n');
 
@@ -256,6 +267,7 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
   const results = new Map<string, TranslatedTtsLine>();
   const failedBeatIds: string[] = [];
   let lastModel = 'llm';
+  const v5 = isIrodoriV5(options.ttsVariant);
 
   for (let start = 0; start < sayEntries.length; start += batchSize) {
     if (options.signal?.aborted) {
@@ -267,6 +279,7 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
       options.story.title,
       options.pairwiseAddressHint,
       castIds,
+      options.ttsVariant,
     );
     let parsedLines: unknown[] = [];
     try {
@@ -303,7 +316,7 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
       if (options.story.language === 'jp' && isJapaneseSpeechText(beat.body)) {
         results.set(beat.id, {
           beatId: beat.id,
-          jpText: beat.body,
+          jpText: v5 ? sanitizeV5TaggedText(beat.body, { emotion: fallbackEmotion }) : beat.body,
           emotion: fallbackEmotion,
           ttsCaption: DEFAULT_EMOTION_CAPTIONS[fallbackEmotion],
           ttsSpeed: 1,
@@ -312,9 +325,16 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
         continue;
       }
       const raw = byId.get(beat.id);
-      const jpCandidate = typeof raw?.jpText === 'string' ? raw.jpText.trim() : '';
-      if (jpCandidate !== '' && isJapaneseSpeechText(jpCandidate)) {
-        const emotion = normalizeEmotion(raw?.emotion, fallbackEmotion);
+      const rawJpCandidate = typeof raw?.jpText === 'string' ? raw.jpText.trim() : '';
+      const emotion = normalizeEmotion(raw?.emotion, fallbackEmotion);
+      const jpCandidate =
+        v5 && rawJpCandidate !== ''
+          ? sanitizeV5TaggedText(rawJpCandidate, { emotion, ensureLeadingTag: true })
+          : rawJpCandidate;
+      const speechCheck = v5
+        ? jpCandidate.replace(/\[[^\]]*\]|<\/?[a-z]+>/gi, '').trim()
+        : jpCandidate;
+      if (speechCheck !== '' && isJapaneseSpeechText(speechCheck)) {
         const specialScene = raw?.specialScene === true;
         results.set(beat.id, {
           beatId: beat.id,
@@ -381,12 +401,15 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
           const id = typeof rec.beatId === 'string' ? rec.beatId : '';
           const jp = typeof rec.jpText === 'string' ? rec.jpText.trim() : '';
           const entry = batch.find((e) => e.beat.id === id);
-          if (!entry || !jp || !isJapaneseSpeechText(jp)) continue;
+          if (!entry || !jp) continue;
           const fallbackEmotion = inferEmotionFromBeat(entry.beat);
           const emotion = normalizeEmotion(rec.emotion, fallbackEmotion);
+          const jpOut = v5 ? sanitizeV5TaggedText(jp, { emotion, ensureLeadingTag: true }) : jp;
+          const speechCheck = v5 ? jpOut.replace(/\[[^\]]*\]|<\/?[a-z]+>/gi, '').trim() : jpOut;
+          if (!speechCheck || !isJapaneseSpeechText(speechCheck)) continue;
           results.set(id, {
             beatId: id,
-            jpText: jp,
+            jpText: jpOut,
             emotion,
             ttsCaption: sanitizeTtsCaption(
               typeof rec.ttsCaption === 'string' ? rec.ttsCaption : '',
@@ -437,6 +460,7 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
         voiceId: beat.voice?.voiceId ?? `tts_${beat.id}`,
         volume: beat.voice?.volume ?? 1,
         textOverride: translated.jpText,
+        emotion: translated.emotion,
         ttsCaption: translated.ttsCaption,
         ttsSpeed: translated.ttsSpeed,
         ttsSpecialScene: translated.specialScene,

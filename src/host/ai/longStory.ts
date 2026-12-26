@@ -193,6 +193,7 @@ export interface LongStoryOptions {
     signal?: AbortSignal,
   ) => Promise<ModelManifestEntry | null>;
   readonly translateTts?: boolean;
+  readonly ttsVariant?: string;
   readonly enablePolish?: boolean;
   readonly enableVoiceDirection?: boolean;
   readonly enableDirectorReview?: boolean;
@@ -2236,6 +2237,7 @@ export async function generateLongBandoriStory(
       llm: options.llm,
       story,
       pairwiseAddressHint: plan.understanding.pairwiseAddress.join('\n'),
+      ...(options.ttsVariant === undefined ? {} : { ttsVariant: options.ttsVariant }),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
     throwIfSignalAborted(options.signal);
@@ -2259,6 +2261,7 @@ export async function generateLongBandoriStory(
       const directed = await directBandoriVoices({
         story,
         contextText: options.prompt,
+        ...(options.ttsVariant === undefined ? {} : { ttsVariant: options.ttsVariant }),
         ...(options.personas === undefined ? {} : { personas: options.personas }),
         llm: options.llm,
         ...(options.signal === undefined ? {} : { signal: options.signal }),

@@ -203,6 +203,14 @@ export const TtsConfigSchema = z.object({
   timbreLockMode: z.enum(['normal', 'off']).default('normal'),
   /** Optional path to operator-supplied `plugin_config_oneshot_bang.json`. */
   oneshotConfigPath: z.string().default(''),
+  variant: z.enum(['v4', 'v5-mf', 'v5-rf']).default('v4'),
+  durationScale: z.number().positive().optional(),
+  chunkMinChars: z.number().int().positive().optional(),
+  chunkingEnabled: z.boolean().optional(),
+  clarityStyleEnabled: z.boolean().default(false),
+  defaultStyleCaption: z.string().default(''),
+  numCandidates: z.number().int().min(1).max(4).optional(),
+  tScheduleMode: z.string().optional(),
 });
 export type TtsConfig = z.infer<typeof TtsConfigSchema>;
 
@@ -370,7 +378,24 @@ export const BANDORI_ENV_SPECS: readonly BandoriEnvSpec[] = [
   envSpec('BANDORI_TTS_LOOKAHEAD', 'tts', 'lookahead', 'int'),
   envSpec('BANDORI_TTS_TIMBRE_LOCK', 'tts', 'timbreLockMode', 'string'),
   envSpec('BANDORI_TTS_ONESHOT_CONFIG', 'tts', 'oneshotConfigPath', 'string'),
+  envSpec('BANDORI_TTS_VARIANT', 'tts', 'variant', 'string'),
+  envSpec('BANDORI_TTS_DURATION_SCALE', 'tts', 'durationScale', 'float'),
+  envSpec('BANDORI_TTS_CHUNK_MIN_CHARS', 'tts', 'chunkMinChars', 'int'),
+  envSpec('BANDORI_TTS_CHUNKING_ENABLED', 'tts', 'chunkingEnabled', 'bool'),
+  envSpec('BANDORI_TTS_CLARITY_STYLE', 'tts', 'clarityStyleEnabled', 'bool'),
+  envSpec('BANDORI_TTS_DEFAULT_STYLE_CAPTION', 'tts', 'defaultStyleCaption', 'string'),
+  envSpec('BANDORI_TTS_NUM_CANDIDATES', 'tts', 'numCandidates', 'int'),
 ];
+
+/** Normalize CLI/server aliases before Zod validates `tts.variant`. */
+function normalizeTtsVariantEnv(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === 'v5_mf' || normalized === 'v5-small-mf') return 'v5-mf';
+  if (normalized === 'v5' || normalized === 'v5_rf' || normalized === 'v5-small') return 'v5-rf';
+  if (normalized === 'v5-mf' || normalized === 'v5-rf' || normalized === 'v4') return normalized;
+  return value;
+}
 
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
 const FALSY = new Set(['0', 'false', 'no', 'off']);
@@ -500,6 +525,8 @@ export function applyBandoriEnv(
             : override;
       }
       target[key] = merged;
+    } else if (section === 'tts' && key === 'variant') {
+      target[key] = normalizeTtsVariantEnv(parsed);
     } else {
       target[key] = parsed;
     }

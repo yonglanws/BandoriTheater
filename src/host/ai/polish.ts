@@ -25,6 +25,11 @@ import type { LlmClient, LlmMessage } from './llmClient.js';
 import { actingPersonaPrompt, dialoguePersonaPrompt, type PersonaEntry } from './personas.js';
 import { LINE_LIMITS, TERSE_CHARACTER_IDS, type StoryLanguage } from './prompts.js';
 import { inferEmotionFromBeat, sanitizeTtsCaption } from './ttsText.js';
+import {
+  DEFAULT_V5_CLARITY_STYLE_CAPTION,
+  isIrodoriV5,
+  V5_MF_VOICE_DIRECTION_RULES,
+} from '../tts/irodoriV5.js';
 
 export interface PolishDialogueLine {
   readonly id: string;
@@ -154,6 +159,7 @@ export interface VoiceDirectionOptions {
   readonly contextText?: string;
   readonly llm: LlmClient;
   readonly signal?: AbortSignal;
+  readonly ttsVariant?: string;
 }
 
 export interface VoiceDirectionResult {
@@ -187,12 +193,20 @@ export async function directBandoriVoices(
       : '';
 
   const hasJpVoice = sayBeats.some((b) => /[\u3040-\u30ff]/.test(b.voice?.textOverride ?? ''));
+  const v5 = isIrodoriV5(options.ttsVariant);
   const system = [
     'You are the voice recording director for BanG Dream! TTS synthesis.',
-    hasJpVoice
-      ? 'For each `say` beat, return a concise JAPANESE prosody/delivery caption (2–3 short phrases, e.g. "少し早口で、明るく" / "落ち着いたトーンで、間を置いて", never age/gender/voice identity).'
-      : 'For each `say` beat, return a concise JAPANESE prosody/delivery caption (2–3 short phrases with kana, e.g. "少し落ち着いて、柔らかく", never age/gender/voice identity).',
-    'Every `ttsCaption` MUST be natural Japanese with kana (never Chinese or romaji-only).',
+    ...(v5
+      ? [
+          V5_MF_VOICE_DIRECTION_RULES,
+          'Every `ttsCaption` MUST be concise natural English for `style_caption` with clear articulation (never Japanese-only prosody or Chinese).',
+        ]
+      : [
+          hasJpVoice
+            ? 'For each `say` beat, return a concise JAPANESE prosody/delivery caption (2–3 short phrases, e.g. "少し早口で、明るく" / "落ち着いたトーンで、間を置いて", never age/gender/voice identity).'
+            : 'For each `say` beat, return a concise JAPANESE prosody/delivery caption (2–3 short phrases with kana, e.g. "少し落ち着いて、柔らかく", never age/gender/voice identity).',
+          'Every `ttsCaption` MUST be natural Japanese with kana (never Chinese or romaji-only).',
+        ]),
     'Return ONE JSON object: `{ "directions": [{ "id": "beat_id", "ttsCaption": "..." }] }`.',
     'Skip beats that need no special note.',
     actingBlock,
@@ -231,9 +245,14 @@ export async function directBandoriVoices(
         const id = row.id.trim();
         const targetBeat = sayBeats.find((b) => b.id === id);
         const emotion = targetBeat !== undefined ? inferEmotionFromBeat(targetBeat) : undefined;
-        // Route through sanitizeTtsCaption so Chinese / kana-less model outputs
-        // never overwrite Japanese captions (falls back to Japanese default).
-        dirMap.set(id, sanitizeTtsCaption(row.ttsCaption, emotion));
+        // Route v4 through JP caption hygiene; v5 style_caption is English.
+        const compact = row.ttsCaption.replace(/\s+/g, ' ').trim();
+        const cleaned = v5
+          ? /^[\x20-\x7e]+$/.test(compact)
+            ? compact.slice(0, 120)
+            : DEFAULT_V5_CLARITY_STYLE_CAPTION
+          : sanitizeTtsCaption(row.ttsCaption, emotion);
+        if (cleaned !== '') dirMap.set(id, cleaned);
       }
     }
   }
@@ -257,6 +276,7 @@ export async function directBandoriVoices(
         ...(beat.voice?.ttsSpecialScene === undefined
           ? {}
           : { ttsSpecialScene: beat.voice.ttsSpecialScene }),
+        ...(beat.voice?.emotion === undefined ? {} : { emotion: beat.voice.emotion }),
         ttsCaption: caption,
       },
     };

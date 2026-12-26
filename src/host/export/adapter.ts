@@ -1829,8 +1829,10 @@ export async function createExportBridgeAdapter(
             }
             continue;
           }
+          const variant = config.tts.variant;
           const profile: TtsVoiceProfile | undefined =
-            oneshotRegistry?.resolveVoice(beat.speakerId) ?? tts.voiceFor(beat.speakerId);
+            oneshotRegistry?.resolveVoice(beat.speakerId, beat.voice?.emotion, variant) ??
+            tts.voiceFor(beat.speakerId);
           if (profile === undefined) {
             unconfiguredCounts.set(
               beat.speakerId,
@@ -1871,6 +1873,7 @@ export async function createExportBridgeAdapter(
               characterId: beat.speakerId,
               text: spokenText,
               caption: beat.voice?.ttsCaption,
+              emotion: beat.voice?.emotion,
               speed: beat.voice?.ttsSpeed,
               specialScene: beat.voice?.ttsSpecialScene,
               voice: profile,

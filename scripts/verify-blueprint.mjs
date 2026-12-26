@@ -38,12 +38,19 @@ const hostOut = path.join(root, 'out-host');
 if (!existsSync(path.join(hostOut, 'common', 'index.js'))) {
   errors.push('out-host not built — run `npm run build:host` first');
 } else {
-  const [{ BAND_PROFILES, CHARACTER_PROFILES }, { BANDORI_LINTER_RULES }, { VECTOR_INDEX_MAGIC }] =
-    await Promise.all([
-      import('../out-host/common/bandori/index.js'),
-      import('../out-host/host/ai/bandoriLinter.js'),
-      import('../out-host/host/rag/vectorIndex.js'),
-    ]);
+  const [
+    { BAND_PROFILES, CHARACTER_PROFILES },
+    { BANDORI_LINTER_RULES },
+    { VECTOR_INDEX_MAGIC },
+    configContracts,
+    yaml,
+  ] = await Promise.all([
+    import('../out-host/common/bandori/index.js'),
+    import('../out-host/host/ai/bandoriLinter.js'),
+    import('../out-host/host/rag/vectorIndex.js'),
+    import('../out-host/common/configSchema.js'),
+    import('js-yaml'),
+  ]);
   assert(BAND_PROFILES.length === 9, `expected 9 bands, got ${BAND_PROFILES.length}`);
   assert(
     CHARACTER_PROFILES.length === 45,
@@ -54,6 +61,36 @@ if (!existsSync(path.join(hostOut, 'common', 'index.js'))) {
     `expected 19 linter rules, got ${BANDORI_LINTER_RULES.length}`,
   );
   assert(VECTOR_INDEX_MAGIC === 'BDTH', `expected RAG magic BDTH, got ${VECTOR_INDEX_MAGIC}`);
+
+  // Config schema <-> config.example.yaml <-> .env.example alignment.
+  const schema = configContracts.BandoriConfigSchema;
+  const defaults = schema.parse({});
+  const yamlExample = yaml.load(readFileSync(path.join(root, 'config.example.yaml'), 'utf8'));
+  for (const section of Object.keys(defaults)) {
+    if (yamlExample?.[section] === undefined) {
+      errors.push(`config.example.yaml missing section ${section}`);
+      continue;
+    }
+    const parsed = schema.shape[section]?.safeParse(yamlExample[section]);
+    assert(parsed?.success === true, `config.example.yaml section ${section} fails schema`);
+    if (parsed?.success && (section === 'ai' || section === 'rag')) {
+      assert(
+        JSON.stringify(parsed.data) === JSON.stringify(defaults[section]),
+        `config.example.yaml section ${section} defaults drifted from configSchema`,
+      );
+    }
+  }
+
+  const envExampleText = readFileSync(path.join(root, '.env.example'), 'utf8');
+  const documentedKeys = new Set(
+    envExampleText
+      .split(/\r?\n/)
+      .map((line) => /^\s*([A-Z0-9_]+)=/.exec(line)?.[1])
+      .filter(Boolean),
+  );
+  for (const spec of configContracts.BANDORI_ENV_SPECS) {
+    assert(documentedKeys.has(spec.env), `.env.example missing ${spec.env}`);
+  }
 }
 
 // 4. Required 7 Rust crates

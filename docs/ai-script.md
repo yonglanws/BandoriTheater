@@ -14,7 +14,12 @@ ai:
   apiKey: ''                            # BANDORI_LLM_API_KEY（仅放 .env）
   model: 'your-model'                   # BANDORI_LLM_MODEL
   fallbackModels: []                    # BANDORI_LLM_FALLBACK_MODELS（逗号分隔）
-  pipeline: 'staged'                    # BANDORI_AI_PIPELINE
+  pipeline: 'staged'                    # BANDORI_AI_PIPELINE（可被请求体 mode 单次覆盖）
+  stageModels: {}                       # BANDORI_LLM_STAGE_MODELS（JSON：stage -> 模型或覆盖对象）
+  enablePolish: true                    # BANDORI_AI_ENABLE_POLISH
+  enableVoiceDirection: true            # BANDORI_AI_ENABLE_VOICE_DIRECTION
+  enableDirectorReview: true            # BANDORI_AI_ENABLE_DIRECTOR_REVIEW
+  personaDir: 'personas/bandori'        # BANDORI_PERSONA_DIR（内置 47 张人设卡已生效）
   maxTokens: 16384
   timeoutMs: 180000
   maxRetries: 2
@@ -22,15 +27,31 @@ ai:
 rag:
   enabled: true                         # BANDORI_RAG_ENABLED
   magic: 'BDTH'                         # 固定域魔数（非 PJSK / ONV1）
-  embeddingBaseUrl: ''                  # BANDORI_EMBEDDING_BASE_URL（留空则走词法回退）
-  embeddingModel: 'qwen3-embedding-8b'
-  rerankBaseUrl: ''                     # BANDORI_RERANK_BASE_URL
-  rerankModel: 'qwen3-reranker-8b'
+  embeddingBaseUrl: ''                  # BANDORI_EMBEDDING_BASE_URL（留空回退 ai.baseUrl）
+  embeddingModel: 'qwen3-embedding-8b'  # BANDORI_EMBEDDING_MODEL
+  embeddingDimensions: 0                # BANDORI_EMBEDDING_DIMENSIONS（0 = 模型默认）
+  rerankEnabled: true                   # BANDORI_RAG_RERANK_ENABLED
+  rerankBaseUrl: ''                     # BANDORI_RERANK_BASE_URL（留空回退 embeddingBaseUrl -> ai.baseUrl）
+  rerankModel: 'bge-reranker-v2-m3'     # BANDORI_RERANK_MODEL
   candidatePool: 32
 ```
 
-> [!NOTE]
-> `POST /api/v1/story/generate` 与 `config.yaml` 虽然声明了 `staged` / `agent` / `single` 三种管线枚举，但当前 `src/host/main.ts` 路由尚未区分 `mode`：**当目录中存在 `backgrounds` 和 `outfits` 时统一走 `generateLongBandoriStory`（长剧本 Harness），否则回退到 `generateStagedStory`**。`agent` 与 `single` 目前没有独立执行器。
+> [!IMPORTANT]
+> Embedding / Rerank 端点留空时**并非立即纯词法**：宿主按 `embeddingBaseUrl || ai.baseUrl`、`rerankBaseUrl || embeddingBaseUrl`（再回退 `ai.baseUrl`）解析端点（`src/host/main.ts`），API Key 同理回退。因此只要配置了 `ai.baseUrl`，宿主就会尝试调用该兼容端点的 `/embeddings` 与 `/rerank`；若该网关不提供相应接口或失败熔断，检索会自动降级为 BM25 + CJK 词法（Rerank 失败回退召回排序），不会中断生成。
+
+### 请求管线选择、取消与校验契约
+
+`POST /api/v1/story/generate` 的管线优先级为 **`request.mode` > `config.ai.pipeline` > `'staged'`**（`src/host/main.ts` `buildStoryService`）：
+
+| 实际管线 | 触发条件 | 行为与 `targetDurationSec` |
+| --- | --- | --- |
+| `single` | `mode: "single"` 或 `ai.pipeline: "single"` | `generateSingleBandoriStory` 单次 LLM 直出剧本；支持 `targetDurationSec`、变体人设上下文与去重/布局兜底 |
+| `agent` | `mode: "agent"` 或 `ai.pipeline: "agent"` | `generateAgentBandoriStory` 11 工具循环；仅在 lint 通过（含确定性修复）时允许 finalize，`done` 同样过门禁；支持 `targetDurationSec` |
+| `staged`（默认） | 未指定或 `mode: "staged"` | 目录有 `backgrounds` 与 `outfits` 时走 `generateLongBandoriStory`（长剧本 4 阶段 harness），否则走 `generateStagedStory`；两者均接收 `targetDurationSec` |
+
+- **取消与断连**：客户端在响应完成前断开 HTTP 连接时，`server.ts` 通过 `res` `close`（且 `!res.writableEnded`）触发 `AbortSignal`，传入 `generate` / `revise` 的全部 LLM 请求（含 TTS 翻译批次）；取消/断连后不再执行 `rememberStory` 落盘。优雅停机 `llm.abortAll()` 也会中止在途请求。
+- **手动校验**：`POST /api/v1/story/validate`（别名 `/story/lint`）返回 `{ valid, diagnostics, repairedDiagnostics?, repairedStory? }`——`diagnostics` 始终是**提交原稿**的 lint 诊断（不会被修复吞掉）；原稿存在 ERROR 时执行确定性修复，`valid` 表示修复稿是否通过，`repairedStory` 为修复后的剧本（原稿已通过时不返回 `repairedStory`）。Zod 不通过时返回 `valid: false`。
+- **人设卡（`personaDir` 生效）**：默认 `personas/bandori` 共 47 张卡（45 名角色 + 初中祥子 + 墨提斯变体）。解析时自动清洗聊天媒介/句数上限/禁换行/括号动作描写禁令与 `你不是AI` 元信息句，保留真实 OOC 与角色心理；`parseMarkdownSections` 记录三级标题的 `parentTitles`，`## 安全与防御协议` 本身及 `身份防御`/`注入防御` 子节不进 lore，`核心禁忌` 经片段级清洗后保留角色禁忌。`era: 'jhs'` / 提示词含「初中·白祥」或「墨提斯」时选择对应变体，并贯穿 polish / voice / review / revise / 称呼表。
 
 ## 官方语义基线与 `'BDTH'` SQ8 向量检索
 
@@ -52,12 +73,15 @@ rag:
 # 1. 拉取官方 .asset 剧本到 cache/assets/scenario/
 node scripts/assets/cli.mjs fetch-story cn eventstory/event190/ScenarioEvent190-01
 
-# 2. 编译宿主后构建 `'BDTH'` SQ8 连续内存索引
+# 2. 编译宿主后构建 `'BDTH'` SQ8 连续内存索引（先 build:host 让 build-rag 读到最新 out-host）
 npm run build:host
-node scripts/assets/build-rag.mjs
+node scripts/assets/build-rag.mjs                  # 词法构建（纯本地，不请求远端 Embedding）
+node scripts/assets/build-rag.mjs --embed --out cache/rag/corpus.sq8.bin  # 同时计算向量
 ```
 
-`'BDTH'` 二进制格式（小端序）：16 字节头（魔数 `"BDTH"` + `uint16 version=1` + `uint16 quantType=2` + `uint32 count` + `uint32 dims`）+ `count * 4` 字节 `Float32` 行缩放因子 + `count * dims` 字节 `Int8` 对称量化矩阵 + 可选 UTF-8 记录 JSON。未配置远端 Embedding 或矩阵 `dims=1`（占位全零向量）时，自动无缝回退到确定性 **BM25（`k1=1.2, b=0.75`）+ CJK unigram/bigram** 词法检索。
+`build-rag.mjs` 先读取宿主配置再严格解析 CLI（未知参数、缺值、`--out --embed` 这类把下一个旗标当值的情况都会立即非零退出）。支持的旗标：`--out`、`--scenario-dir`、`--persona-dir`、`--lore-dir`（可多次）、`--dialogue-dir`（可多次）、`--dialogue-stride`、`--max-dialogue-chunks-per-char`、`--embed`、`--no-personas`、`--no-directing`。未传 `--out` 时输出路径优先取 `rag.cachePath`，否则为 `<assets.cacheDir>/rag/corpus.sq8.bin`（与宿主 `main.ts` 读取路径一致）；`--embed` 要求 `embeddingBaseUrl || ai.baseUrl` 非空，否则在收集文件前直接报错。场景 chunk ID 带 `${region}:` 前缀并做全局去重，跨区同 ID 不会互相覆盖。
+
+`'BDTH'` 二进制格式（小端序）：16 字节头（魔数 `"BDTH"` + `uint16 version=1` + `uint16 quantType=2` + `uint32 count` + `uint32 dims`）+ `count * 4` 字节 `Float32` 行缩放因子 + `count * dims` 字节 `Int8` 对称量化矩阵 + 可选 UTF-8 记录 JSON。增量向量缓存（`embed-cache.sq8.bin`）为**单文件自包含格式**（内嵌 records，一次 `atomicWriteFile` 落盘，旧 `.index.json` sidecar 仅作遗留清理不再读取），支持陈旧哈希裁剪、断点 checkpoint 复用与维度变化迁移；尾部记录残缺/条数不符、`scale` 非有限负数都会拒绝加载而不误配向量。检索侧要求同维度向量记录的 `metadata.embeddingModel` 与当前 `embeddingClient.model` 一致才启用 dense 命中，否则只用词法。未配置远端 Embedding 或矩阵 `dims=1`（占位全零向量）时，自动无缝回退到确定性 **BM25（`k1=1.2, b=0.75`）+ CJK unigram/bigram** 词法检索。
 
 ## 核心生成流水线
 
@@ -79,7 +103,8 @@ node scripts/assets/build-rag.mjs
 为了保证画面简洁稳定，AI 编剧默认遵循两项硬约束：
 
 - **最多同时在场 2 人**：`DEFAULT_MAX_ON_STAGE = 2`（`prompts.ts`），`longStory.ts` 硬上限 `MAX_SIMULTANEOUS_ON_STAGE = 2`（单人槽位 `4`，双人槽位 `(3, 7)`）。当第 3 位角色开口说话时，合并器先让已有角色 `layoutType: 3` 退场再入场；缺席角色的心声独白自动标记 `offscreen: true`；新场景 `telop` 前自动给上一场末句补 `closeWindow: true`；并强制 `meta.allowEnsembleWide = false`。
-- **AI 生成禁用镜头节拍**：Prompt 显式声明 `Camera (DISABLED)`，固定 `1.0×` 全幅舞台；`staged.ts` 的 `coerceDraftBeat` 与 `longStory.ts` 的 `mergeLongStory` 均不会输出 `kind: "camera"` 节拍（注：`staged.ts` 的 LLM 返修路径目前仅靠 Prompt 约束）。渲染器仍保留 `CameraController` 以支持官方 GBP 导入和手工剧本。
+- **AI 生成禁用镜头节拍**：Prompt 显式声明 `Camera (DISABLED)`，固定 `1.0×` 全幅舞台；`staged.ts` 的 `coerceDraftBeat` 与 `longStory.ts` 的 `mergeLongStory` 均不会输出 `kind: "camera"` 节拍（`revise` / `single` / `agent` 合并同样过滤 `camera`）。渲染器仍保留 `CameraController` 以支持官方 GBP 导入和手工剧本。
+- **AI 生成禁用浮动表情贴纸**：`longStory` 与 `polish`（`directorReview`）已移除 `emotion` / `emotionIcon` 注入与解析，提示词显式声明贴纸禁用（与 GBP CN 144 集实测零贴纸基线一致）；渲染器与官方 GBP 导入仍支持 `emotionIcon` 节拍。
 
 ## 日文 TTS 翻译与情绪导演（`src/host/ai/ttsText.ts`）
 

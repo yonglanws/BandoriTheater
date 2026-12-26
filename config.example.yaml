@@ -62,15 +62,29 @@ ai:
   fallbackModels: [] # BANDORI_LLM_FALLBACK_MODELS
   pipeline: 'staged' # BANDORI_AI_PIPELINE ("staged" | "agent" | "single")
   personaDir: 'personas/bandori' # BANDORI_PERSONA_DIR
+  stageModels: {} # BANDORI_LLM_STAGE_MODELS (JSON map: stage -> model or {model, fallbackModels, temperature, maxTokens})
+  enablePolish: true # BANDORI_AI_ENABLE_POLISH (independent dialogue-polish pass)
+  enableVoiceDirection: true # BANDORI_AI_ENABLE_VOICE_DIRECTION (TTS emotion captions)
+  enableDirectorReview: true # BANDORI_AI_ENABLE_DIRECTOR_REVIEW (final Live2D acting review)
 
 rag:
   enabled: true # BANDORI_RAG_ENABLED
   magic: 'BDTH' # fixed domain magic (never 'PJSK' or 'ONV1')
-  embeddingBaseUrl: '' # BANDORI_EMBEDDING_BASE_URL
+  embeddingBaseUrl: '' # BANDORI_EMBEDDING_BASE_URL (empty -> fallback ai.baseUrl)
+  embeddingApiKey: '' # BANDORI_EMBEDDING_API_KEY (empty -> fallback ai.apiKey)
   embeddingModel: 'qwen3-embedding-8b' # BANDORI_EMBEDDING_MODEL
-  rerankBaseUrl: '' # BANDORI_RERANK_BASE_URL
-  rerankModel: 'qwen3-reranker-8b' # BANDORI_RERANK_MODEL
+  embeddingDimensions: 0 # BANDORI_EMBEDDING_DIMENSIONS (0 = model default)
+  embeddingQueryInstruct: '' # BANDORI_EMBEDDING_QUERY_INSTRUCT (auto for Qwen3)
+  rerankEnabled: true # BANDORI_RAG_RERANK_ENABLED
+  rerankBaseUrl: '' # BANDORI_RERANK_BASE_URL (empty -> embeddingBaseUrl -> ai.baseUrl)
+  rerankApiKey: '' # BANDORI_RERANK_API_KEY (empty -> embeddingApiKey -> ai.apiKey)
+  rerankModel: 'bge-reranker-v2-m3' # BANDORI_RERANK_MODEL
+  rerankEndpointPath: '/rerank' # BANDORI_RERANK_ENDPOINT_PATH
   candidatePool: 32 # BANDORI_RAG_CANDIDATE_POOL
+  includePersonas: true # BANDORI_RAG_INCLUDE_PERSONAS (index personas/bandori/*.md as worldview_lore)
+  loreDirs: [] # BANDORI_RAG_LORE_DIRS (optional comma-separated Moegirl wiki txt dirs)
+  dialogueDirs: [] # BANDORI_RAG_DIALOGUE_DIRS (optional comma-separated CN dialogue txt dirs)
+  cachePath: '' # BANDORI_RAG_CACHE_PATH (empty -> cache/rag/corpus.sq8.bin)
 
 tts:
   provider: 'none' # BANDORI_TTS_PROVIDER ("none" | "gpt-sovits" | "irodori")

@@ -20,6 +20,9 @@ config.yaml
 
 # Build caches
 *.tsbuildinfo
+__pycache__/
+*.py[cod]
+astrbot_plugin_bt/data/
 
 # Media & game assets (never committed — downloaded politely at runtime into cache/)
 *.mp4

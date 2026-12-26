@@ -7,6 +7,7 @@ output/
 .refs/
 coverage/
 docs/
+personas/
 native/
 package-lock.json
 *.tsbuildinfo

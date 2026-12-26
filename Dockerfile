@@ -129,6 +129,10 @@ COPY --from=node-builder --chown=bandori:bandori /app/dist ./dist
 COPY --from=node-builder --chown=bandori:bandori /app/node_modules ./node_modules
 COPY --from=node-builder --chown=bandori:bandori /app/package.json ./package.json
 COPY --chown=bandori:bandori config.example.yaml ./
+# Built-in 47 persona cards (ai.personaDir defaults to personas/bandori under /app).
+COPY --chown=bandori:bandori personas ./personas
+# Optional in-container RAG builder (imports ../../out-host/host/...).
+COPY --chown=bandori:bandori scripts/assets/build-rag.mjs ./scripts/assets/build-rag.mjs
 COPY --from=rust-builder /out/ /app/native-bin/
 
 # Persistent state: asset cache + rendered outputs.

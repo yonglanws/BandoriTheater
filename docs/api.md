@@ -23,7 +23,7 @@
 
 | 方法与路径 | 鉴权 | 限流 | 查询 / 路径参数 | 说明与返回值 |
 | --- | --- | --- | --- | --- |
-| `GET /api/v1/health` | 开放（未鉴权时字段脱敏） | 否 | — | 返回 `HealthResponse`：`status`（`ok` / `degraded` / `draining`）、`version`、`draining`、`activeExports`、`queuedExports`、`pendingExports`、`renderPool`、`rustExporter`、`assets`、`llm`、`tts`、`videoConfig` |
+| `GET /api/v1/health` | 开放（未鉴权时字段脱敏） | 否 | — | 返回 `HealthResponse`：`status`（`ok` / `degraded` / `draining`）、`version`、`authenticated`（`true` 完整 / `false` 脱敏）、`draining`、`activeExports`、`queuedExports`、`pendingExports`、`renderPool`、`rustExporter`、`assets`（含 `cubism2SdkPresent` / `fontPresent`）、`llm`、`tts`、`videoConfig`；没有顶层 `cubism2SdkPresent`/`fontPresent`/`rag`/`queue` 字段。未认证脱敏响应也是 HTTP 200（`authenticated: false`、`assets.cacheDir: ""`） |
 | `GET /api/v1/catalog/summary`（别名 `/status`） | Bearer | 否 | — | `{ counts: { bands, characters, outfits, backgrounds, bgm, se, models }, regions, lastSyncedAt }` |
 | `GET /api/v1/catalog/bands` | Bearer | 否 | — | `BandCatalogEntry[]` |
 | `GET /api/v1/catalog/characters` | Bearer | 否 | `bandId`、`q` | `CharacterCatalogEntry[]`（非数字 `bandId` 会被忽略） |
@@ -38,10 +38,10 @@
 
 | 方法与路径 | 鉴权 | 限流 | 请求体 | 当前状态与返回 |
 | --- | --- | --- | --- | --- |
-| `POST /api/v1/story/generate` | Bearer | 是 | `{ prompt, bandIds?, language?, targetDurationSec?, mode? }` | 已实现。返回 `200 { story, diagnostics, ragHits }`。未配置 LLM 时返回 `503 missing_sdk`；排空时返回 `503 draining`。注意：`mode` 目前被忽略（详见 [AI 剧本生成](ai-script.md)） |
-| `POST /api/v1/story/validate`（别名 `/lint`） | Bearer | 否 | `{ story }` | 已实现。运行 `StoryScriptSchema` + 19 条官方 Linter，不通过时自动执行确定性修复，返回 `200 { valid, diagnostics, repairedStory? }`（不检查 draining） |
+| `POST /api/v1/story/generate` | Bearer | 是 | `{ prompt, bandIds?, language?, targetDurationSec?, mode? }` | 已实现。返回 `200 { story, diagnostics, ragHits }`（`diagnostics[].severity` 为 `"ERROR"`/`"WARN"`/`"INFO"`）。`mode`（`staged`/`agent`/`single`）单次覆盖宿主 `ai.pipeline`（详见 [AI 剧本生成](ai-script.md)）；客户端断连会中止服务端 LLM 请求且不缓存剧本。未配置 LLM 时返回 `503 missing_sdk`；排空时返回 `503 draining` |
+| `POST /api/v1/story/validate`（别名 `/lint`） | Bearer | 否 | `{ story }` | 已实现。运行 `StoryScriptSchema` + 19 条官方 Linter，原稿不通过时执行确定性修复，返回 `200 { valid, diagnostics, repairedDiagnostics?, repairedStory? }`：`diagnostics` 为**原稿**诊断，`valid` 为修复稿是否通过 lint，`repairedStory` 仅在原稿需修复时返回（不检查 draining） |
 | `POST /api/v1/story/import-gbp` | Bearer | 否 | `{ gbpJson: string \| object }` | 已实现。解析官方 Bestdori GBP 剧本返回 `200 { story, warnings }`（不检查 draining） |
-| `POST /api/v1/story/revise` | Bearer | 是 | `{ story, instruction }` | 已实现。经 LLM 按指令修订、禁用镜头、自动修复并复检，返回 `200 { story, diagnostics }`（未配置 LLM 返回 `503 missing_sdk`） |
+| `POST /api/v1/story/revise` | Bearer | 是 | `{ story, instruction }` | 已实现。经 LLM 按指令修订、禁用镜头、自动修复并复检，返回 `200 { story, diagnostics }`；客户端断连会中止 LLM 请求（未配置 LLM 返回 `503 missing_sdk`） |
 | `GET /api/v1/story/:id` | Bearer | 否 | `:id` | 已实现。从内存缓存（上限 200）或 `cache/stories/<id>.json` 读取已生成/修订/导入的剧本 |
 | `POST /api/v1/story/export-gbp` | Bearer | 否 | `{ story }` | 已实现。反向导出 19 键官方 GBP `{ Base: { ... } }`（`bgm: null` → `"00_Muon"`，`telop` → `effectType: 8`） |
 
@@ -62,7 +62,7 @@
 ## 非 API 静态资源与内部 WebSocket
 
 - **`GET|HEAD /cache/assets/*`**：无需鉴权，从 `<assets.cacheDir>/assets/*` 提供文件，含 `realpath` 越界防护。
-- **`GET|HEAD /*`**：无需鉴权，提供 `dist/renderer` 静态文件，并对无扩展名路径回退至 `index.html`（见上文遮蔽说明）。
+- **`GET|HEAD /*`**：无需鉴权，提供 `dist/renderer` 静态文件，并对非 `/api/*` 的无扩展名路径回退至 `index.html`（`/api/v1` 未命中路径由独立中间件提前返回 JSON `404 not_found`）。
 - **WebSocket `/bridge/rs-stream` 与 `/bridge/ws`**：供本机渲染器与宿主通信，**严禁暴露到公网**。升级请求必须携带宿主启动时生成的随机 64-hex 临时令牌（请求头 `x-bandori-bridge-token` 或 `?token=`），与 HTTP `BANDORI_API_KEY` 相互独立；未匹配或缺失返回 `401`/`403`。
 
 ## 常见状态码
@@ -76,5 +76,5 @@
 | `409` | `conflict` | 目录刷新任务已在运行 |
 | `413` | `invalid_request` | 请求体超过 `8mb` |
 | `429` | `rate_limited` / `queue_full` | 超过每 IP 60 s 滑动窗口限流（含 `Retry-After`）/ 导出队列已满 |
-| `500` | `internal_error` | 服务端未捕获异常 |
+| `500` | `internal_error` | 服务端未捕获异常（对外固定返回 `Internal server error`，详细错误只写服务端日志） |
 | `503` | `draining` / `missing_sdk` | 服务正在优雅停机排空 / LLM、修订服务或导出适配器未配置 |

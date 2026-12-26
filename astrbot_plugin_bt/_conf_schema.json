@@ -1,0 +1,78 @@
+{
+  "bt_api_url": {
+    "description": "BandoriTheater 宿主地址",
+    "type": "string",
+    "hint": "填宿主的 HTTP 地址，例如 http://127.0.0.1:9882。",
+    "default": "http://127.0.0.1:9882",
+    "obvious_hint": true
+  },
+  "api_key": {
+    "description": "宿主访问令牌（可选）",
+    "type": "string",
+    "hint": "宿主开启 BANDORI_API_KEY 时填写，作为 Authorization: Bearer 发送；未开启时留空。",
+    "default": ""
+  },
+  "story_timeout": {
+    "description": "剧本生成超时（秒）",
+    "type": "int",
+    "default": 600,
+    "slider": { "min": 60, "max": 1800, "step": 30 }
+  },
+  "export_timeout": {
+    "description": "视频渲染超时（秒）",
+    "type": "int",
+    "default": 1800,
+    "slider": { "min": 60, "max": 86400, "step": 60 }
+  },
+  "poll_interval_seconds": {
+    "description": "导出状态轮询间隔（秒）",
+    "type": "float",
+    "default": 3.0,
+    "slider": { "min": 0.5, "max": 30, "step": 0.5 }
+  },
+  "max_concurrent_requests": {
+    "description": "本地同时执行的任务数",
+    "type": "int",
+    "default": 1,
+    "slider": { "min": 1, "max": 8, "step": 1 }
+  },
+  "max_queue_size": {
+    "description": "额外排队任务上限",
+    "type": "int",
+    "default": 8,
+    "hint": "同时在执行数之外最多允许多少任务排队等待，超出后直接拒绝避免无限积压。",
+    "slider": { "min": 0, "max": 100, "step": 1 }
+  },
+  "user_cooldown_seconds": {
+    "description": "单用户提交冷却（秒）",
+    "type": "float",
+    "default": 30.0,
+    "hint": "同一用户两次提交的最小间隔秒数（0 表示不限制）。",
+    "slider": { "min": 0, "max": 600, "step": 5 }
+  },
+  "mode": {
+    "description": "生成管线覆盖（留空跟随宿主配置）",
+    "type": "string",
+    "default": "",
+    "options": ["", "staged", "agent", "single"],
+    "hint": "staged 长剧本 harness / agent 多工具循环 / single 单次生成；留空用宿主 ai.pipeline。"
+  },
+  "target_duration_sec": {
+    "description": "目标成片时长（秒，0 表示宿主默认）",
+    "type": "int",
+    "default": 0,
+    "slider": { "min": 0, "max": 600, "step": 15 }
+  },
+  "max_prompt_chars": {
+    "description": "提示词长度上限",
+    "type": "int",
+    "default": 500,
+    "slider": { "min": 20, "max": 4000, "step": 10 }
+  },
+  "default_language": {
+    "description": "默认语言",
+    "type": "string",
+    "default": "cn",
+    "options": ["cn", "jp", "en"]
+  }
+}

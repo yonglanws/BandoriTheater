@@ -28,34 +28,37 @@ cache/
 
 ```bash
 cp config.example.yaml config.yaml   # 单文件只读挂载前必须先创建文件
-cp .env.example .env
+cp .env.example .env                 # 在 .env 中填写 BANDORI_API_KEY、LLM / TTS 密钥等
 docker compose up -d --build
 ```
 
-- 默认挂载 `./cache:/app/cache`、`./output:/app/output`、`./config.yaml:/app/config/config.yaml:ro`。
-- 默认 `shm_size: 2gb`（远高于 `256 MiB` 阈值，Chromium 无需启用 `--disable-dev-shm-usage`）。
-- 默认 `mem_limit: 8g`、`stop_grace_period: 150s`、`MALLOC_ARENA_MAX=2`、`MALLOC_MMAP_THRESHOLD_=131072`。
-
-> [!WARNING]
-> **当前 Dockerfile / Compose 待修复项**：
-> 1. Ubuntu 24.04 `apt` 的 `chromium` 包是 snap 过渡壳，无 `snapd` 容器无法启动该浏览器；实际执行渲染前请改用完整 Chromium / Google Chrome `.deb` 并指定 `BANDORI_CHROME_PATH`。
-> 2. `docker-compose.yml` 默认绑定 `BANDORI_HOST=0.0.0.0` 且注释了 `BANDORI_API_KEY`，公网或局域网部署请务必取消注释并设置强密钥。
-> 3. 镜像内包含 `dist/renderer/index.html`，目前会触发 `server.ts` 的 SPA 静态回退遮蔽无后缀 `GET /api/v1/*`（详见 [API 参考](api.md#当前实现与已知差异)）。
+- 浏览器镜像内使用 Playwright 完整 Chromium（`PLAYWRIGHT_BROWSERS_PATH=/ms-playwright`，非 Ubuntu snap 壳也非 `headless_shell`），通常无需设置 `BANDORI_CHROME_PATH`；特殊环境可用 `BANDORI_CHROME_PATH` 显式覆盖。
+- 默认挂载 `./cache:/app/cache`、`./output:/app/output`、`./config.yaml:/app/config/config.yaml:ro`；镜像内已包含 `personas/`（47 张内置人设卡）与 `scripts/assets/build-rag.mjs`。
+- Compose 通过 `env_file: [.env]` 注入 `.env` 里的全部 `BANDORI_*` 变量；`environment:` 中的容器路径与监听项（如 `BANDORI_CONFIG_PATH=/app/config/config.yaml`、`BANDORI_CACHE_DIR=/app/cache`）优先级高于 `env_file`。
+- 默认端口映射仅绑定宿主机回环 `'127.0.0.1:9882:9882'`。需要局域网/公网访问时改为 `'9882:9882'`，并**务必**在 `.env` 中设置强随机 `BANDORI_API_KEY`。
+- 仓库提供 `.dockerignore`，排除 `node_modules`、`cache`、`output`、`out-host`、`dist`、`native/**/target`、`.env`、`config.yaml` 等，避免宿主机依赖与密钥/缓存混入镜像。
+- 默认 `shm_size: 2gb`（远高于 `256 MiB` 阈值，Chromium 无需启用 `--disable-dev-shm-usage`），`mem_limit: 8g`、`stop_grace_period: 150s`、`MALLOC_ARENA_MAX=2`、`MALLOC_MMAP_THRESHOLD_=131072`。
 
 ## 宿主机安装与构建
 
 ```bash
 npm ci
-npm run build:web
-npm run build:host
-cargo build --release --manifest-path native/bandori-export-rs/Cargo.toml
+npm run build          # = build:web && build:host && build:rust（scripts/build-rust-exporter.mjs）
+# 或者只构建需要的部分：
+# npm run build:web && npm run build:host
+# cargo build --release --manifest-path native/bandori-export-rs/Cargo.toml
 
 cp config.example.yaml config.yaml
 cp .env.example .env
 npm start
 ```
 
-*(注：`package.json` 中的 `npm run build` / `npm run build:rust` 引用了尚未创建的辅助脚本，请直接使用上述命令。)*
+### systemd 部署（`deploy/bandori-host.service`）
+
+模板中的 `User` / `Group` 为占位符（`YOUR_USER` / `YOUR_GROUP`），安装前按文件顶部注释替换并校准 `ExecStart` 的 `node` 绝对路径（`command -v node`），确保 `cache/`、`output/` 归运行用户所有且 `.env` / `config.yaml` 权限为 `600`。
+
+- 单元通过 `EnvironmentFile=-/opt/BandoriTheater/.env` 加载密钥，**不再**在 `Environment=` 中写死 `BANDORI_ENCODER` / `BANDORI_RENDER_CONCURRENCY` / `BANDORI_EXPORT_JOBS`（systemd 的 `Environment=` 会覆盖 `EnvironmentFile`，曾导致 `.env` 调优被静默忽略）。
+- 默认 `UMask=0077`、`TimeoutStopSec=180`（覆盖优雅停机 15 s LLM 中止 + 120 s 导出排空的默认预算并留余量；若自定义了更长的排空预算请同步调大）。
 
 ## 环境变量覆盖表
 
@@ -73,7 +76,7 @@ npm start
 | `BANDORI_GPU_PROFILE` | `auto`（无改动）/ `nvidia` / `intel` / `amd` / `cpu`（设置 `video.encoder`） |
 | `BANDORI_MEMORY_PROFILE` | `low`（`concurrency=1, pbo=2, workerRecycle=2, browserRecycle=5`）/ `balanced`（`1, 4, 5, 30`）/ `high`（`2, 4, 10, 30`） |
 
-### 细粒度变量（60 项，均定义于 `src/common/configSchema.ts`）
+### 细粒度变量（75 项，均定义于 `src/common/configSchema.ts`）
 
 #### 服务（`server`）
 
@@ -135,20 +138,41 @@ npm start
 | `BANDORI_ASSETS_CB_FAILURES` | `assets.circuitBreakerFailures` | `5` | 连续失败触发熔断次数 |
 | `BANDORI_ASSETS_CB_COOLDOWN_MS` | `assets.circuitBreakerCooldownMs` | `60000` | 熔断冷却时长（ms） |
 | `BANDORI_ASSETS_MANIFEST_TTL_HOURS` | `assets.manifestTtlHours` | `24` | 清单缓存 TTL（小时） |
-| `BANDORI_LLM_BASE_URL` / `API_KEY` / `MODEL` | `ai.*` | `''` | OpenAI 兼容 LLM 接口 |
+| `BANDORI_LLM_BASE_URL` | `ai.baseUrl` | `''` | OpenAI 兼容 LLM 接口根地址 |
+| `BANDORI_LLM_API_KEY` | `ai.apiKey` | `''` | LLM API Key（仅放 `.env`） |
+| `BANDORI_LLM_MODEL` | `ai.model` | `''` | 主模型名 |
 | `BANDORI_LLM_FALLBACK_MODELS` | `ai.fallbackModels` | `[]` | 逗号分隔备选模型 |
-| `BANDORI_AI_PIPELINE` | `ai.pipeline` | `'staged'` | 枚举 `staged` / `agent` / `single` |
-| `BANDORI_PERSONA_DIR` | `ai.personaDir` | `'personas/bandori'` | 人设目录（预留配置） |
+| `BANDORI_LLM_STAGE_MODELS` | `ai.stageModels` | `{}` | JSON 字符串：`stage -> 模型字符串或 {model, fallbackModels, temperature, maxTokens}`；env 覆盖按 stage 键合并，保留 YAML 中其他 stage（含对象内字段级合并），支持 `'*'` 通配 |
+| `BANDORI_AI_PIPELINE` | `ai.pipeline` | `'staged'` | 默认管线 `staged` / `agent` / `single`（HTTP 请求体 `mode` 可单次覆盖） |
+| `BANDORI_PERSONA_DIR` | `ai.personaDir` | `'personas/bandori'` | 人设目录（已生效，默认内置 47 卡：45 角色 + 初中祥子 + 墨提斯；自动清洗聊天格式约束） |
+| `BANDORI_AI_ENABLE_POLISH` | `ai.enablePolish` | `true` | 长 harness 台词润色开关 |
+| `BANDORI_AI_ENABLE_VOICE_DIRECTION` | `ai.enableVoiceDirection` | `true` | 长 harness TTS 情绪导演开关 |
+| `BANDORI_AI_ENABLE_DIRECTOR_REVIEW` | `ai.enableDirectorReview` | `true` | 长 harness 导演复审开关 |
 | `BANDORI_RAG_ENABLED` | `rag.enabled` | `true` | 启用 `'BDTH'` RAG |
-| `BANDORI_EMBEDDING_BASE_URL` / `MODEL` | `rag.embedding*` | `''` / `'qwen3-embedding-8b'` | 向量接口（留空走 BM25） |
-| `BANDORI_RERANK_BASE_URL` / `MODEL` | `rag.rerank*` | `''` / `'qwen3-reranker-8b'` | 重排接口 |
+| `BANDORI_EMBEDDING_BASE_URL` | `rag.embeddingBaseUrl` | `''` | 向量接口地址；留空回退 `ai.baseUrl`（再空才不建远端 Embedding 客户端） |
+| `BANDORI_EMBEDDING_API_KEY` | `rag.embeddingApiKey` | `''` | 向量接口 Key；留空回退 `ai.apiKey` |
+| `BANDORI_EMBEDDING_MODEL` | `rag.embeddingModel` | `'qwen3-embedding-8b'` | 向量模型名（缓存按模型名隔离，换模型不复用旧向量） |
+| `BANDORI_EMBEDDING_DIMENSIONS` | `rag.embeddingDimensions` | `0` | 向量维度（`0` = 模型默认维度） |
+| `BANDORI_EMBEDDING_QUERY_INSTRUCT` | `rag.embeddingQueryInstruct` | `''` | 查询指令前缀（留空时 Qwen3 自动补默认指令） |
+| `BANDORI_RAG_RERANK_ENABLED` | `rag.rerankEnabled` | `true` | 是否启用远端重排（失败/熔断自动回退词法+RRF） |
+| `BANDORI_RERANK_BASE_URL` | `rag.rerankBaseUrl` | `''` | 重排接口地址；留空回退 `embeddingBaseUrl` -> `ai.baseUrl` |
+| `BANDORI_RERANK_API_KEY` | `rag.rerankApiKey` | `''` | 重排接口 Key；留空回退 `embeddingApiKey` -> `ai.apiKey` |
+| `BANDORI_RERANK_MODEL` | `rag.rerankModel` | `'bge-reranker-v2-m3'` | 重排模型名 |
+| `BANDORI_RERANK_ENDPOINT_PATH` | `rag.rerankEndpointPath` | `'/rerank'` | 重排接口路径 |
 | `BANDORI_RAG_CANDIDATE_POOL` | `rag.candidatePool` | `32` | 召回候选池大小 |
+| `BANDORI_RAG_INCLUDE_PERSONAS` | `rag.includePersonas` | `true` | 自动将人设卡语料并入检索索引（内存补齐） |
+| `BANDORI_RAG_LORE_DIRS` | `rag.loreDirs` | `[]` | 逗号分隔的额外 lore 目录（供构建脚本/语料收集参考） |
+| `BANDORI_RAG_DIALOGUE_DIRS` | `rag.dialogueDirs` | `[]` | 逗号分隔的额外台词语料目录 |
+| `BANDORI_RAG_CACHE_PATH` | `rag.cachePath` | `''` | 显式 SQ8 索引路径（留空用 `<cacheDir>/rag/corpus.sq8.bin`） |
 | `BANDORI_TTS_PROVIDER` | `tts.provider` | `'none'` | `none` / `gpt-sovits` / `irodori` |
-| `BANDORI_TTS_BASE_URL` / `API_KEY` | `tts.*` | `''` | TTS 服务地址与密钥（非空时自动附带 `Authorization: Bearer`） |
+| `BANDORI_TTS_BASE_URL` | `tts.baseUrl` | `''` | TTS 服务地址（非空且 `provider != none` 时启用） |
+| `BANDORI_TTS_API_KEY` | `tts.apiKey` | `''` | TTS 密钥（非空时自动附带 `Authorization: Bearer`） |
 | `BANDORI_TTS_ONESHOT_CONFIG` | `tts.oneshotConfigPath` | `''` | 可选 `plugin_config_oneshot_bang.json` 路径（自动加载 `bangOneshotRegistry`） |
-| `BANDORI_TTS_CONCURRENCY` | `tts.concurrency` | `4` | `gpt-sovits` 运行时封顶 `2` |
+| `BANDORI_TTS_CONCURRENCY` | `tts.concurrency` | `4` | TTS 并发上限（`gpt-sovits` 运行时封顶 `2`） |
 | `BANDORI_TTS_LOOKAHEAD` | `tts.lookahead` | `4` | 前瞻预合成窗口（管线内 ≥1） |
 | `BANDORI_TTS_TIMBRE_LOCK` | `tts.timbreLockMode` | `'normal'` | `normal` / `off` 语速锁 |
+
+另有不进入 `BANDORI_ENV_SPECS`、由适配器直接读取的环境变量：`BANDORI_SWIFTSHADER=1` 强制 Chromium 使用 ANGLE SwiftShader WebGL 回退；当 `video.encoder` 为 `auto` 或 `cpu`（软件编码族）时默认自动附带 SwiftShader 参数，`nvidia`/`intel` 等硬件编码且未设该变量时不强制软件 WebGL。
 
 ## 安全提示
 

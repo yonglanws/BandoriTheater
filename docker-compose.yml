@@ -1,12 +1,18 @@
 # BandoriTheater — single-service compose file.
 #
 #   cp config.example.yaml config.yaml   # the bind mount below needs the FILE to exist
+#   cp .env.example .env                 # .env provides LLM/TTS/API-key BANDORI_* values via env_file
+#   # Edit .env (or config.yaml) with real API keys, then:
 #   docker compose up -d --build
 #
 # Notes
-#   * The API listens on 9882 (loopback-only by default; compose publishes it).
+#   * The API listens on 9882. By default compose publishes it ONLY on host loopback
+#     (`127.0.0.1:9882:9882`). To expose on LAN/public interfaces, change `ports` to
+#     `'9882:9882'` AND set a strong `BANDORI_API_KEY` in `.env`.
 #   * `config.yaml` is mounted read-only as a SINGLE FILE. Create it first:
 #     a missing source file makes Docker create a directory instead.
+#   * `env_file: [.env]` loads all `BANDORI_*` overrides from `.env`; entries in
+#     `environment:` below take precedence over `env_file` (container paths).
 #   * `shm_size: 2gb` keeps /dev/shm well above the single 256 MiB threshold, so
 #     Chromium does NOT need --disable-dev-shm-usage.
 #   * Intel VAAPI/QSV: uncomment the `/dev/dri` device + `video`/`render` groups
@@ -21,8 +27,10 @@ services:
     container_name: bandori-theater
     init: true
     restart: unless-stopped
+    env_file:
+      - .env
     ports:
-      - '9882:9882'
+      - '127.0.0.1:9882:9882'
     environment:
       BANDORI_HOST: ${BANDORI_HOST:-0.0.0.0}
       BANDORI_PORT: ${BANDORI_PORT:-9882}

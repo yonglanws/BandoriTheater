@@ -1,0 +1,6 @@
+name: astrbot_plugin_bt
+display_name: BandoriTheater
+author: 慵懒午睡
+description: 'BandoriTheater 对接插件 - 调用宿主 AI 生成邦多利风格剧本并渲染 Live2D 视频'
+version: '0.2.0'
+repo: https://github.com/yonglanws/BandoriTheater

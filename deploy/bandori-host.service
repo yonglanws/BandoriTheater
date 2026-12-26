@@ -1,0 +1,43 @@
+# Install steps (run as root or with sudo):
+#   1. Adjust User / Group and WorkingDirectory to match the real checkout.
+#   2. Adjust ExecStart node binary path: run `command -v node` as the target user.
+#   3. Prepare secrets and directories:
+#        chown -R YOUR_USER:YOUR_GROUP /opt/BandoriTheater/cache /opt/BandoriTheater/output
+#        chmod 600 /opt/BandoriTheater/.env /opt/BandoriTheater/config.yaml
+#   4. `npm run build:web && npm run build:host` beforehand.
+#   5. `systemctl daemon-reload && systemctl enable --now bandori-host.service`
+#
+# Note: do NOT put BANDORI_ENCODER / BANDORI_RENDER_CONCURRENCY / BANDORI_EXPORT_JOBS
+# in this unit's Environment= lines — systemd Environment= overrides values in
+# EnvironmentFile=.env, which would silently ignore your .env tuning.
+
+[Unit]
+Description=BandoriTheater Headless API & Live2D Render Host
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=YOUR_USER
+Group=YOUR_GROUP
+WorkingDirectory=/opt/BandoriTheater
+UMask=0077
+
+# Load secrets and overrides from .env (leading "-" ignores missing file).
+EnvironmentFile=-/opt/BandoriTheater/.env
+Environment=NODE_ENV=production
+# Low-fragmentation glibc allocator tuning for long-lived Chromium + Node processes.
+Environment=MALLOC_ARENA_MAX=2
+Environment=MALLOC_MMAP_THRESHOLD_=131072
+
+ExecStart=/usr/bin/node out-host/host/main.js
+# Covers graceful drain budget (15s LLM abort + 120s active export drain) with margin.
+TimeoutStopSec=180
+Restart=on-failure
+RestartSec=10
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -55,6 +55,7 @@ const ONLY = argVal('--only')
     )
   : null;
 const SKIP_CANCELS = argv.includes('--skip-cancels');
+const PREFLIGHT_ONLY = argv.includes('--preflight-only');
 const KEEP_MP4 = argv.includes('--keep-mp4');
 
 const load = (rel) => import(pathToFileURL(path.join(REPO_ROOT, rel)).href);
@@ -311,10 +312,12 @@ async function measurePsnr(bridgeFile, cdpFile, nFrames) {
   const last = lines[lines.length - 1] ?? '';
   const avgM = /average:\s*([\d.]+|inf)/i.exec(last) ?? /psnr_avg["':=\s]+([\d.]+|inf)/i.exec(last);
   const yM = /\by:\s*([\d.]+)/i.exec(last);
+  const minM = /\bmin:\s*([\d.]+)/i.exec(last);
   return {
     rawLine: last.trim(),
     averageDb: avgM && avgM[1].toLowerCase() !== 'inf' ? Number(avgM[1]) : avgM ? Infinity : null,
     yDb: yM ? Number(yM[1]) : null,
+    minDb: minM ? Number(minM[1]) : null,
   };
 }
 
@@ -449,13 +452,14 @@ function pickExpr(bundle, candidates) {
   return candidates.find((c) => set.has(c)) ?? 'default';
 }
 
+// All cached offline; YAVG measured via ffmpeg signalstats so NO background is the solid-black asset.
 const BGS = {
-  roomA: 'bg00030',
-  roomB: 'bg00039',
-  hallA: 'bg00064',
-  hallB: 'bg00065',
-  stage: 'bg00455',
-  bright: 'bg01000',
+  roomA: 'bg00030', // scenario3 cafe sunset, YAVG ~132
+  roomB: 'bg00039', // scenario3 room variant, YAVG ~136
+  hallA: 'bg00739', // scenario73 background, YAVG ~127 (replaces solid-black asset bg00064 YAVG=16)
+  hallB: 'bg00065', // scenario6 bright variant, YAVG ~152
+  stage: 'bg00455', // scenario45 stage, YAVG ~149
+  bright: 'bg01000', // scenario100 background, YAVG ~131
 };
 const BGMS = {
   normal: '03_normal',
@@ -481,7 +485,7 @@ function bgmFileForKey(bgmId) {
   return path.join(CACHE_ROOT, `assets/sound/scenario_bgm/${bgmId}/${fileName}`);
 }
 
-function buildStoryFromSpec(spec) {
+function buildStoryFromSpec(spec, allowLintFailure = false) {
   const lines = [];
   let seq = 0;
   const id = (p) => `${spec.slug}-${p}-${++seq}`;
@@ -490,6 +494,18 @@ function buildStoryFromSpec(spec) {
   const bgmIds = new Set([spec.bgm ?? BGMS.normal]);
   const seKeys = new Set();
   const bandIds = new Set();
+
+  // Pre-scan members so MyGO (band 45/46) gap rule matches story.meta.bandIds after build.
+  const preBands = new Set();
+  for (const op of spec.ops) {
+    if (Array.isArray(op.placements)) for (const [m] of op.placements) preBands.add(m.bandId);
+    if (op.who) preBands.add(op.who.bandId);
+  }
+  const hasBand45Or46 = preBands.has(45) || preBands.has(46);
+  // Mirror linter `NO_ZERO_GAP_ACTION` pendingAction state machine:
+  // pending cleared only on say (needs >= requiredSec) or wait (durationSec >= requiredSec).
+  const layoutMoveRequiredSec = Math.max(0.5, hasBand45Or46 ? 1.2 : 0);
+  let pendingGapSec = 0;
 
   const addAppear = (member, slot) => {
     castUsed.set(member.characterId, member);
@@ -510,6 +526,10 @@ function buildStoryFromSpec(spec) {
   const addSay = (member, body, opts = {}) => {
     castUsed.set(member.characterId, member);
     bandIds.add(member.bandId);
+    if (pendingGapSec > 0) {
+      lines.push({ kind: 'wait', id: id('gapw'), durationSec: pendingGapSec });
+      pendingGapSec = 0;
+    }
     const motions = [];
     if (opts.motion !== false) {
       motions.push({
@@ -561,20 +581,27 @@ function buildStoryFromSpec(spec) {
     });
   };
 
-  const addWait = (sec) => lines.push({ kind: 'wait', id: id('w'), durationSec: sec });
+  const addWait = (sec) => {
+    const dur = pendingGapSec > 0 ? Math.max(sec, pendingGapSec) : sec;
+    pendingGapSec = 0;
+    lines.push({ kind: 'wait', id: id('w'), durationSec: dur });
+  };
 
   const addCam = (command, durationSec, extra = {}) =>
     lines.push({ kind: 'camera', id: id('cam'), command, durationSec, noWait: false, ...extra });
 
   const addBg = (bgId) => {
     bgIds.add(bgId);
+    const durationSec = 0.7;
+    const requiredSec = Math.round(Math.max(durationSec, hasBand45Or46 ? 1.2 : 0.5) * 1000) / 1000;
+    pendingGapSec = Math.max(pendingGapSec, requiredSec);
     lines.push({
       kind: 'effect',
       id: id('bg'),
       effectType: 7,
       stringVal: bgId,
       stringValSub: bgId,
-      durationSec: 0.7,
+      durationSec,
       blocking: false,
     });
   };
@@ -613,6 +640,7 @@ function buildStoryFromSpec(spec) {
     else if (op.t === 'telop') addTelop(op.text, op.sec ?? 1.5);
     else if (op.t === 'move') {
       castUsed.set(op.who.characterId, op.who);
+      pendingGapSec = Math.max(pendingGapSec, layoutMoveRequiredSec);
       lines.push({
         kind: 'layout',
         id: id('mv'),
@@ -658,11 +686,10 @@ function buildStoryFromSpec(spec) {
   });
 
   const lint = lintStoryScript(story);
-  if (!lint.ok || lint.errorCount > 0) {
+  const lintErrorDetails = lint.diagnostics.filter((d) => d.severity === 'ERROR');
+  if (!allowLintFailure && (!lint.ok || lint.errorCount > 0)) {
     throw new Error(
-      `Story ${spec.slug} failed lint (${lint.errorCount} errors): ${JSON.stringify(
-        lint.diagnostics.filter((d) => d.severity === 'error'),
-      )}`,
+      `Story ${spec.slug} failed lint (${lint.errorCount} errors, ${lint.warnCount} warnings): ${JSON.stringify(lint.diagnostics)}`,
     );
   }
 
@@ -687,7 +714,16 @@ function buildStoryFromSpec(spec) {
     story,
     expectedStoryFrames: estStoryFrames,
     expectedDurationSec: Number(((estStoryFrames * 1000) / 60 / 1000).toFixed(4)),
-    lint: { ok: lint.ok, errorCount: lint.errorCount, warnCount: lint.warnCount },
+    lint: {
+      ok: lint.ok,
+      errorCount: lint.errorCount,
+      warnCount: lint.warnCount,
+      warningsSample: lint.diagnostics
+        .filter((d) => d.severity === 'WARN')
+        .slice(0, 6)
+        .map((d) => `${d.ruleId}: ${d.message}`),
+    },
+    lintErrorDetails,
     preflight: {
       bgCount: bgIds.size,
       bgmCount: bgmIds.size,
@@ -705,8 +741,8 @@ function estimateBeatFramesLocal(beat) {
       return sayDurationFrames(beat);
     case 'layout':
       if (!beat.blocking && (beat.delaySec ?? 0) === 0) return 0;
-      // All layout beats in this harness are non-blocking with delaySec 0 -> 0 frames.
-      return 0;
+      // Matches player.ts estimateBeatFrames layout branch (`LAYOUT_SETTLE_SEC = 0.28`).
+      return framesForSeconds(0.28 + (beat.delaySec ?? 0));
     case 'wait':
       return framesForSeconds(beat.durationSec);
     case 'effect':
@@ -767,7 +803,9 @@ const CASES = [
         { t: 'say', who: tomori, text: '今天排练室窗外的光线很安静。' },
         { t: 'say', who: tomori, text: '再把第一句歌词，慢慢唱一遍吧。' },
         { t: 'se', se: SES.tap },
-        { t: 'wait', sec: 0.6 },
+        { t: 'wait', sec: 0.8 },
+        { t: 'say', who: tomori, text: '把节拍器再调慢一点，跟呼吸对齐。' },
+        { t: 'wait', sec: 0.9 },
       ],
     },
   },
@@ -805,6 +843,22 @@ const CASES = [
           exprs: ['kime01', 'smile01'],
         },
         { t: 'wait', sec: 0.8 },
+        {
+          t: 'say',
+          who: kasumi,
+          text: '手指已经热起来了，接下来把副歌也连起来！',
+          motions: ['nod01'],
+          exprs: ['smile01'],
+        },
+        { t: 'se', se: SES.tap, volume: 0.7 },
+        {
+          t: 'say',
+          who: kasumi,
+          text: '这一次绝对不抢拍，跟着心跳稳稳地走下去。',
+          motions: ['gattsu01'],
+          exprs: ['kime01', 'smile02'],
+        },
+        { t: 'wait', sec: 1.2 },
       ],
     },
   },
@@ -869,6 +923,9 @@ const CASES = [
         },
         { t: 'se', se: SES.tap },
         { t: 'wait', sec: 0.7 },
+        { t: 'say', who: tomori, text: '那就再来一次，这次我从间奏开始数拍子。' },
+        { t: 'say', who: anon, text: '好耶！弹错的人要请大家喝奶茶哦！', exprs: ['smile02'] },
+        { t: 'wait', sec: 1.0 },
       ],
     },
   },
@@ -903,6 +960,7 @@ const CASES = [
         },
         { t: 'cam', command: 'Shake', sec: 0.5, extra: { shakeStrength: 0.35 } },
         { t: 'move', who: tae, from: 7, to: 5, speed: 1 },
+        { t: 'wait', sec: 0.6 },
         {
           t: 'say',
           who: tae,
@@ -1082,12 +1140,27 @@ const CASES = [
         { t: 'say', who: anon, text: '那就说定了，下一次也从这里开始。', exprs: ['smile01'] },
         { t: 'se', se: SES.tap },
         { t: 'wait', sec: 1.5 },
+        {
+          t: 'say',
+          who: tomori,
+          text: '走廊尽头的灯还亮着，像刚才没有落完的最后一个音符。',
+          motion: false,
+        },
+        { t: 'wait', sec: 2.4 },
+        {
+          t: 'say',
+          who: anon,
+          text: '那就把它收进今天的排练记录里，明天再接着往下写！',
+          exprs: ['smile02'],
+        },
+        { t: 'cam', command: 'Zoom', sec: 0.6, extra: { zoomMul: 1.12 } },
+        { t: 'wait', sec: 2.2 },
       ],
     },
   },
   {
     id: 'pair10',
-    label: '24fps alternating 3s static waits and active bursts',
+    label: '24fps ~20s alternating static waits and active bursts',
     fps: 24,
     spec: {
       slug: 'ab10statmix',
@@ -1126,6 +1199,16 @@ const CASES = [
           exprs: ['smile02'],
         },
         { t: 'wait', sec: 2.2 },
+        {
+          t: 'say',
+          who: tae,
+          text: '再停一会儿也没关系，旋律会在安静里自己往前走。',
+          motion: false,
+          exprs: ['tae_smile01', 'smile01'],
+        },
+        { t: 'wait', sec: 3.0 },
+        { t: 'say', who: kasumi, text: '嗯，那就这样慢慢地收尾吧。', motion: false },
+        { t: 'wait', sec: 2.4 },
       ],
     },
   },
@@ -1196,7 +1279,8 @@ const CASES = [
         { t: 'bgm', bgm: BGMS.normal },
         { t: 'say', who: tomori, text: '切回日常曲，看看毫秒差是不是零。' },
         { t: 'cam', command: 'Zoom', sec: 0.5, extra: { zoomMul: 1.15 } },
-        { t: 'wait', sec: 0.6 },
+        { t: 'say', who: anon, text: '桥接和截图两条路，画面也要一模一样！', exprs: ['smile01'] },
+        { t: 'wait', sec: 1.2 },
       ],
     },
   },
@@ -1499,6 +1583,46 @@ async function checkNoPartialResidue(stemFragment, cancelJobTmpRoot) {
 // Main runner
 // ---------------------------------------------------------------------------
 
+const CANCEL_BASE_SPEC = {
+  slug: 'abcancelbase',
+  bg: BGS.stage,
+  bgm: BGMS.normal,
+  ops: [
+    {
+      t: 'setup',
+      placements: [
+        [tomori, 3],
+        [anon, 7],
+        [kasumi, 1],
+        [tae, 5],
+      ],
+    },
+    ...Array.from({ length: 14 }, (_, i) => [
+      {
+        t: 'say',
+        who: i % 2 === 0 ? tomori : anon,
+        text: `取消测试第 ${i + 1} 段台词，保持足够的渲染时长用于中途取消验证。`,
+      },
+      { t: 'bgm', bgm: i % 3 === 0 ? BGMS.rain : BGMS.normal },
+      { t: 'wait', sec: 0.5 },
+    ]).flat(),
+  ],
+};
+
+const RECOVERY_SPEC = {
+  slug: 'abrecovery',
+  bg: BGS.roomA,
+  bgm: BGMS.normal,
+  ops: [
+    { t: 'setup', placements: [[tomori, 4]] },
+    { t: 'say', who: tomori, text: '取消之后的下一条任务，依然要完整导出。' },
+    { t: 'bgm', bgm: BGMS.comical },
+    { t: 'say', who: tomori, text: '连接与管道句柄都没有被污染。' },
+    { t: 'se', se: SES.tap },
+    { t: 'wait', sec: 0.5 },
+  ],
+};
+
 let exitCode = 0;
 const wantedCases = CASES.filter((c) =>
   ONLY === null ? true : [...ONLY].some((id) => c.id === id || c.id.startsWith(id)),
@@ -1509,7 +1633,65 @@ const log = (...a) => console.log(`[ab ${new Date().toISOString().slice(11, 19)}
 try {
   log(`temp root: ${root}`);
   log(`ffmpeg=${FFMPEG} ffprobe=${FFPROBE} napiSha256=${napiSha256.slice(0, 16)}...`);
+
+  // Preflight ALL story specs (every pair + cancel + recovery) BEFORE any browser runs.
+  const prebuiltByCaseId = new Map();
+  const preflightSpecsList = [
+    ...CASES.map((c) => [c.id, c.spec]),
+    ['cancelBase', CANCEL_BASE_SPEC],
+    ['recovery', RECOVERY_SPEC],
+  ];
+  const preflightSummaries = [];
+  const preflightFailures = [];
+  for (const [label, spec] of preflightSpecsList) {
+    const b = buildStoryFromSpec(spec, true);
+    if (CASES.some((c) => c.id === label)) prebuiltByCaseId.set(label, b);
+    if (b.lint.errorCount > 0 || !b.lint.ok) {
+      preflightFailures.push({
+        id: label,
+        slug: spec.slug,
+        errorCount: b.lint.errorCount,
+        errors: b.lintErrorDetails,
+      });
+    }
+    preflightSummaries.push({
+      id: label,
+      slug: spec.slug,
+      fps: CASES.find((c) => c.id === label)?.fps ?? null,
+      castSize: b.castSize,
+      expectedDurationSec: b.expectedDurationSec,
+      expectedStoryFrames: b.expectedStoryFrames,
+      lint: b.lint,
+      preflight: b.preflight,
+    });
+  }
+  summary.offlineCachePreflight = {
+    allStoriesSchemaAndLintPassed: preflightFailures.length === 0,
+    storyCount: preflightSummaries.length,
+    failureCount: preflightFailures.length,
+    failures: preflightFailures,
+    specs: preflightSummaries,
+  };
   await saveSummary();
+  if (preflightFailures.length > 0) {
+    if (PREFLIGHT_ONLY) {
+      console.log(JSON.stringify(summary.offlineCachePreflight, null, 2));
+      await fs.rm(root, { recursive: true, force: true });
+      process.exit(3);
+    }
+    throw new Error(
+      `Story preflight lint failures (${preflightFailures.length}): ${JSON.stringify(preflightFailures)}`,
+    );
+  }
+  log(
+    `preflight OK for ${preflightSummaries.length} story specs (schema + lint 0 ERROR + offline cache files)`,
+  );
+  if (PREFLIGHT_ONLY) {
+    await saveSummary();
+    console.log(JSON.stringify(summary.offlineCachePreflight, null, 2));
+    await fs.rm(root, { recursive: true, force: true });
+    process.exit(0);
+  }
 
   // Separate long-lived adapters so each keeps & reuses its own singleton Chromium browser.
   const cdpAdapter = await makeAdapter({ mode: 'cdp-jpeg' }, outRoot);
@@ -1518,7 +1700,7 @@ try {
 
   for (const c of wantedCases) {
     log(`=== ${c.id}: ${c.label} (fps=${c.fps}) ===`);
-    const built = buildStoryFromSpec(c.spec);
+    const built = prebuiltByCaseId.get(c.id) ?? buildStoryFromSpec(c.spec);
     // Unique jobIds share outRoot so context.outputDir always equals outputDir.
     const pairDirCdp = outRoot;
     const pairDirBrg = outRoot;
@@ -1716,8 +1898,30 @@ try {
               pairRecord.cdp.bgmSpanCount === pairRecord.bridge.bgmSpanCount,
           },
         };
+        // On strong-motion pair05 also measure a cdp-jpeg self-repeat control PSNR
+        // (a second independent cdp-jpeg export vs the first) to contextualize motion-frame PSNR.
+        if (c.id === 'pair05') {
+          const ctrlJobId = `${c.id}cdp2`;
+          const rCdp2 = await runOneJob(cdpAdapter, built.story, c.fps, ctrlJobId, outRoot);
+          if (rCdp2.resolved && rCdp2.finalExists) {
+            const ctrlPsnr = await measurePsnr(rCdp2.finalMp4, rCdp.finalMp4, nMin);
+            pairRecord.cdpSelfControl = {
+              jobId: ctrlJobId,
+              resolved: true,
+              frames: rCdp2.totalFrames,
+              psnrCdp2VsCdp1: ctrlPsnr,
+            };
+            if (!KEEP_MP4) await fs.rm(rCdp2.finalMp4, { force: true }).catch(() => undefined);
+            log(
+              `${c.id} control PSNR(cdp2 vs cdp1)=${ctrlPsnr.averageDb} dB (min=${ctrlPsnr.minDb})`,
+            );
+          } else {
+            pairRecord.cdpSelfControl = { resolved: false, error: rCdp2.error };
+          }
+        }
+
         log(
-          `${c.id}: frames cdp=${mCdp.video.nbReadFrames} brg=${mBrg.video.nbReadFrames} (diff=${frameDiff}) rate=${mBrg.video.rFrameRate} PSNR=${psnr.averageDb}dB volMax(cdp/brg)=${mCdp.volume.maxRaw}/${mBrg.volume.maxRaw} lagMs=${lagGlobal.lagMs} windows=${win1.lagMs}/${win2.lagMs}/${win3.lagMs} avDiff(brg)=${mBrg.avDurationDiffSec}s`,
+          `${c.id}: frames cdp=${mCdp.video.nbReadFrames} brg=${mBrg.video.nbReadFrames} (diff=${frameDiff}) rate=${mBrg.video.rFrameRate} PSNR=${psnr.averageDb}dB(min=${psnr.minDb}) volMax(cdp/brg)=${mCdp.volume.maxRaw}/${mBrg.volume.maxRaw} lagMs=${lagGlobal.lagMs} windows=${win1.lagMs}/${win2.lagMs}/${win3.lagMs} avDiff(brg)=${mBrg.avDurationDiffSec}s`,
         );
       } catch (err) {
         pairRecord.measureError = String(err?.stack ?? err);
@@ -1754,44 +1958,8 @@ try {
   // -------------------------------------------------------------------------
 
   if (!SKIP_CANCELS) {
-    const cancelStory = buildStoryFromSpec({
-      slug: 'abcancelbase',
-      bg: BGS.stage,
-      bgm: BGMS.normal,
-      ops: [
-        {
-          t: 'setup',
-          placements: [
-            [tomori, 3],
-            [anon, 7],
-            [kasumi, 1],
-            [tae, 5],
-          ],
-        },
-        ...Array.from({ length: 14 }, (_, i) => [
-          {
-            t: 'say',
-            who: i % 2 === 0 ? tomori : anon,
-            text: `取消测试第 ${i + 1} 段台词，保持足够的渲染时长用于中途取消验证。`,
-          },
-          { t: 'bgm', bgm: i % 3 === 0 ? BGMS.rain : BGMS.normal },
-          { t: 'wait', sec: 0.5 },
-        ]).flat(),
-      ],
-    });
-    const recoveryStory = buildStoryFromSpec({
-      slug: 'abrecovery',
-      bg: BGS.roomA,
-      bgm: BGMS.normal,
-      ops: [
-        { t: 'setup', placements: [[tomori, 4]] },
-        { t: 'say', who: tomori, text: '取消之后的下一条任务，依然要完整导出。' },
-        { t: 'bgm', bgm: BGMS.comical },
-        { t: 'say', who: tomori, text: '连接与管道句柄都没有被污染。' },
-        { t: 'se', se: SES.tap },
-        { t: 'wait', sec: 0.5 },
-      ],
-    });
+    const cancelStory = buildStoryFromSpec(CANCEL_BASE_SPEC);
+    const recoveryStory = buildStoryFromSpec(RECOVERY_SPEC);
 
     const scenarios = [
       {
@@ -2062,6 +2230,7 @@ try {
   summary.fatalError = String(err?.stack ?? err);
   summary.finishedAtIso = new Date().toISOString();
   await saveSummary().catch(() => undefined);
+  if (PREFLIGHT_ONLY) await fs.rm(root, { recursive: true, force: true }).catch(() => undefined);
   exitCode = 2;
 } finally {
   process.env.BANDORI_RENDER_PIPELINE = origPipelineEnv ?? 'cdp-jpeg';

@@ -46,26 +46,20 @@ import type { ExportAdapterContext, ExportBridgeAdapter } from '../main.js';
 import { AssetCache, BestdoriClient, loadCatalog } from '../assets/index.js';
 import { DirectChromiumBrowser } from '../pool/chromiumLauncher.js';
 import { TtsClient, type OneshotBangRegistry, type TtsVoiceProfile } from '../tts/index.js';
-import {
-  backendPixelFormat,
-  encoderArgs,
-  resolveFfmpeg,
-  vuiBsfForCodec,
-  type EncoderFamily,
-} from './ffmpeg.js';
+import { backendPixelFormat, encoderArgs, resolveFfmpeg, type EncoderFamily } from './ffmpeg.js';
 import {
   buildLipSyncTrackFromMono,
   type LipSyncTrackData,
 } from '../../renderer/live2d/lipSyncEnvelope.js';
 import { decodeWavToMonoSamples } from '../../common/wavDecode.js';
 import { createRustExporter, type RustExporter, type RustExporterMode } from './rustExporter.js';
-import { ALIMITER_SUFFIX, buildFallbackAmixFilterPart } from './audioMixPlan.js';
+import { ALIMITER_SUFFIX } from './audioMixPlan.js';
+import { mixExportAudio } from './audioMux.js';
 
 export { ALIMITER_SUFFIX };
 import { PARALLEL_SEGMENT_MIN_FRAMES, shouldUseParallelSegments } from './segmentCoordinator.js';
 
 const MAX_VIDEO_SECONDS = 900; // 15 min safety cap per single export job.
-const AMBIENT_SE_RE = /RAIN|WIND|WATERFALL|CROWD|AUDIENCE|CITY|TRAIN|CICADA|WAVE|NOISE/i;
 
 const STATIC_MIME: Readonly<Record<string, string>> = {
   '.html': 'text/html; charset=utf-8',
@@ -1925,255 +1919,33 @@ export async function createExportBridgeAdapter(
           }
         }
 
-        const ffInputs: string[] = ['-i', tempVideoPath];
-        const filterParts: string[] = [];
-        const mixLabels: string[] = [];
-        let inputIdx = 1;
-        let bgmTracks = 0;
-        let seTracks = 0;
-        let voiceTracks = 0;
-
-        for (let i = 0; i < bgmEvents.length; i += 1) {
-          const ev = bgmEvents[i];
-          if (ev === undefined || ev.id === null || isSilenceBgm(ev.id)) continue;
-          const filePath = bgmPaths.get(ev.id.toLowerCase());
-          if (filePath === undefined) continue;
-          const nextMs = bgmEvents[i + 1]?.ms ?? totalMs;
-          const durSec = Math.max(0.2, (nextMs - ev.ms) / 1000);
-          ffInputs.push('-stream_loop', '-1', '-i', filePath);
-          const lbl = `bgm_${i}`;
-          const vol = Math.max(0.05, Math.min(1, ev.volume)) * 0.38;
-          filterParts.push(
-            `[${inputIdx}:a]atrim=0:${durSec.toFixed(3)},asetpts=PTS-STARTPTS,aresample=48000,volume=${vol.toFixed(3)},afade=t=in:st=0:d=1.2,afade=t=out:st=${Math.max(0, durSec - 1.4).toFixed(3)}:d=1.4,adelay=${ev.ms}|${ev.ms}[${lbl}]`,
-          );
-          mixLabels.push(`[${lbl}]`);
-          inputIdx += 1;
-          bgmTracks += 1;
-        }
-
-        for (const beat of story.beats) {
-          const ms = beatStartMs.get(beat.id);
-          if (ms === undefined) continue;
-          if (beat.kind === 'sound' && beat.channel === 'se' && beat.seBundleName && beat.se) {
-            const p = sePaths.get(`${beat.seBundleName}:${beat.se}`);
-            if (p === undefined) continue;
-            const isAmb = AMBIENT_SE_RE.test(beat.se);
-            ffInputs.push('-i', p);
-            const lbl = `se_${inputIdx}`;
-            const seVol = (isAmb ? 0.16 : 0.48) * beat.volume;
-            const ambFx = isAmb ? ',lowpass=f=3200,afade=t=in:st=0:d=1.5' : '';
-            filterParts.push(
-              `[${inputIdx}:a]aresample=48000${ambFx},volume=${seVol.toFixed(3)},adelay=${ms}|${ms}[${lbl}]`,
-            );
-            mixLabels.push(`[${lbl}]`);
-            inputIdx += 1;
-            seTracks += 1;
-          } else if (beat.kind === 'say' && beat.inlineSound !== undefined) {
-            const p = sePaths.get(`${beat.inlineSound.seBundleName}:${beat.inlineSound.se}`);
-            if (p === undefined) continue;
-            const isAmb = AMBIENT_SE_RE.test(beat.inlineSound.se);
-            ffInputs.push('-i', p);
-            const lbl = `ise_${inputIdx}`;
-            const seVol = (isAmb ? 0.16 : 0.48) * beat.inlineSound.volume;
-            const ambFx = isAmb ? ',lowpass=f=3200,afade=t=in:st=0:d=1.5' : '';
-            filterParts.push(
-              `[${inputIdx}:a]aresample=48000${ambFx},volume=${seVol.toFixed(3)},adelay=${ms}|${ms}[${lbl}]`,
-            );
-            mixLabels.push(`[${lbl}]`);
-            inputIdx += 1;
-            seTracks += 1;
-          }
-        }
-
-        for (const [beatId, wav] of voiceWavs.entries()) {
-          const ms = beatStartMs.get(beatId);
-          if (ms === undefined) continue;
-          ffInputs.push('-i', wav.path);
-          const lbl = `v_${inputIdx}`;
-          filterParts.push(
-            `[${inputIdx}:a]aresample=48000,volume=${(1.05 * wav.volume).toFixed(3)},adelay=${ms}|${ms}[${lbl}]`,
-          );
-          mixLabels.push(`[${lbl}]`);
-          inputIdx += 1;
-          voiceTracks += 1;
-        }
-
-        let mixedByRust = false;
-        if (activeRust !== null && activeRust.available && mixLabels.length > 0) {
-          try {
-            const ensurePcmWav = async (
-              srcPath: string,
-              tag: string,
-              ambient = false,
-            ): Promise<string> => {
-              if (!ambient && srcPath.toLowerCase().endsWith('.wav')) return srcPath;
-              const wavTmp = path.join(jobTempDir, `pcm-${safeFileStem(tag)}.wav`);
-              tempFiles.push(wavTmp);
-              await runProcess(
-                ffmpegInfo.path,
-                [
-                  '-y',
-                  '-i',
-                  srcPath,
-                  ...(ambient ? ['-af', 'lowpass=f=3200,afade=t=in:st=0:d=1.5'] : []),
-                  '-ar',
-                  '48000',
-                  '-ac',
-                  '2',
-                  '-c:a',
-                  'pcm_s16le',
-                  wavTmp,
-                ],
-                signal,
-              );
-              return wavTmp;
-            };
-            const rustBgm: NonNullable<Parameters<typeof activeRust.mixWav>[0]['bgm']> = [];
-            for (let i = 0; i < bgmEvents.length; i += 1) {
-              const ev = bgmEvents[i];
-              if (ev === undefined || ev.id === null || isSilenceBgm(ev.id)) continue;
-              const fp = bgmPaths.get(ev.id.toLowerCase());
-              if (fp === undefined) continue;
-              const nextMs = bgmEvents[i + 1]?.ms ?? totalMs;
-              const durSec = Math.max(0.2, (nextMs - ev.ms) / 1000);
-              rustBgm.push({
-                path: await ensurePcmWav(fp, `bgm-${i}`),
-                startSec: ev.ms / 1000,
-                durationSec: durSec,
-                volume: Math.max(0.05, Math.min(1, ev.volume)) * 0.38,
-                fadeInSec: 1.2,
-                fadeOutSec: 1.4,
-                loop: true,
-              });
-            }
-            const rustSe: NonNullable<Parameters<typeof activeRust.mixWav>[0]['se']> = [];
-            let seSeq = 0;
-            for (const beat of story.beats) {
-              const ms = beatStartMs.get(beat.id);
-              if (ms === undefined) continue;
-              if (beat.kind === 'sound' && beat.channel === 'se' && beat.seBundleName && beat.se) {
-                const fp = sePaths.get(`${beat.seBundleName}:${beat.se}`);
-                if (fp === undefined) continue;
-                const isAmb = AMBIENT_SE_RE.test(beat.se);
-                rustSe.push({
-                  path: await ensurePcmWav(fp, `se-${seSeq++}`, isAmb),
-                  atSec: ms / 1000,
-                  volume: (isAmb ? 0.16 : 0.48) * beat.volume,
-                });
-              } else if (beat.kind === 'say' && beat.inlineSound !== undefined) {
-                const fp = sePaths.get(`${beat.inlineSound.seBundleName}:${beat.inlineSound.se}`);
-                if (fp === undefined) continue;
-                const isAmb = AMBIENT_SE_RE.test(beat.inlineSound.se);
-                rustSe.push({
-                  path: await ensurePcmWav(fp, `ise-${seSeq++}`, isAmb),
-                  atSec: ms / 1000,
-                  volume: (isAmb ? 0.16 : 0.48) * beat.inlineSound.volume,
-                });
-              }
-            }
-            const rustVoice: NonNullable<Parameters<typeof activeRust.mixWav>[0]['voice']> = [];
-            for (const [beatId, wav] of voiceWavs.entries()) {
-              const ms = beatStartMs.get(beatId);
-              if (ms === undefined) continue;
-              rustVoice.push({ path: wav.path, atSec: ms / 1000, volume: 1.05 * wav.volume });
-            }
-            const tempMixedWav = path.join(jobTempDir, 'rust-mix.wav');
-            tempFiles.push(tempMixedWav);
-            await activeRust.mixWav(
-              {
-                sampleRate: 48_000,
-                channels: 2,
-                totalFrames: frameCount,
-                fps: video.fps,
-                bgm: rustBgm,
-                se: rustSe,
-                voice: rustVoice,
-                outPath: tempMixedWav,
-              },
-              { signal },
-            );
-            throwIfAborted(signal);
-            await runProcess(
-              ffmpegInfo.path,
-              [
-                '-y',
-                '-i',
-                tempVideoPath,
-                '-i',
-                tempMixedWav,
-                '-map',
-                '0:v',
-                '-map',
-                '1:a',
-                '-c:v',
-                'copy',
-                '-bsf:v',
-                vuiBsfForCodec(codec),
-                '-c:a',
-                'aac',
-                '-ar',
-                '48000',
-                '-ac',
-                '2',
-                '-b:a',
-                '160k',
-                '-t',
-                totalSec.toFixed(3),
-                '-movflags',
-                '+faststart',
-                tempMuxPath,
-              ],
-              signal,
-            );
-            throwIfAborted(signal);
-            await moveFile(tempMuxPath, finalMp4Path);
-            mixedByRust = true;
-            phaseTimings['audioMixer'] = 1;
-          } catch (error) {
-            throwIfAborted(signal);
-            warn(
-              `Rust mixWav fallback to FFmpeg: ${error instanceof Error ? error.message : String(error)}`,
-              'rust_mix_fallback',
-            );
-          }
-        }
-
-        if (!mixedByRust && mixLabels.length > 0) {
-          filterParts.push(buildFallbackAmixFilterPart(mixLabels));
-          const muxArgs = [
-            '-y',
-            ...ffInputs,
-            '-filter_complex',
-            filterParts.join(';'),
-            '-map',
-            '0:v',
-            '-map',
-            '[aout]',
-            '-c:v',
-            'copy',
-            '-bsf:v',
-            vuiBsfForCodec(codec),
-            '-c:a',
-            'aac',
-            '-ar',
-            '48000',
-            '-ac',
-            '2',
-            '-b:a',
-            '160k',
-            '-t',
-            totalSec.toFixed(3),
-            '-movflags',
-            '+faststart',
-            tempMuxPath,
-          ];
-          await runProcess(ffmpegInfo.path, muxArgs, signal);
-          throwIfAborted(signal);
-          await moveFile(tempMuxPath, finalMp4Path);
-        } else if (!mixedByRust) {
-          throwIfAborted(signal);
-          await moveFile(tempVideoPath, finalMp4Path);
-        }
+        const audioMix = await mixExportAudio({
+          bgmEvents,
+          beats: story.beats,
+          beatStartMs,
+          bgmPaths,
+          sePaths,
+          voiceWavs,
+          totalMs,
+          totalSec,
+          fps: video.fps,
+          frameCount,
+          codec,
+          ffmpegPath: ffmpegInfo.path,
+          jobTempDir,
+          tempFiles,
+          ...(signal !== undefined ? { signal } : {}),
+          rustExporter: activeRust,
+          tempVideoPath,
+          tempMuxPath,
+          finalMp4Path,
+          warn: (message, code) => warn(message, code),
+          deps: {
+            runFfmpeg: (args, sig) => runProcess(ffmpegInfo.path, args, sig ?? signal),
+            moveFile: (src, dest) => moveFile(src, dest),
+          },
+        });
+        if (audioMix.mixedByRust) phaseTimings['audioMixer'] = 1;
         phaseTimings['muxMs'] = Date.now() - tMux;
 
         const diagnostics = {
@@ -2191,9 +1963,14 @@ export async function createExportBridgeAdapter(
           rustMode: mode,
           webglRenderer: initInfo.webglRenderer,
           cubism2Loaded: initInfo.cubism2Loaded,
-          bgmTracks,
-          seTracks,
-          voiceTracks,
+          bgmTracks: audioMix.bgmTracks,
+          seTracks: audioMix.seTracks,
+          voiceTracks: audioMix.voiceTracks,
+          audioMixerEngine: audioMix.audioMixerEngine,
+          bgmSpanCount: audioMix.bgmSpans.length,
+          rustMixRetried: audioMix.rustMixRetried,
+          rustMixFallbackReason: audioMix.rustMixFallbackReason,
+          rustMixFailedCues: audioMix.rustMixFailedCues,
           ttsOkLines: voiceWavs.size,
           ttsUnconfiguredVoiceLines,
           ttsUnconfiguredVoiceCharacterIds,

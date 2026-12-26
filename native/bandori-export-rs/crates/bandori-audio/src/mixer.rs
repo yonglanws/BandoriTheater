@@ -66,8 +66,11 @@ pub struct MixTrack {
     pub gain: f32,
     pub fade_in_samples: u32,
     pub fade_out_samples: u32,
-    /// When set, the clip repeats (or is trimmed) to fill this many samples.
+    /// When set, the track covers this many output samples (trimmed to span length).
     pub length_samples: Option<u64>,
+    /// Whether the source wraps around inside `length_samples` (loop) rather than
+    /// stopping at the clip end. Defaults to `true` for `length_samples` callers.
+    pub loop_wrap: bool,
 }
 
 impl MixTrack {
@@ -80,6 +83,7 @@ impl MixTrack {
             fade_in_samples: 0,
             fade_out_samples: 0,
             length_samples: None,
+            loop_wrap: true,
         }
     }
 }
@@ -190,7 +194,7 @@ fn mix_tracks_bus_unclamped(
             } else {
                 i * u64::from(clip_rate) / u64::from(sample_rate)
             };
-            let src_frame = if track.length_samples.is_some() {
+            let src_frame = if track.length_samples.is_some() && track.loop_wrap {
                 // Looping: wrap around the clip.
                 (src_frame % clip_frames as u64) as usize
             } else if src_frame >= clip_frames as u64 {
@@ -337,14 +341,25 @@ pub struct MixReport {
     #[serde(alias = "voice_tracks")]
     pub voice_tracks: usize,
     pub warnings: Vec<String>,
+    /// Source paths of cues that failed to decode/load and were skipped.
+    #[serde(default)]
+    pub failed_cues: Vec<String>,
+    /// Number of cues dropped because they could not be loaded.
+    #[serde(default, alias = "dropped_cue_count")]
+    pub dropped_cue_count: usize,
     pub bytes: usize,
 }
 
-fn load_clip(path: &str, warnings: &mut Vec<String>) -> Option<AudioClip> {
+fn load_clip(
+    path: &str,
+    warnings: &mut Vec<String>,
+    failed_cues: &mut Vec<String>,
+) -> Option<AudioClip> {
     match AudioClip::from_wav_file(path) {
         Ok(clip) => Some(clip),
         Err(error) => {
             warnings.push(format!("skipping {path}: {}", error.message()));
+            failed_cues.push(path.to_string());
             None
         }
     }
@@ -372,6 +387,7 @@ pub fn mix_audio_plan(plan: &MixAudioPlan, out_path: Option<&str>) -> Result<Mix
     let sample_rate = plan.sample_rate;
     let channels = plan.channels.max(1);
     let mut warnings: Vec<String> = Vec::new();
+    let mut failed_cues: Vec<String> = Vec::new();
 
     let mut bgm_tracks: Vec<MixTrack> = Vec::new();
     let mut se_tracks: Vec<MixTrack> = Vec::new();
@@ -387,7 +403,7 @@ pub fn mix_audio_plan(plan: &MixAudioPlan, out_path: Option<&str>) -> Result<Mix
     };
 
     for cue in &plan.bgm {
-        let Some(clip) = load_clip(&cue.path, &mut warnings) else {
+        let Some(clip) = load_clip(&cue.path, &mut warnings, &mut failed_cues) else {
             continue;
         };
         let start = to_samples(cue.start_sec);
@@ -396,22 +412,21 @@ pub fn mix_audio_plan(plan: &MixAudioPlan, out_path: Option<&str>) -> Result<Mix
         if length == 0 {
             length = clip_frames;
         }
-        let looping = cue.looped && length > clip_frames;
-        if !looping {
-            length = length.min(clip_frames.max(1));
-        }
         bgm_tracks.push(MixTrack {
             clip,
             start_sample: start,
             gain: cue.volume * ACF_BGM_GAIN,
             fade_in_samples: to_samples(f64::from(cue.fade_in_sec)) as u32,
             fade_out_samples: to_samples(f64::from(cue.fade_out_sec)) as u32,
-            length_samples: if looping { Some(length) } else { None },
+            // Always bound the span to `length`: loop_wrap decides whether a short
+            // source repeats to fill the span; a long source is trimmed to span end.
+            length_samples: if length > 0 { Some(length) } else { None },
+            loop_wrap: cue.looped,
         });
     }
 
     for cue in &plan.se {
-        let Some(clip) = load_clip(&cue.path, &mut warnings) else {
+        let Some(clip) = load_clip(&cue.path, &mut warnings, &mut failed_cues) else {
             continue;
         };
         se_tracks.push(MixTrack {
@@ -421,11 +436,12 @@ pub fn mix_audio_plan(plan: &MixAudioPlan, out_path: Option<&str>) -> Result<Mix
             fade_in_samples: 0,
             fade_out_samples: 0,
             length_samples: None,
+            loop_wrap: false,
         });
     }
 
     for cue in &plan.voice {
-        let Some(clip) = load_clip(&cue.path, &mut warnings) else {
+        let Some(clip) = load_clip(&cue.path, &mut warnings, &mut failed_cues) else {
             continue;
         };
         let start = to_samples(cue.at_sec);
@@ -438,6 +454,7 @@ pub fn mix_audio_plan(plan: &MixAudioPlan, out_path: Option<&str>) -> Result<Mix
             fade_in_samples: 0,
             fade_out_samples: 0,
             length_samples: None,
+            loop_wrap: false,
         });
     }
 
@@ -502,6 +519,8 @@ pub fn mix_audio_plan(plan: &MixAudioPlan, out_path: Option<&str>) -> Result<Mix
         se_tracks: se_tracks.len(),
         voice_tracks: voice_tracks.len(),
         warnings,
+        dropped_cue_count: failed_cues.len(),
+        failed_cues,
         bytes,
     })
 }
@@ -784,12 +803,16 @@ mod tests {
             se_tracks: 0,
             voice_tracks: 0,
             warnings: vec![],
+            failed_cues: vec![],
+            dropped_cue_count: 0,
             bytes: 1234,
         };
         let json = serde_json::to_string(&report).unwrap();
         assert!(json.contains("\"sampleRate\":48000"), "{json}");
         assert!(json.contains("\"durationSec\":0.1"), "{json}");
         assert!(json.contains("\"bgmTracks\":1"), "{json}");
+        assert!(json.contains("\"failedCues\":[]"), "{json}");
+        assert!(json.contains("\"droppedCueCount\":0"), "{json}");
     }
 
     #[test]
@@ -852,6 +875,120 @@ mod tests {
         // And soft limiter leaves rounded peaks without a run of identical +/-32767 flat-top samples.
         let full_scale_count = decoded.samples.iter().filter(|s| s.abs() >= 0.999).count();
         assert_eq!(full_scale_count, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mix_audio_plan_reports_failed_cues_and_dropped_count() {
+        let dir = temp_dir("failed-cues");
+        let good_path = dir.join("good.wav").to_string_lossy().to_string();
+        let bad_path = dir.join("corrupt.wav").to_string_lossy().to_string();
+        let missing_path = dir.join("missing.wav").to_string_lossy().to_string();
+        let out_path = dir.join("mix.wav").to_string_lossy().to_string();
+
+        write_wav_file(
+            &good_path,
+            WavSpec { sample_rate: 48_000, channels: 1 },
+            &vec![0.3f32; 4_800],
+        )
+        .unwrap();
+        std::fs::write(&bad_path, b"this is not a RIFF/WAVE file at all........").unwrap();
+
+        let plan = MixAudioPlan {
+            sample_rate: 48_000,
+            channels: 2,
+            total_frames: 30,
+            fps: 30,
+            bgm: vec![BgmCue {
+                path: good_path,
+                start_sec: 0.0,
+                duration_sec: 0.1,
+                volume: 1.0,
+                fade_in_sec: 0.0,
+                fade_out_sec: 0.0,
+                looped: false,
+            }],
+            se: vec![AudioCue { path: bad_path.clone(), at_sec: 0.0, volume: 1.0 }],
+            voice: vec![AudioCue { path: missing_path.clone(), at_sec: 0.0, volume: 1.0 }],
+            out_path,
+        };
+
+        let report = mix_audio_plan(&plan, None).unwrap();
+        assert_eq!(report.failed_cues.len(), 2, "{:?}", report.failed_cues);
+        assert_eq!(report.dropped_cue_count, 2);
+        assert!(report.failed_cues.contains(&bad_path));
+        assert!(report.failed_cues.contains(&missing_path));
+        assert_eq!(report.warnings.len(), 2);
+        assert_eq!(report.se_tracks, 0);
+        assert_eq!(report.voice_tracks, 0);
+        assert_eq!(report.bgm_tracks, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bgm_span_is_trimmed_to_duration_and_overlapping_spans_sum() {
+        let dir = temp_dir("span-trim");
+        let a_path = dir.join("a.wav").to_string_lossy().to_string();
+        let b_path = dir.join("b.wav").to_string_lossy().to_string();
+        let out_path = dir.join("mix.wav").to_string_lossy().to_string();
+        let sr = 48_000u32;
+
+        // 4-second constant-level sources (longer than the 1-second span).
+        write_wav_file(
+            &a_path,
+            WavSpec { sample_rate: sr, channels: 1 },
+            &vec![0.4f32; sr as usize * 4],
+        )
+        .unwrap();
+        write_wav_file(
+            &b_path,
+            WavSpec { sample_rate: sr, channels: 1 },
+            &vec![0.2f32; sr as usize * 4],
+        )
+        .unwrap();
+
+        let plan = MixAudioPlan {
+            sample_rate: sr,
+            channels: 1,
+            total_frames: 90, // 3 s at 30 fps
+            fps: 30,
+            bgm: vec![
+                BgmCue {
+                    path: a_path,
+                    start_sec: 0.0,
+                    duration_sec: 1.2, // overlaps B by 0.2 s
+                    volume: 1.0,
+                    fade_in_sec: 0.0,
+                    fade_out_sec: 0.0,
+                    looped: true,
+                },
+                BgmCue {
+                    path: b_path,
+                    start_sec: 1.0,
+                    duration_sec: 1.0, // ends at 2.0 s; after 2.0 s output must be silent
+                    volume: 1.0,
+                    fade_in_sec: 0.0,
+                    fade_out_sec: 0.0,
+                    looped: true,
+                },
+            ],
+            se: vec![],
+            voice: vec![],
+            out_path: out_path.clone(),
+        };
+        mix_audio_plan(&plan, None).unwrap();
+        let decoded = read_wav_file(&out_path).unwrap();
+        let sample_at = |t: f64| -> f32 { decoded.samples[(t * sr as f64) as usize] };
+        // Only A alone (0.5 s): ~0.4 * 0.75 = 0.30
+        assert!((sample_at(0.5) - 0.30).abs() < 0.01, "a alone={}", sample_at(0.5));
+        // Overlap (1.05 s): both summed -> ~0.30 + 0.15 = 0.45 (> either alone!)
+        assert!((sample_at(1.05) - 0.45).abs() < 0.01, "overlap={}", sample_at(1.05));
+        // Only B (1.5 s): ~0.15; span A trimmed at 1.2 s so A no longer plays.
+        assert!((sample_at(1.5) - 0.15).abs() < 0.01, "b alone={}", sample_at(1.5));
+        // After both spans end (2.5 s): silence (no 4 s clip overrun).
+        assert_eq!(sample_at(2.5), 0.0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

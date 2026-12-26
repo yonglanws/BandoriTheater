@@ -98,6 +98,24 @@ export interface MixAudioPlanRequest {
   outPath: string;
 }
 
+/** Result of `mix-wav` / `mixWavAsync` (`bandori-audio::MixReport` JSON). */
+export interface MixWavReport {
+  outPath: string;
+  sampleRate: number;
+  channels: number;
+  samples: number;
+  durationSec: number;
+  bgmTracks: number;
+  seTracks: number;
+  voiceTracks: number;
+  warnings: string[];
+  /** Source paths that failed WAV decode and were skipped by Rust mixer. */
+  failedCues?: string[];
+  /** Number of dropped cues; `> 0` means tracks are missing from the mix. */
+  droppedCueCount?: number;
+  bytes: number;
+}
+
 export interface LipSyncEnvelope {
   fps: number;
   /** Normalized RMS envelope in `[0, 1]`, one value per video frame. */

@@ -23,6 +23,7 @@ import type {
   LipSyncEnvelope,
   LipSyncTrackData,
   MixAudioPlanRequest,
+  MixWavReport,
   SegmentPlan,
   SegmentRange,
   VideoCodec,
@@ -55,18 +56,7 @@ export interface RustVersionInfo {
   crates: Record<string, string>;
 }
 
-export interface RustMixReport {
-  outPath: string;
-  sampleRate: number;
-  channels: number;
-  samples: number;
-  durationSec: number;
-  bgmTracks: number;
-  seTracks: number;
-  voiceTracks: number;
-  warnings: string[];
-  bytes: number;
-}
+export type RustMixReport = MixWavReport;
 
 export interface ConcatSegmentEntry {
   path: string;

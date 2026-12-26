@@ -308,6 +308,8 @@ describe('P1-10 BGM continuous spans and fallback ducking graph', () => {
     );
     expect(both).toContain('[voice_mix]');
     expect(both).toContain('[bgm_ducked]');
+    expect(both).toContain('apad');
+    expect(both).toContain('[voice_sc]');
     expect(both).toContain('alimiter=limit=0.891251:level=false');
     expect(both).not.toContain('limit=0.95');
 
@@ -318,6 +320,7 @@ describe('P1-10 BGM continuous spans and fallback ducking graph', () => {
     }).join(';');
     expect(bgmOnly).not.toContain('sidechaincompress');
     expect(bgmOnly).not.toContain('asplit');
+    expect(bgmOnly).not.toContain('apad');
     expect(bgmOnly).toContain('alimiter=limit=0.891251:level=false');
 
     const voiceOnly = buildFallbackAudioFilterParts({
@@ -327,6 +330,7 @@ describe('P1-10 BGM continuous spans and fallback ducking graph', () => {
     }).join(';');
     expect(voiceOnly).not.toContain('sidechaincompress');
     expect(voiceOnly).not.toContain('asplit');
+    expect(voiceOnly).not.toContain('apad');
   });
 
   it('real ffmpeg accepts BGM-only, voice-only, voice+BGM+SE filtergraphs (exit 0)', async () => {
@@ -968,5 +972,88 @@ describe('P1-10 real ffmpeg sidechain ducking measurement and fallback output', 
     const pcmPeak = maxAbs(decodeF32MonoFromMedia(pcmOut));
     expect(pcmPeak).toBeGreaterThan(0.05);
     expect(pcmPeak).toBeLessThanOrEqual(0.95); // pure PCM alimiter peak near -1 dBFS
+  });
+
+  it('ffmpeg fallback keeps BGM tail audible after last voice ends (sidechain apad, no early EOF)', async () => {
+    const dir = await makeTempDir('duck-tail');
+    const sr = 48_000;
+    const bgmWav = path.join(dir, 'bgm-tail.wav');
+    const voiceWav = path.join(dir, 'voice-short.wav');
+    writePcm16WavSync(bgmWav, sineBuf(6, 0.45, 180, sr), sr);
+    writePcm16WavSync(voiceWav, sineBuf(1.5, 0.9, 600, sr), sr);
+
+    const videoPath = path.join(dir, 'video-tail.mp4');
+    runFfmpegOk([
+      '-y',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-f',
+      'lavfi',
+      '-i',
+      'color=black:s=64x64:r=10:d=6',
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      videoPath,
+    ]);
+    const story = parseStoryScript({
+      format: 'bandori.story-script/1',
+      id: 'tail-fallback',
+      title: 't',
+      language: 'cn',
+      meta: { bandIds: [45], era: 'modern_s3', source: 'ai', allowEnsembleWide: false },
+      appearCharacters: [{ characterId: 36, costumeType: '036_casual', displayName: 'Tomori' }],
+      initial: { bgId: 'bg1', bgBundle: 'b', bgm: 'bgm1', bgmVolume: 1 },
+      beats: [
+        {
+          kind: 'say',
+          id: 'say1',
+          speakerId: 36,
+          displayName: 't',
+          body: 'hi',
+          lipSyncMode: 1,
+          motions: [],
+        },
+      ],
+    });
+    const finalMp4 = path.join(dir, 'final-tail.mp4');
+    const res = await mixExportAudio({
+      bgmEvents: [{ ms: 0, id: 'bgm1', volume: 1 }],
+      beats: story.beats,
+      beatStartMs: new Map([['say1', 500]]), // voice plays 0.5s..2.0s only
+      bgmPaths: new Map([['bgm1', bgmWav]]),
+      sePaths: new Map(),
+      voiceWavs: new Map([['say1', { path: voiceWav, durationSec: 1.5, volume: 1 }]]),
+      totalMs: 6000,
+      totalSec: 6,
+      fps: 10,
+      frameCount: 60,
+      codec: 'h264',
+      ffmpegPath: FFMPEG,
+      jobTempDir: dir,
+      tempFiles: [],
+      rustExporter: null, // force ffmpeg fallback path
+      tempVideoPath: videoPath,
+      tempMuxPath: path.join(dir, 'mux-tail.mp4'),
+      finalMp4Path: finalMp4,
+      warn: vi.fn(),
+      deps: {
+        runFfmpeg: (args, signal) => runProcess(FFMPEG, args, signal),
+        moveFile: async (src, dest) => fs.rename(src, dest),
+      },
+    });
+    expect(res.mixedByRust).toBe(false);
+    expect(res.audioMixerEngine).toBe('ffmpeg');
+    const outPcm = decodeF32MonoFromMedia(finalMp4); // interleaved stereo
+    const decodedSec = outPcm.length / (sr * 2);
+    // Before apad, sidechain EOF truncated audio at ~2.0s even though video/BGM run 6s.
+    expect(decodedSec).toBeGreaterThan(5.5);
+    expect(decodedSec).toBeLessThan(6.2);
+    const preVoiceRms = rmsInWindow(outPcm, sr, 0.05, 0.4);
+    const tailBgmRms = rmsInWindow(outPcm, sr, 3.0, 4.5); // after voice & 500ms release, before 1.2s fade-out
+    expect(tailBgmRms).toBeGreaterThan(0.05);
+    expect(tailBgmRms).toBeGreaterThan(preVoiceRms * 0.5);
   });
 });

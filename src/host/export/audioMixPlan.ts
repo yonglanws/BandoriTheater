@@ -185,10 +185,14 @@ function collapseBus(
 /**
  * Build fallback filter parts producing `[aout]`:
  * - Voice + BGM: voice bus is `asplit=2` into `[voice_mix]` (goes to mix) and
- *   `[voice_sc]` (sidechain key), BGM is ducked by `[bgm][voice_sc]sidechaincompress=...`
- *   into `[bgm_ducked]`, then mixed with `[voice_mix]` and SE labels.
+ *   `[voice_sc]` (sidechain key after `apad`), BGM is ducked by
+ *   `[bgm][voice_sc]sidechaincompress=...` into `[bgm_ducked]`, then mixed with
+ *   `[voice_mix]` and SE labels. `apad` is required on the sidechain key because
+ *   `sidechaincompress` propagates sidechain EOF to its output: without it, BGM
+ *   is cut off as soon as the last voice cue ends. With silence-padded key, the
+ *   ducking gain recovers to unity and `[bgm_ducked]` lasts as long as `[bgm]`.
  * - Only existing buses are referenced (BGM-only and voice-only graphs contain
- *   neither `asplit` nor `sidechaincompress` and never reference missing labels).
+ *   neither `asplit` nor `sidechaincompress`/`apad` and never reference missing labels).
  * - Tail always applies `amix=...:normalize=0` (when >1 input) and `alimiter=...level=false`.
  */
 export function buildFallbackAudioFilterParts(labels: FallbackAudioGraphLabels): string[] {
@@ -199,7 +203,8 @@ export function buildFallbackAudioFilterParts(labels: FallbackAudioGraphLabels):
 
   const finalTags: string[] = [];
   if (bgm.tag !== null && voice.tag !== null) {
-    parts.push(`${voice.tag}asplit=2[voice_mix][voice_sc]`);
+    parts.push(`${voice.tag}asplit=2[voice_mix][voice_sc_raw]`);
+    parts.push('[voice_sc_raw]apad[voice_sc]');
     parts.push(`${bgm.tag}[voice_sc]${SIDECOMPRESSOR_FILTER}[bgm_ducked]`);
     finalTags.push('[voice_mix]', '[bgm_ducked]');
   } else {

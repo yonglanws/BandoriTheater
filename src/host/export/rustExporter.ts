@@ -58,6 +58,33 @@ export interface RustVersionInfo {
 
 export type RustMixReport = MixWavReport;
 
+/** Native pipe-session NAPI subset used by the host bridge pipeline (`P1-19`). */
+export type NativePipeApi = Pick<
+  BandoriNativeAddon,
+  | 'openPipeSession'
+  | 'writePipeFrameAsync'
+  | 'repeatPipeFrameAsync'
+  | 'finishPipeSessionAsync'
+  | 'abortPipeSession'
+>;
+
+/** Minimal typed view of `bandori-pipe::PipeReport` JSON returned by finishPipeSessionAsync. */
+export interface NativePipeReport {
+  outPath: string;
+  width: number;
+  height: number;
+  fps: number;
+  format: string;
+  codec: string;
+  encoder: string;
+  crf: number;
+  dedup: boolean;
+  frames: number;
+  bytes: number;
+  durationSec: number;
+  aborted: boolean;
+}
+
 export interface ConcatSegmentEntry {
   path: string;
   frames: number;
@@ -574,6 +601,29 @@ export class RustExporter {
     if (this.cliPath !== null) info.cliPath = this.cliPath;
     if (this.napiPath !== null) info.napiPath = this.napiPath;
     return info;
+  }
+
+  /**
+   * Direct NAPI pipe-session methods (`openPipeSession` / async write / finish /
+   * abort) when the `.node` addon is loaded, else `null`. Always use
+   * `writePipeFrameAsync` (never sync blocking writes on the main thread).
+   */
+  pipeApi(): NativePipeApi | null {
+    const addon = this.addon;
+    if (addon === null) return null;
+    return {
+      openPipeSession: (optsJson: string): number => addon.openPipeSession(optsJson),
+      writePipeFrameAsync: (
+        handle: number,
+        frame: Uint8Array,
+        repeatCount?: number,
+      ): Promise<number> => addon.writePipeFrameAsync(handle, frame, repeatCount),
+      repeatPipeFrameAsync: (handle: number, count: number): Promise<number> =>
+        addon.repeatPipeFrameAsync(handle, count),
+      finishPipeSessionAsync: (handle: number): Promise<string> =>
+        addon.finishPipeSessionAsync(handle),
+      abortPipeSession: (handle: number): boolean => addon.abortPipeSession(handle),
+    };
   }
 
   /** `plan-segments` — GOP-aligned split of `[startFrame, endFrame)` into `jobs` slices. */

@@ -41,7 +41,7 @@ import {
   type ResolvedAssetMap,
 } from '../../common/bridgeProtocol.js';
 import type { StoryScript } from '../../common/storySchema.js';
-import { NATIVE_SET_TIMEOUT } from './nativeTimers.js';
+import { NATIVE_SET_TIMEOUT, nativeSleep } from './nativeTimers.js';
 
 export const BINARY_WS_HIGH_WATER_BYTES = BRIDGE_HIGH_WATER_BYTES;
 export const BINARY_WS_LOW_WATER_BYTES = BRIDGE_LOW_WATER_BYTES;
@@ -460,3 +460,196 @@ export function makeHeaderForKind(
 }
 
 export { BRIDGE_HEADER_BYTES, BRIDGE_RS_STREAM_PATH };
+
+// ---------------------------------------------------------------------------
+// WholeFrameWsSender (`P1-19`): 1 binary WS message = 1 full kind=2 frame
+// ---------------------------------------------------------------------------
+
+/** Async-capable frame sender accepted by `StoryPlayer`. */
+export interface AsyncFrameSender {
+  sendFrame(
+    payload: Uint8Array,
+    options?: { dedup?: boolean; chunkBytes?: number },
+  ): number | Promise<number>;
+  sendRepeat(count: number): number | Promise<number>;
+  flush?(): Promise<void>;
+  close?(): void;
+}
+
+export interface WholeFrameWsSenderOptions {
+  readonly streamId?: number;
+  /** Default `false`: sendRepeat(n) resends the last full frame n times (no kind=3 on wire). */
+  readonly enableRepeat?: boolean;
+  readonly highWaterBytes?: number;
+  readonly lowWaterBytes?: number;
+  readonly signal?: AbortSignal;
+  readonly sendTimeoutMs?: number;
+  readonly pollIntervalMs?: number;
+}
+
+/** Module-load-captured real monotonic clock (immune to page fake timers). */
+const NATIVE_NOW_MS: () => number =
+  typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now.bind(performance)
+    : Date.now.bind(Date);
+
+/**
+ * Sends every frame as a single binary WS message (`kind = 2` header + full
+ * payload, NEVER `kind = 4` chunks) with `bufferedAmount` high/low-water
+ * backpressure on real timers, `sendTimeoutMs` deadline, `AbortSignal` support,
+ * and immediate failure on socket close/error.
+ *
+ * Default `enableRepeat: false` expands `sendRepeat(n)` into `n` full-frame
+ * `kind = 2` sends so native frame count is exact with zero repeat-fold ambiguity.
+ * Call `await sendFrame` / `await sendRepeat` strictly sequentially (`player`
+ * awaits them), so packets are sent in exact FIFO order.
+ */
+export class WholeFrameWsSender implements AsyncFrameSender {
+  readonly streamId: number;
+  readonly enableRepeat: boolean;
+
+  private readonly socket: WebSocketLike;
+  private readonly highWater: number;
+  private readonly lowWater: number;
+  private readonly signal: AbortSignal | undefined;
+  private readonly sendTimeoutMs: number;
+  private readonly pollMs: number;
+  private lastFrameBytes: Uint8Array | null = null;
+  private socketError: Error | null = null;
+  private closed = false;
+  private sentWholeFrames = 0;
+  private repeatPackets = 0;
+
+  constructor(socket: WebSocketLike, options: WholeFrameWsSenderOptions = {}) {
+    const streamId = options.streamId ?? 1;
+    if (!Number.isInteger(streamId) || streamId < 0) {
+      throw new RangeError(`WholeFrameWsSender streamId must be >= 0 (got ${streamId})`);
+    }
+    this.streamId = streamId;
+    this.enableRepeat = options.enableRepeat === true;
+    this.socket = socket;
+    this.highWater = Math.max(64 * 1024, options.highWaterBytes ?? BRIDGE_HIGH_WATER_BYTES);
+    const low = options.lowWaterBytes ?? BRIDGE_LOW_WATER_BYTES;
+    this.lowWater = Math.max(0, Math.min(low, this.highWater - 1));
+    this.signal = options.signal;
+    this.sendTimeoutMs = Math.max(100, options.sendTimeoutMs ?? 30_000);
+    this.pollMs = Math.max(1, options.pollIntervalMs ?? 20);
+    socket.addEventListener('close', this.onSocketClose);
+    socket.addEventListener('error', this.onSocketError);
+  }
+
+  private readonly onSocketClose = (): void => {
+    if (!this.closed && this.socketError === null) {
+      this.socketError = new Error('WholeFrameWsSender: socket closed unexpectedly');
+    }
+  };
+
+  private readonly onSocketError = (): void => {
+    if (!this.closed) this.socketError = new Error('WholeFrameWsSender: socket error');
+  };
+
+  get stats(): { wholeFramesSent: number; repeatPacketsSent: number; enableRepeat: boolean } {
+    return {
+      wholeFramesSent: this.sentWholeFrames,
+      repeatPacketsSent: this.repeatPackets,
+      enableRepeat: this.enableRepeat,
+    };
+  }
+
+  private assertSendable(): void {
+    if (this.closed) {
+      throw this.socketError ?? new Error('WholeFrameWsSender: sender is closed');
+    }
+    if (this.signal?.aborted) {
+      throw this.signal.reason instanceof Error
+        ? this.signal.reason
+        : new Error('WholeFrameWsSender: aborted');
+    }
+    if (this.socketError !== null) throw this.socketError;
+    if (this.socket.readyState !== WS_OPEN) {
+      throw new Error(`WholeFrameWsSender: socket not open (readyState=${this.socket.readyState})`);
+    }
+  }
+
+  private async waitBelowWater(targetBytes: number, label: string): Promise<void> {
+    const deadline = NATIVE_NOW_MS() + this.sendTimeoutMs;
+    while (this.socket.bufferedAmount > targetBytes) {
+      this.assertSendable();
+      if (NATIVE_NOW_MS() >= deadline) {
+        throw new Error(
+          `WholeFrameWsSender: ${label} timed out after ${this.sendTimeoutMs} ms (bufferedAmount=${this.socket.bufferedAmount})`,
+        );
+      }
+      await nativeSleep(this.pollMs);
+    }
+    this.assertSendable();
+  }
+
+  private async emitWholeFrame(payload: Uint8Array): Promise<void> {
+    await this.waitBelowWater(this.highWater, 'backpressure');
+    const packet = encodePipeFramePacket(this.streamId, payload, false);
+    this.socket.send(packet);
+    this.sentWholeFrames += 1;
+    // Yield a real macrotask periodically so browser WS/TCP pump, CDP diagnostics
+    // and abort() calls are never starved by pure microtask loops on small frames.
+    if (this.sentWholeFrames % 8 === 0) await nativeSleep(0);
+  }
+
+  async sendFrame(
+    payload: Uint8Array,
+    _options: { dedup?: boolean; chunkBytes?: number } = {},
+  ): Promise<number> {
+    // `dedup` is decided by StoryPlayer's static signature before calling here;
+    // `chunkBytes` is intentionally ignored — always 1 full kind=2 packet.
+    this.assertSendable();
+    this.lastFrameBytes = new Uint8Array(payload);
+    await this.emitWholeFrame(this.lastFrameBytes);
+    return 1;
+  }
+
+  async sendRepeat(count: number): Promise<number> {
+    const n = Math.max(0, Math.floor(count));
+    if (n === 0) return 0;
+    this.assertSendable();
+    const last = this.lastFrameBytes;
+    if (last === null) {
+      throw new Error('WholeFrameWsSender: cannot send repeat before first frame');
+    }
+    if (!this.enableRepeat) {
+      for (let i = 0; i < n; i += 1) {
+        this.assertSendable();
+        await this.emitWholeFrame(last);
+      }
+      return n;
+    }
+    await this.waitBelowWater(this.highWater, 'backpressure');
+    const packet = encodeBridgePacket(makeRepeatFrameHeader(this.streamId, n));
+    this.socket.send(packet);
+    this.repeatPackets += 1;
+    return 1;
+  }
+
+  /** Drain browser pending send queue down to <= 64 KiB (bounded by sendTimeoutMs). */
+  async flush(): Promise<void> {
+    this.assertSendable();
+    const target = Math.min(this.lowWater, 64 * 1024);
+    await this.waitBelowWater(target, 'flush');
+    await nativeSleep(0);
+  }
+
+  /** Remove socket listeners and close the WebSocket gracefully. Idempotent. */
+  close(code = 1_000, reason = 'renderToEnd complete'): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.socket.removeEventListener('close', this.onSocketClose);
+    this.socket.removeEventListener('error', this.onSocketError);
+    try {
+      if (this.socket.readyState === WS_OPEN || this.socket.readyState === 0) {
+        this.socket.close(code, reason);
+      }
+    } catch {
+      // Ignore close errors on an already-torn-down socket.
+    }
+    this.lastFrameBytes = null;
+  }
+}

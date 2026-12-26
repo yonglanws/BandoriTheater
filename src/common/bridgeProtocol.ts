@@ -410,6 +410,19 @@ export interface ResolvedAssetMap {
   fonts?: { uiFontUrl?: string };
 }
 
+/** Optional per-job WebSocket whole-frame push config for `renderToEnd` (`P1-19`). */
+export interface BridgeWsJobOptions {
+  /** Full loopback ws:// URL including any token query string. */
+  url: string;
+  streamId?: number;
+  /** Default `false`: sendRepeat(n) resends last whole frame n times as kind=2. */
+  enableRepeat?: boolean;
+  /** Default `true`: close browser WS after flush when renderToEnd finishes. */
+  closeWhenDone?: boolean;
+  highWaterBytes?: number;
+  lowWaterBytes?: number;
+}
+
 export interface RenderJobPayload {
   jobId: string;
   outputPath: string;
@@ -424,6 +437,8 @@ export interface RenderJobPayload {
   segment?: { index: number; startFrame: number; endFrame: number };
   /** Force a keyframe every N video frames (frame 0 is always a keyframe). */
   keyframeIntervalFrames?: number;
+  /** When set, renderToEnd creates a WholeFrameWsSender to this URL for the job. */
+  bridgeWs?: BridgeWsJobOptions;
 }
 
 export interface RenderSummary {
@@ -435,6 +450,11 @@ export interface RenderSummary {
   elapsedMs: number;
   outputFile?: string;
   webglRenderer?: string;
+  /** Logical video frames emitted to the frame sender (rendered + repeated). */
+  framesSent?: number;
+  /** First-observed beatIndex timestamps at video frame boundaries (for host beatStartMs). */
+  beatTimings?: Array<{ beatIndex: number; storyMs: number; videoMs: number }>;
+  aborted?: boolean;
 }
 
 export interface RendererState {

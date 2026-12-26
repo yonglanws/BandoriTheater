@@ -50,11 +50,17 @@ import {
   framesForSeconds,
   storyFrameForVideoFrame,
   storyMillis,
-  storyStepsForVideoFrame,
   totalVideoFrames,
 } from '../common/timing.js';
 import { CameraController, type CameraFrame } from './camera/cameraController.js';
-import { BinaryFrameSender, RsStreamClient, type RenderDriver } from './capture/bridgeClient.js';
+import {
+  BinaryFrameSender,
+  RsStreamClient,
+  WholeFrameWsSender,
+  type AsyncFrameSender,
+  type RenderDriver,
+  type WebSocketLike,
+} from './capture/bridgeClient.js';
 import {
   isCubism2SdkLoaded,
   isCubism4SdkLoaded,
@@ -375,7 +381,7 @@ export class StoryPlayer implements RenderDriver {
   private converter: GpuYuv420Converter | null = null;
   private captureRT: RenderTexture | null = null;
   private rsStream: RsStreamClient | null = null;
-  private sender: BinaryFrameSender | null = null;
+  private sender: BinaryFrameSender | AsyncFrameSender | null = null;
 
   private videoFrame = 0;
   private totalVideoFrames = 0;
@@ -512,13 +518,70 @@ export class StoryPlayer implements RenderDriver {
   }
 
   /** Attach a binary frame sender (e.g. after host `open-pipe` allocates a stream). */
-  attachFrameSender(streamId: number, sender?: BinaryFrameSender): BinaryFrameSender {
+  attachFrameSender(
+    streamId: number,
+    sender?: BinaryFrameSender | AsyncFrameSender,
+  ): BinaryFrameSender | AsyncFrameSender {
     const target =
       sender ??
       this.rsStream?.createSender(streamId, { dedup: true }) ??
       new BinaryFrameSender(() => undefined, { streamId });
     this.sender = target;
     return target;
+  }
+
+  /** Open a native browser WebSocket for `bridgeWs` (open + error/close + timeout guarded). */
+  private connectBridgeSocket(url: string, timeoutMs = 15_000): Promise<WebSocketLike> {
+    const scope = globalThis as unknown as {
+      WebSocket?: new (url: string) => WebSocketLike;
+    };
+    const Ctor = scope.WebSocket;
+    if (Ctor === undefined) return Promise.reject(new Error('bridgeWs: WebSocket is unavailable'));
+    return new Promise<WebSocketLike>((resolve, reject) => {
+      const socket = new Ctor(url);
+      socket.binaryType = 'arraybuffer';
+      let settled = false;
+      const finish = (fn: () => void): void => {
+        if (settled) return;
+        settled = true;
+        clearInterval(pollTimer);
+        clearTimeout(timeoutTimer);
+        socket.removeEventListener('open', onOpen);
+        socket.removeEventListener('error', onError);
+        socket.removeEventListener('close', onClose);
+        fn();
+      };
+      const onOpen = (): void => {
+        finish(() => resolve(socket));
+      };
+      const onError = (): void => {
+        finish(() => reject(new Error(`bridgeWs: socket error connecting to ${url}`)));
+      };
+      const onClose = (): void => {
+        finish(() => reject(new Error('bridgeWs: socket closed before open')));
+      };
+      const timeoutTimer = setTimeout(() => {
+        try {
+          socket.close(1000, 'connect timeout');
+        } catch {
+          // ignore
+        }
+        finish(() => reject(new Error(`bridgeWs: connect timed out after ${timeoutMs} ms`)));
+      }, timeoutMs);
+      const pollTimer = setInterval(() => {
+        if (this.phase === 'aborted') {
+          try {
+            socket.close(1000, 'aborted');
+          } catch {
+            // ignore
+          }
+          finish(() => reject(new Error('bridgeWs: render aborted during socket connect')));
+        }
+      }, 50);
+      socket.addEventListener('open', onOpen);
+      socket.addEventListener('error', onError);
+      socket.addEventListener('close', onClose);
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -1799,7 +1862,7 @@ export class StoryPlayer implements RenderDriver {
     const signature = this.getStaticSceneSignature();
     if (!forceKeyframe && signature === this.lastSignature && this.lastFrameBytes !== null) {
       this.repeatedFrames += 1;
-      this.sender?.sendRepeat(1);
+      await this.sender?.sendRepeat(1);
       return { repeated: true, bytes: 0 };
     }
     const bytes = await this.convertFrame();
@@ -1808,7 +1871,7 @@ export class StoryPlayer implements RenderDriver {
     this.renderedFrames += 1;
     this.bytesSent += bytes.byteLength;
     if (this.sender !== null) {
-      this.sender.sendFrame(bytes, { dedup: true });
+      await this.sender.sendFrame(bytes, { dedup: true });
     }
     return { repeated: false, bytes: bytes.byteLength };
   }
@@ -1821,73 +1884,135 @@ export class StoryPlayer implements RenderDriver {
     this.totalVideoFrames = job.totalVideoFrames;
     this.phase = 'rendering';
 
+    const prevSender = this.sender;
+    let wsSender: WholeFrameWsSender | null = null;
+    let renderError: unknown;
+
     const startFrame = Math.max(0, job.segment?.startFrame ?? 0);
     const endFrame = Math.min(job.totalVideoFrames, job.segment?.endFrame ?? job.totalVideoFrames);
+    const storyBeatsLength = this.story?.beats.length ?? 0;
     const targetStoryFrame = storyFrameForVideoFrame(startFrame, job.fps);
-    while (this.clock.frameIndex < targetStoryFrame && !this.finished) {
-      const chunk = Math.min(60, targetStoryFrame - this.clock.frameIndex);
-      await this.stepFrames(chunk, { render: false });
-    }
 
     let rendered = 0;
     let repeated = 0;
     let totalBytes = 0;
-    const overlapConverter = this.converter;
-    if (overlapConverter !== null) {
-      // True PBO overlap streaming: enqueue each new frame into the PBO ring and
-      // harvest in strict FIFO order (`null` during warmup means still in flight,
-      // never a dropped/repeated frame). On abort or error discard in-flight slots
-      // without emitting buffered old frames as new ones.
-      let completed = false;
-      const sendOverlapBytes = (bytes: Uint8Array): void => {
-        this.lastFrameBytes = bytes;
-        this.renderedFrames += 1;
-        this.bytesSent += bytes.byteLength;
-        if (this.sender !== null) this.sender.sendFrame(bytes, { dedup: true });
-        rendered += 1;
-        totalBytes += bytes.byteLength;
-      };
-      try {
+    const beatTimings: Array<{ beatIndex: number; storyMs: number; videoMs: number }> = [];
+    let lastRecordedBi = -1;
+    const noteBeatTiming = (vf: number): void => {
+      const bi = this.beatIndex;
+      if (bi !== lastRecordedBi) {
+        lastRecordedBi = bi;
+        beatTimings.push({
+          beatIndex: bi,
+          storyMs: Math.round(this.clock.nowMs),
+          videoMs: Math.round((vf / job.fps) * 1000),
+        });
+      }
+    };
+
+    try {
+      if (job.bridgeWs !== undefined) {
+        const socket = await this.connectBridgeSocket(job.bridgeWs.url);
+        const streamId = job.bridgeWs.streamId ?? 1;
+        wsSender = new WholeFrameWsSender(socket, {
+          streamId,
+          enableRepeat: job.bridgeWs.enableRepeat ?? false,
+          ...(job.bridgeWs.highWaterBytes !== undefined
+            ? { highWaterBytes: job.bridgeWs.highWaterBytes }
+            : {}),
+          ...(job.bridgeWs.lowWaterBytes !== undefined
+            ? { lowWaterBytes: job.bridgeWs.lowWaterBytes }
+            : {}),
+        });
+        this.attachFrameSender(streamId, wsSender);
+      }
+
+      // Warmup fast-forward advances pure logic/visuals in <=60-step no-draw chunks
+      // (zero GPU screen draws during pre-roll).
+      while (this.clock.frameIndex < targetStoryFrame && !this.finished) {
+        const chunk = Math.min(60, targetStoryFrame - this.clock.frameIndex);
+        await this.stepFrames(chunk, { render: false });
+      }
+
+      // Step each video frame to the exact story frame at the START of video frame
+      // `vf` (`storyFrameForVideoFrame(vf)`), matching the CDP sequential loop's
+      // per-frame state so `bridge` and `cdp-jpeg` frames are temporally aligned.
+      // Emit current frame, then stop when the story beat index passes the last beat
+      // (same post-capture break as the sequential CDP path). Never loop forever on
+      // `maxVideoFrames` safety cap.
+      const overlapConverter = this.converter;
+      if (overlapConverter !== null) {
+        // True PBO overlap streaming: draw captureRT once per frame via
+        // getCaptureGlTexture() (`render:false` in stepFrames), enqueue into PBO ring
+        // and harvest in strict FIFO order. On abort discard in-flight slots.
+        let completed = false;
+        const sendOverlapBytes = async (bytes: Uint8Array): Promise<void> => {
+          if (this.sender !== null) await this.sender.sendFrame(bytes, { dedup: true });
+          this.lastFrameBytes = bytes;
+          this.renderedFrames += 1;
+          this.bytesSent += bytes.byteLength;
+          rendered += 1;
+          totalBytes += bytes.byteLength;
+        };
+        try {
+          for (let vf = startFrame; vf < endFrame; vf += 1) {
+            if (this.phase === 'aborted') break;
+            await this.prepareFrame(vf);
+            const targetStory = storyFrameForVideoFrame(vf, job.fps);
+            const steps = Math.max(0, targetStory - this.clock.frameIndex);
+            if (steps > 0) await this.stepFrames(steps, { render: false });
+            noteBeatTiming(vf);
+            const glTexture = this.getCaptureGlTexture();
+            if (glTexture === null) {
+              throw new Error('gpuYuv420: capture GL texture unavailable during overlap render');
+            }
+            const bytes = await overlapConverter.enqueueAsync(glTexture);
+            if (bytes !== null) await sendOverlapBytes(bytes);
+            if (this.beatIndex >= storyBeatsLength || this.finished) break;
+          }
+          if (this.phase === 'aborted') {
+            overlapConverter.discardPending();
+          } else {
+            const remaining = await overlapConverter.drainAll();
+            for (const bytes of remaining) await sendOverlapBytes(bytes);
+            completed = true;
+          }
+        } finally {
+          if (!completed) overlapConverter.discardPending();
+        }
+        if (this.phase !== 'aborted') this.phase = 'finished';
+      } else {
         for (let vf = startFrame; vf < endFrame; vf += 1) {
           if (this.phase === 'aborted') break;
           await this.prepareFrame(vf);
-          const steps = storyStepsForVideoFrame(vf, job.fps);
+          const targetStory = storyFrameForVideoFrame(vf, job.fps);
+          const steps = Math.max(0, targetStory - this.clock.frameIndex);
           if (steps > 0) await this.stepFrames(steps, { render: false });
-          const glTexture = this.getCaptureGlTexture();
-          if (glTexture === null) {
-            throw new Error('gpuYuv420: capture GL texture unavailable during overlap render');
-          }
-          const bytes = await overlapConverter.enqueueAsync(glTexture);
-          if (bytes !== null) sendOverlapBytes(bytes);
+          noteBeatTiming(vf);
+          const keyframe =
+            vf === startFrame ||
+            (job.keyframeIntervalFrames !== undefined &&
+              job.keyframeIntervalFrames > 0 &&
+              (vf - startFrame) % job.keyframeIntervalFrames === 0);
+          const result = await this.captureFrame(vf, keyframe);
+          if (result.repeated) repeated += 1;
+          else rendered += 1;
+          totalBytes += result.bytes;
+          if (this.beatIndex >= storyBeatsLength || this.finished) break;
         }
-        if (this.phase === 'aborted') {
-          overlapConverter.discardPending();
-        } else {
-          const remaining = await overlapConverter.drainAll();
-          for (const bytes of remaining) sendOverlapBytes(bytes);
-          completed = true;
+        if (this.phase !== 'aborted') this.phase = 'finished';
+      }
+    } catch (error) {
+      renderError = error;
+      throw error;
+    } finally {
+      if (wsSender !== null) {
+        if (renderError === undefined && this.phase !== 'aborted') {
+          await wsSender.flush().catch(() => undefined);
         }
-      } finally {
-        if (!completed) overlapConverter.discardPending();
+        if (job.bridgeWs?.closeWhenDone !== false) wsSender.close();
+        if (this.sender === wsSender) this.sender = prevSender;
       }
-      if (this.phase !== 'aborted') this.phase = 'finished';
-    } else {
-      for (let vf = startFrame; vf < endFrame; vf += 1) {
-        if (this.phase === 'aborted') break;
-        await this.prepareFrame(vf);
-        const steps = storyStepsForVideoFrame(vf, job.fps);
-        if (steps > 0) await this.stepFrames(steps, { render: false });
-        const keyframe =
-          vf === startFrame ||
-          (job.keyframeIntervalFrames !== undefined &&
-            job.keyframeIntervalFrames > 0 &&
-            (vf - startFrame) % job.keyframeIntervalFrames === 0);
-        const result = await this.captureFrame(vf, keyframe);
-        if (result.repeated) repeated += 1;
-        else rendered += 1;
-        totalBytes += result.bytes;
-      }
-      this.phase = 'finished';
     }
 
     const finishedAt =
@@ -1903,6 +2028,9 @@ export class StoryPlayer implements RenderDriver {
       elapsedMs: Math.max(0, Math.round(finishedAt - startedAt)),
       outputFile: job.outputPath,
       webglRenderer: this.webglRenderer,
+      framesSent: rendered + repeated,
+      beatTimings,
+      aborted: this.phase === 'aborted',
     };
   }
 

@@ -20,23 +20,26 @@
  *      into `output/<jobId>.mp4` and emits `<jobId>.diagnostics.json`.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream, promises as fs } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
-import { WebSocket } from 'ws';
+import { WebSocket, WebSocketServer, type RawData } from 'ws';
 
 import type { ExportRequest } from '../../common/apiSchema.js';
 import type { BandoriConfig, VideoConfig } from '../../common/configSchema.js';
 import type {
+  RenderJobPayload,
+  RenderSummary,
   ResolvedAssetMap,
   ResolvedAudioAsset,
   ResolvedBackgroundAsset,
   ResolvedCharacterAsset,
 } from '../../common/bridgeProtocol.js';
-import type { VideoCodec } from '../../common/rustTypes.js';
+import { BRIDGE_HEADER_BYTES, BridgeFrameKind } from '../../common/bridgeProtocol.js';
+import type { EncoderBackend, PipeSessionOptions, VideoCodec } from '../../common/rustTypes.js';
 import { isSilenceBgm, type SayBeat, type StoryScript } from '../../common/storySchema.js';
 import { getCharacterProfile } from '../../common/bandori/characters.js';
 import { baseSayDurationSec } from '../../common/sayTiming.js';
@@ -67,7 +70,13 @@ import {
   type LipSyncTrackData,
 } from '../../renderer/live2d/lipSyncEnvelope.js';
 import { decodeWavToMonoSamples } from '../../common/wavDecode.js';
-import { createRustExporter, type RustExporter, type RustExporterMode } from './rustExporter.js';
+import {
+  createRustExporter,
+  type NativePipeApi,
+  type NativePipeReport,
+  type RustExporter,
+  type RustExporterMode,
+} from './rustExporter.js';
 import { ALIMITER_SUFFIX } from './audioMixPlan.js';
 import { mixExportAudio } from './audioMux.js';
 
@@ -857,6 +866,10 @@ export interface ExportBridgeAdapterDeps {
   readonly ffmpegCommandTimeoutMs?: number;
   /** Injectable memory snapshot probe for the parallel segment memory guardrail (tests). */
   readonly memoryProbe?: () => MemoryGuardrailSnapshot;
+  /** Pipeline override for tests/A-B harness; default stays env or `'cdp-jpeg'`. */
+  readonly pipelineMode?: 'cdp-jpeg' | 'bridge';
+  /** Injectable NAPI pipe API (defaults to rustExporter.pipeApi() or direct NAPI load). */
+  readonly pipeApi?: NativePipeApi | null;
 }
 
 function resolveDefaultSdkUrl(config: BandoriConfig, cwd: string, cacheRoot: string): string {
@@ -869,6 +882,481 @@ function resolveDefaultFontUrl(config: BandoriConfig, cwd: string, cacheRoot: st
   const abs = path.resolve(cwd, config.render.fontPath);
   if (isPathInside(toPosixPath(cacheRoot), toPosixPath(abs))) return cacheUrlFor(cacheRoot, abs);
   return '/cache/fonts/JiangChengYuanTi_500W.ttf';
+}
+
+// ---------------------------------------------------------------------------
+// `P1-19` bridge video pipeline (loopback WS -> NAPI pipe session -> mixExportAudio)
+// ---------------------------------------------------------------------------
+
+/** Max WS frame message payload (32 MiB fits 4K I420 ~24.9 MiB comfortably). */
+export const BRIDGE_PIPE_WS_MAX_PAYLOAD_BYTES = 32 * 1024 * 1024;
+export const BRIDGE_PIPE_WS_PATH = '/pipe';
+
+/**
+ * Map adapter's probed `EncoderFamily` + `lowPower` probe result to native
+ * `PipeSessionOptions.encoder` (Rust `EncoderBackend` lowercase serde values).
+ * Rust pipe `family()` maps Intel->QSV and has no VAAPI variant, so VAAPI falls
+ * back to an explicit software pipe (`cpu`) rather than mislabeling as QSV.
+ */
+export function resolvePipeEncoderConfig(
+  family: EncoderFamily,
+  probedLowPower: boolean,
+): { encoder: EncoderBackend; lowPower: boolean; fallbackFrom?: string } {
+  switch (family) {
+    case 'software':
+      return { encoder: 'cpu', lowPower: false };
+    case 'nvenc':
+      return { encoder: 'nvidia', lowPower: false };
+    case 'qsv':
+      return { encoder: 'intel', lowPower: probedLowPower };
+    case 'amf':
+      return { encoder: 'amd', lowPower: false };
+    case 'videotoolbox':
+      return { encoder: 'videotoolbox', lowPower: false };
+    case 'vaapi':
+      return { encoder: 'cpu', lowPower: false, fallbackFrom: 'vaapi' };
+  }
+}
+
+async function boundedSettle(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      promise.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function waitWithTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    timer.unref?.();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
+
+export interface BridgeVideoPipelineOptions {
+  readonly jobId: string;
+  readonly cdp: PageCdpClient;
+  readonly pipeApi: NativePipeApi;
+  readonly video: VideoConfig;
+  readonly family: EncoderFamily;
+  readonly probedLowPower: boolean;
+  readonly ffmpegPath: string;
+  readonly pipeOutPath: string;
+  readonly maxVideoFrames: number;
+  readonly estimatedTotalFrames: number;
+  readonly pboRingSize: number;
+  readonly signal: AbortSignal;
+  readonly report: Parameters<ExportBridgeAdapter['execute']>[1]['report'];
+  readonly warn: (message: string, code?: string) => void;
+  readonly logger: ExportAdapterContext['logger'];
+  /** Test observability hook after loopback HTTP server starts listening. */
+  readonly onServerReady?: (server: ReturnType<typeof createServer>) => void;
+}
+
+export interface BridgeVideoPipelineResult {
+  readonly videoPath: string;
+  readonly frameCount: number;
+  readonly writtenFrames: number;
+  readonly expectedFrames: number;
+  readonly summary: RenderSummary;
+  readonly pipeReport: NativePipeReport;
+  readonly pipeOpts: PipeSessionOptions;
+}
+
+/**
+ * Run a single sequential `renderToEnd` stream in the page pushing whole `kind=2`
+ * frames over a dedicated, token-authenticated loopback WebSocket into one NAPI
+ * pipe session (`writePipeFrameAsync` serialized through a Promise chain).
+ *
+ * - Never uses parallel segments / multi-tab CDP / `.ffconcat` in bridge mode.
+ * - Waits for page `renderToEnd` result AND browser WS close (TCP-ordered after
+ *   all binary frames) AND write-chain drain before calling `finishPipeSessionAsync`
+ *   exactly once.
+ * - On abort/error/protocol failure never finishes/renames partial output into a
+ *   result: aborts pipe immediately and again after draining in-flight writes,
+ *   closes servers, removes `.partial.mp4` intermediates, and rethrows.
+ */
+export async function runBridgeVideoPipeline(
+  options: BridgeVideoPipelineOptions,
+): Promise<BridgeVideoPipelineResult> {
+  throwIfAborted(options.signal);
+
+  const enc = resolvePipeEncoderConfig(options.family, options.probedLowPower);
+  const pipeOpts: PipeSessionOptions = {
+    outPath: options.pipeOutPath,
+    width: options.video.width,
+    height: options.video.height,
+    fps: Math.floor(options.video.fps),
+    format: 'yuv420p', // matches player preferredPixelFormat='yuv420p' (I420) bytes
+    codec: options.video.codec,
+    encoder: enc.encoder,
+    crf: options.video.crf,
+    dedup: false, // sender-side full frames; never collapse frames behind our back
+    ffmpegPath: options.ffmpegPath,
+    vaapiDevice: options.video.vaapiDevice,
+    lowPower: enc.lowPower,
+  };
+
+  const token = randomBytes(16).toString('hex');
+  const httpServer = createServer();
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: BRIDGE_PIPE_WS_MAX_PAYLOAD_BYTES,
+  });
+  wss.on('error', () => undefined); // never let wss error go unhandled
+
+  let handle = -1;
+  let writtenFrames = 0;
+  let fatalError: Error | null = null;
+  let finishedOk = false;
+  let cleanupDone = false;
+  let clientSocket: WebSocket | null = null;
+  let clientCount = 0;
+  let acceptedClientSeen = false;
+  let processingChain: Promise<void> = Promise.resolve();
+  let finishStarted: Promise<string> | null = null;
+  let closeClientResolve!: (code: number) => void;
+  const clientClosedPromise = new Promise<number>((resolve) => {
+    closeClientResolve = resolve;
+  });
+  const getClientSocket = (): WebSocket | null => clientSocket;
+
+  const startFinishOnce = (): Promise<string> => {
+    if (finishStarted === null) {
+      finishStarted = options.pipeApi.finishPipeSessionAsync(handle);
+    }
+    return finishStarted;
+  };
+
+  const recordFatal = (err: unknown): void => {
+    if (finishedOk) return;
+    if (fatalError === null) {
+      fatalError = err instanceof Error ? err : new Error(String(err));
+    }
+    if (handle >= 0) {
+      try {
+        options.pipeApi.abortPipeSession(handle);
+      } catch {
+        // best-effort abort
+      }
+    }
+    const cs = getClientSocket();
+    if (cs !== null) {
+      try {
+        cs.terminate();
+      } catch {
+        // ignore socket terminate error
+      }
+    }
+  };
+
+  httpServer.on('error', (err) => {
+    recordFatal(err);
+  });
+  httpServer.on('upgrade', (req, socket, head) => {
+    let ok = false;
+    try {
+      const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+      ok =
+        u.pathname === BRIDGE_PIPE_WS_PATH &&
+        u.searchParams.get('token') === token &&
+        !acceptedClientSeen;
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      socket.destroy();
+      return;
+    }
+    acceptedClientSeen = true;
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  });
+
+  wss.on('connection', (socket: WebSocket) => {
+    clientCount += 1;
+    if (clientSocket !== null || clientCount > 1) {
+      try {
+        socket.close(1_008, 'single client only');
+      } catch {
+        socket.terminate();
+      }
+      return;
+    }
+    clientSocket = socket;
+
+    socket.on('message', (data: RawData, isBinary: boolean) => {
+      const buf = Buffer.isBuffer(data)
+        ? data
+        : Array.isArray(data)
+          ? Buffer.concat(data)
+          : Buffer.from(data);
+      processingChain = processingChain
+        .then(async () => {
+          if (finishedOk || fatalError !== null) return;
+          if (options.signal.aborted) throw abortReason(options.signal);
+          if (!isBinary) throw new Error('bridge pipe WS received unexpected text message');
+          if (buf.byteLength < BRIDGE_HEADER_BYTES) {
+            throw new Error(`bridge pipe packet too short (${buf.byteLength} bytes)`);
+          }
+          const kind = buf.readUInt8(4);
+          if (kind !== BridgeFrameKind.PipeFrame) {
+            // enableRepeat=false on wire: kind=3 (or chunk kind=4 / file kind=1) must never appear.
+            throw new Error(`bridge pipe received unexpected kind=${kind} (expected kind=2)`);
+          }
+          // Never convert u64 offset to JS Number for kind=2; payload is copied synchronously by NAPI.
+          const payload = buf.subarray(BRIDGE_HEADER_BYTES);
+          await options.pipeApi.writePipeFrameAsync(handle, payload);
+          writtenFrames += 1;
+        })
+        .catch((err: unknown) => {
+          recordFatal(err);
+        });
+    });
+    socket.on('error', (err: Error) => {
+      recordFatal(err);
+    });
+    socket.on('close', (code: number) => {
+      closeClientResolve(code);
+    });
+  });
+
+  // 1) Bind ephemeral loopback WS endpoint before spawning pipe ffmpeg.
+  await new Promise<void>((resolve, reject) => {
+    const onErr = (err: Error): void => {
+      httpServer.off('listening', onListening);
+      reject(err);
+    };
+    const onListening = (): void => {
+      httpServer.off('error', onErr);
+      resolve();
+    };
+    httpServer.once('error', onErr);
+    httpServer.once('listening', onListening);
+    httpServer.listen(0, '127.0.0.1');
+  });
+  options.onServerReady?.(httpServer);
+
+  const closeServers = async (): Promise<void> => {
+    try {
+      wss.close();
+    } catch {
+      // ignore
+    }
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = (): void => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(finish, 2_000);
+      timer.unref?.();
+      httpServer.once('close', finish);
+      try {
+        httpServer.close(() => finish());
+      } catch {
+        finish();
+      }
+      const closeAll = (httpServer as unknown as { closeAllConnections?: () => void })
+        .closeAllConnections;
+      if (typeof closeAll === 'function') {
+        try {
+          closeAll.call(httpServer);
+        } catch {
+          // ignore
+        }
+      }
+      if (!httpServer.listening) finish();
+    });
+  };
+
+  // Abort signal may have fired during listen.
+  if (options.signal.aborted) {
+    await closeServers();
+    throwIfAborted(options.signal);
+  }
+
+  const addr = httpServer.address();
+  const port = typeof addr === 'object' && addr !== null ? addr.port : 0;
+  const wsUrl = `ws://127.0.0.1:${port}${BRIDGE_PIPE_WS_PATH}?token=${token}`;
+
+  let progressTimer: NodeJS.Timeout | undefined;
+  const onOuterAbort = (): void => {
+    recordFatal(abortReason(options.signal));
+    void options.cdp
+      .eval('window.__BANDORI_THEATER__.abort("bridge-job-abort")', { timeoutMs: 2_000 })
+      .catch(() => undefined);
+  };
+
+  try {
+    handle = options.pipeApi.openPipeSession(JSON.stringify(pipeOpts));
+    options.signal.addEventListener('abort', onOuterAbort, { once: true });
+    if (options.signal.aborted) onOuterAbort();
+    throwIfAborted(options.signal);
+
+    const started = Date.now();
+    progressTimer = setInterval(() => {
+      if (finishedOk || fatalError !== null || options.signal.aborted) return;
+      void options.cdp
+        .eval<number>('window.__BANDORI_THEATER__.getState().videoFrame', { timeoutMs: 2_000 })
+        .then((vf) => {
+          if (finishedOk || typeof vf !== 'number') return;
+          options.report({
+            type: 'progress',
+            frame: vf,
+            totalFrames: options.estimatedTotalFrames,
+            progress: Math.min(0.95, vf / Math.max(1, options.estimatedTotalFrames)),
+            fps: Number(((vf / Math.max(1, Date.now() - started)) * 1000).toFixed(2)),
+          });
+        })
+        .catch(() => undefined);
+    }, 500);
+    progressTimer.unref?.();
+
+    const jobPayload: RenderJobPayload = {
+      jobId: options.jobId,
+      outputPath: pipeOpts.outPath,
+      width: pipeOpts.width,
+      height: pipeOpts.height,
+      fps: pipeOpts.fps,
+      crf: pipeOpts.crf ?? options.video.crf,
+      totalVideoFrames: options.maxVideoFrames,
+      pixelFormat: 'yuv420p',
+      pboRingSize: options.pboRingSize,
+      bridgeWs: {
+        url: wsUrl,
+        streamId: 1,
+        enableRepeat: false,
+        closeWhenDone: true,
+      },
+    };
+
+    const renderCdpTimeoutMs = Math.max(
+      600_000,
+      Math.min(4 * 60 * 60 * 1_000, options.maxVideoFrames * 200),
+    );
+    const summary = await options.cdp.eval<RenderSummary>(
+      `window.__BANDORI_THEATER__.renderToEnd(${JSON.stringify(jobPayload)})`,
+      { timeoutMs: renderCdpTimeoutMs, signal: options.signal },
+    );
+
+    if (summary.aborted === true) {
+      throw new Error('bridge renderToEnd reported aborted=true');
+    }
+    throwIfAborted(options.signal);
+
+    // Browser closes WS after flush; TCP ordering guarantees all binary frames
+    // were delivered to `message` handlers before the WS close handshake.
+    await waitWithTimeout(
+      clientClosedPromise,
+      15_000,
+      'bridge WS client did not close after renderToEnd completed',
+    );
+    await boundedSettle(processingChain, 30_000);
+    if (fatalError !== null) throw fatalError;
+    throwIfAborted(options.signal);
+
+    const expectedFrames = summary.framesSent ?? summary.renderedFrames + summary.repeatedFrames;
+    if (writtenFrames !== expectedFrames) {
+      options.warn(
+        `bridge pipe writtenFrames (${writtenFrames}) != render summary frames (${expectedFrames})`,
+        'bridge_frame_count_mismatch',
+      );
+    }
+
+    const reportJson = await startFinishOnce();
+    const pipeReport = JSON.parse(reportJson) as NativePipeReport;
+    if (
+      pipeReport === null ||
+      typeof pipeReport !== 'object' ||
+      typeof pipeReport.frames !== 'number' ||
+      !Number.isFinite(pipeReport.frames)
+    ) {
+      throw new Error(
+        `Invalid PipeReport JSON from finishPipeSessionAsync: ${String(reportJson).slice(0, 120)}`,
+      );
+    }
+    finishedOk = true;
+    return {
+      videoPath: pipeReport.outPath || options.pipeOutPath,
+      frameCount: pipeReport.frames,
+      writtenFrames,
+      expectedFrames,
+      summary,
+      pipeReport,
+      pipeOpts,
+    };
+  } finally {
+    if (progressTimer !== undefined) clearInterval(progressTimer);
+    options.signal.removeEventListener('abort', onOuterAbort);
+
+    if (!finishedOk && !cleanupDone) {
+      cleanupDone = true;
+      if (handle >= 0) {
+        try {
+          options.pipeApi.abortPipeSession(handle);
+        } catch {
+          // ignore
+        }
+      }
+      const cs = getClientSocket();
+      if (cs !== null) {
+        try {
+          cs.terminate();
+        } catch {
+          // ignore
+        }
+      }
+      await boundedSettle(processingChain, 5_000);
+      if (finishStarted !== null) {
+        await boundedSettle(finishStarted, 10_000);
+      }
+      if (handle >= 0) {
+        try {
+          options.pipeApi.abortPipeSession(handle);
+        } catch {
+          // ignore
+        }
+      }
+      await fs
+        .rm(`${options.pipeOutPath}.partial.mp4`, { force: true, maxRetries: 10, retryDelay: 200 })
+        .catch(() => undefined);
+      await fs
+        .rm(options.pipeOutPath, { force: true, maxRetries: 10, retryDelay: 200 })
+        .catch(() => undefined);
+      options.logger.warn(`[export] bridge pipe aborted/cleaned for job ${options.jobId}`);
+    }
+
+    const cs = getClientSocket();
+    if (cs !== null && cs.readyState === WebSocket.OPEN) {
+      try {
+        cs.close(1_000, 'bridge session closed');
+      } catch {
+        // ignore
+      }
+    }
+    await closeServers();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1026,6 +1514,20 @@ export async function createExportBridgeAdapter(
     return withBrowserLock(() => launchBrowserLocked(video));
   };
 
+  const resolveBridgePipeApi = (): NativePipeApi | null => {
+    if (deps.pipeApi !== undefined) return deps.pipeApi;
+    const fromRust = rustExporter?.pipeApi() ?? null;
+    if (fromRust !== null) return fromRust;
+    if (!config.export.useRustNapi) return null;
+    const dedicated = createRustExporter({
+      useRustExporter: true,
+      useRustNapi: true,
+      ...(config.export.rustNapiPath.trim() === '' ? {} : { napiPath: config.export.rustNapiPath }),
+      ...(config.export.rustCliPath.trim() === '' ? {} : { cliPath: config.export.rustCliPath }),
+    });
+    return dedicated.pipeApi();
+  };
+
   const sdkUrl = resolveDefaultSdkUrl(config, cwd, cacheRoot);
   const fontUrl = resolveDefaultFontUrl(config, cwd, cacheRoot);
 
@@ -1055,6 +1557,10 @@ export async function createExportBridgeAdapter(
     const warnings: string[] = [];
     const phaseTimings: Record<string, number> = {};
     const video = mergeVideoConfig(config.video, request.video);
+    // P1-19 grey-release switch: code default is strictly 'cdp-jpeg'.
+    const pipelineMode: 'cdp-jpeg' | 'bridge' =
+      deps.pipelineMode ??
+      (process.env.BANDORI_RENDER_PIPELINE === 'bridge' ? 'bridge' : 'cdp-jpeg');
     const ffmpegInfo = resolveFfmpeg({
       env:
         video.ffmpegPath.trim() === ''
@@ -1080,7 +1586,7 @@ export async function createExportBridgeAdapter(
     const finalMp4Path = path.join(outputDir, finalMp4Name);
     const diagName = `${stem}.diagnostics.json`;
     const diagPath = path.join(outputDir, diagName);
-    const tempVideoPath = path.join(jobTempDir, `${stem}-video.mp4`);
+    let tempVideoPath = path.join(jobTempDir, `${stem}-video.mp4`);
     const tempMuxPath = path.join(jobTempDir, `${stem}-mux.mp4`);
     const segDir = path.join(jobTempDir, 'segments');
     const tempFiles: string[] = [tempVideoPath, tempMuxPath];
@@ -1572,6 +2078,7 @@ export async function createExportBridgeAdapter(
         config.render.minFreeMemoryMb,
       );
       const useParallelSegs =
+        pipelineMode !== 'bridge' &&
         activeRust !== null &&
         activeRust.available &&
         shouldUseParallelSegments({
@@ -1947,7 +2454,53 @@ export async function createExportBridgeAdapter(
         }
       }
 
-      if ((phaseTimings['parallelSegments'] ?? 0) === 0) {
+      let bridgePipeDiag: Record<string, unknown> | null = null;
+      if (pipelineMode === 'bridge') {
+        const mainCdp = cdp;
+        if (mainCdp === null) {
+          throw new Error('Main render CDP session is unavailable for bridge pipeline');
+        }
+        const pipeNapi = resolveBridgePipeApi();
+        if (pipeNapi === null) {
+          throw new Error(
+            'BANDORI_RENDER_PIPELINE=bridge requires NAPI pipe API (bandori-export-napi.node); refusing silent fallback',
+          );
+        }
+        throwIfAborted(signal);
+        const pipeOutPath = path.join(jobTempDir, `${stem}-pipe-video.mp4`);
+        tempFiles.push(pipeOutPath);
+        const bridgeRes = await runBridgeVideoPipeline({
+          jobId,
+          cdp: mainCdp,
+          pipeApi: pipeNapi,
+          video,
+          family,
+          probedLowPower: encoderSelection.lowPower,
+          ffmpegPath: ffmpegInfo.path,
+          pipeOutPath,
+          maxVideoFrames,
+          estimatedTotalFrames,
+          pboRingSize: config.render.pboRingSize,
+          signal,
+          report,
+          warn,
+          logger,
+        });
+        frameCount = bridgeRes.frameCount;
+        tempVideoPath = bridgeRes.videoPath;
+        for (const t of bridgeRes.summary.beatTimings ?? []) {
+          recordBeatProgress(t.beatIndex, t.videoMs);
+        }
+        bridgePipeDiag = {
+          pipeFrames: bridgeRes.pipeReport.frames,
+          writtenFrames: bridgeRes.writtenFrames,
+          expectedFrames: bridgeRes.expectedFrames,
+          pipeEncoder: bridgeRes.pipeOpts.encoder,
+          pipeFormat: bridgeRes.pipeOpts.format,
+          pipeLowPower: bridgeRes.pipeOpts.lowPower ?? false,
+          renderSummaryMs: bridgeRes.summary.elapsedMs,
+        };
+      } else if ((phaseTimings['parallelSegments'] ?? 0) === 0) {
         const mainCdp = cdp;
         if (mainCdp === null) {
           throw new Error('Main render CDP session is unavailable');
@@ -2111,6 +2664,8 @@ export async function createExportBridgeAdapter(
         encoderLowPower: encoderSelection.lowPower,
         encoderFellBack: encoderSelection.fellBack,
         ffmpegSource: ffmpegInfo.source,
+        pipeline: pipelineMode,
+        ...(bridgePipeDiag !== null ? { bridgePipe: bridgePipeDiag } : {}),
         rustMode: mode,
         webglRenderer: initInfo.webglRenderer,
         cubism2Loaded: initInfo.cubism2Loaded,

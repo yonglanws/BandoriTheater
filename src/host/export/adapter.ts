@@ -215,26 +215,55 @@ interface PendingCdp {
   reject: (err: Error) => void;
 }
 
-class PageCdpClient {
+export type CdpWebSocketFactory = (wsUrl: string) => WebSocket;
+
+export interface CdpRequestOptions {
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+export const DEFAULT_CDP_TIMEOUT_MS = 30_000;
+export const INIT_CDP_TIMEOUT_MS = 120_000;
+const CDP_OPEN_TIMEOUT_MS = 30_000;
+const CDP_CLOSE_TIMEOUT_MS = 1_000;
+
+/**
+ * Minimal CDP WebSocket client for `Page.captureScreenshot` / `Runtime.evaluate`.
+ *
+ * A permanent `'error'` listener is attached in the constructor and NEVER
+ * removed by `open()` (Node `ws` throws `uncaughtException` on unhandled
+ * `'error'`). Every `send` has a bounded timeout plus optional `AbortSignal`
+ * support, and `close()` force-terminates after a short grace period.
+ */
+export class PageCdpClient {
   private readonly ws: WebSocket;
   private readonly pending = new Map<number, PendingCdp>();
   readonly pageErrors: string[] = [];
   private nextId = 0;
+  private wsError: Error | null = null;
+  private closed = false;
+  private closeTimer: NodeJS.Timeout | null = null;
+  private readonly onWsError: (err: Error) => void;
+  private readonly onWsClose: () => void;
 
-  constructor(wsUrl: string) {
-    this.ws = new WebSocket(wsUrl);
+  constructor(wsUrl: string, socketFactory?: CdpWebSocketFactory) {
+    this.ws = socketFactory ? socketFactory(wsUrl) : new WebSocket(wsUrl);
     this.ws.on('message', (data) => {
-      const msg = JSON.parse(data.toString()) as {
+      let msg: {
         id?: number;
         result?: Record<string, unknown>;
         error?: { message?: string };
         method?: string;
         params?: { exceptionDetails?: { text?: string; exception?: { description?: string } } };
       };
+      try {
+        msg = JSON.parse(data.toString()) as typeof msg;
+      } catch {
+        return;
+      }
       if (typeof msg.id === 'number') {
         const entry = this.pending.get(msg.id);
         if (entry !== undefined) {
-          this.pending.delete(msg.id);
           if (msg.error !== undefined) {
             entry.reject(new Error(msg.error.message ?? JSON.stringify(msg.error)));
           } else {
@@ -246,49 +275,164 @@ class PageCdpClient {
         this.pageErrors.push(ex?.exception?.description ?? ex?.text ?? 'Unknown page exception');
       }
     });
-    this.ws.on('close', () => {
-      for (const entry of this.pending.values()) {
-        entry.reject(new Error('CDP WebSocket closed'));
+    this.onWsError = (err: Error) => {
+      this.wsError = err instanceof Error ? err : new Error(String(err));
+      this.closed = true;
+      this.rejectPending(this.wsError);
+    };
+    this.ws.on('error', this.onWsError);
+    this.onWsClose = () => {
+      this.closed = true;
+      if (this.closeTimer !== null) {
+        clearTimeout(this.closeTimer);
+        this.closeTimer = null;
       }
-      this.pending.clear();
-    });
+      this.rejectPending(this.wsError ?? new Error('CDP WebSocket closed'));
+    };
+    this.ws.on('close', this.onWsClose);
   }
 
-  async open(): Promise<void> {
+  private rejectPending(err: Error): void {
+    const entries = Array.from(this.pending.values());
+    this.pending.clear();
+    for (const entry of entries) entry.reject(err);
+  }
+
+  private closedError(): Error {
+    return this.wsError ?? new Error('CDP WebSocket closed');
+  }
+
+  async open(options: CdpRequestOptions = {}): Promise<void> {
+    if (this.closed || this.wsError !== null) throw this.closedError();
+    if (options.signal?.aborted) throw abortReason(options.signal);
     if (this.ws.readyState === WebSocket.OPEN) return;
+    const timeoutMs = options.timeoutMs ?? CDP_OPEN_TIMEOUT_MS;
     await new Promise<void>((resolve, reject) => {
-      const onOpen = (): void => {
-        this.ws.off('error', onError);
-        resolve();
-      };
-      const onError = (err: Error): void => {
+      let settled = false;
+      const cleanup = (): void => {
+        clearTimeout(timer);
         this.ws.off('open', onOpen);
-        reject(err);
+        this.ws.off('error', onOpenError);
+        this.ws.off('close', onBeforeOpenClose);
+        options.signal?.removeEventListener('abort', onAbort);
       };
+      const finish = (fn: () => void): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        fn();
+      };
+      const onOpen = (): void => {
+        if (this.closed || this.wsError !== null) {
+          finish(() => reject(this.closedError()));
+          return;
+        }
+        finish(() => resolve());
+      };
+      const onOpenError = (err: Error): void => {
+        finish(() => reject(err instanceof Error ? err : new Error(String(err))));
+      };
+      const onBeforeOpenClose = (): void => {
+        finish(() => reject(this.closedError()));
+      };
+      const onAbort = (): void => {
+        finish(() => reject(abortReason(options.signal)));
+      };
+      const timer = setTimeout(() => {
+        finish(() => {
+          this.close();
+          reject(new Error(`CDP WebSocket open timed out after ${timeoutMs} ms`));
+        });
+      }, timeoutMs);
       this.ws.once('open', onOpen);
-      this.ws.once('error', onError);
+      this.ws.once('error', onOpenError);
+      this.ws.once('close', onBeforeOpenClose);
+      options.signal?.addEventListener('abort', onAbort, { once: true });
+      if (options.signal?.aborted) onAbort();
     });
   }
 
-  send(method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  send(
+    method: string,
+    params: Record<string, unknown> = {},
+    options: CdpRequestOptions = {},
+  ): Promise<Record<string, unknown>> {
+    if (this.closed || this.wsError !== null) return Promise.reject(this.closedError());
+    if (options.signal?.aborted) return Promise.reject(abortReason(options.signal));
+    const timeoutMs = options.timeoutMs ?? DEFAULT_CDP_TIMEOUT_MS;
     const id = ++this.nextId;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }), (err) => {
-        if (err) {
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      let settled = false;
+      const cleanup = (): void => {
+        if (timer !== undefined) clearTimeout(timer);
+        options.signal?.removeEventListener('abort', onAbort);
+      };
+      const onAbort = (): void => {
+        if (settled) return;
+        const entry = this.pending.get(id);
+        this.pending.delete(id);
+        entry?.reject(abortReason(options.signal));
+      };
+      const timer =
+        timeoutMs > 0
+          ? setTimeout(() => {
+              if (settled) return;
+              const entry = this.pending.get(id);
+              this.pending.delete(id);
+              entry?.reject(
+                new Error(`CDP ${method} timed out after ${Math.max(1, timeoutMs)} ms`),
+              );
+              // A page that never answered CDP is wedged: close the socket so
+              // every other in-flight command fails fast too.
+              this.close();
+            }, timeoutMs)
+          : undefined;
+      const entry: PendingCdp = {
+        resolve: (value) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          this.pending.delete(id);
+          resolve(value);
+        },
+        reject: (err) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
           this.pending.delete(id);
           reject(err);
-        }
-      });
+        },
+      };
+      this.pending.set(id, entry);
+      options.signal?.addEventListener('abort', onAbort, { once: true });
+      if (options.signal?.aborted) {
+        onAbort();
+        return;
+      }
+      try {
+        this.ws.send(JSON.stringify({ id, method, params }), (err) => {
+          if (err) {
+            const current = this.pending.get(id);
+            current?.reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        });
+      } catch (error) {
+        const current = this.pending.get(id);
+        current?.reject(error instanceof Error ? error : new Error(String(error)));
+      }
     });
   }
 
-  async eval<T>(expression: string): Promise<T> {
-    const res = await this.send('Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    });
+  async eval<T>(expression: string, options: CdpRequestOptions = {}): Promise<T> {
+    const res = await this.send(
+      'Runtime.evaluate',
+      {
+        expression,
+        awaitPromise: true,
+        returnByValue: true,
+      },
+      options,
+    );
     const ex = res['exceptionDetails'] as
       { text?: string; exception?: { description?: string } } | undefined;
     if (ex !== undefined) {
@@ -299,10 +443,25 @@ class PageCdpClient {
   }
 
   close(): void {
+    this.closed = true;
+    this.rejectPending(this.closedError());
     try {
-      this.ws.close();
+      if (this.ws.readyState !== WebSocket.CLOSED) {
+        this.ws.close();
+      }
     } catch {
       // ignore close errors
+    }
+    if (this.ws.readyState !== WebSocket.CLOSED && this.closeTimer === null) {
+      this.closeTimer = setTimeout(() => {
+        this.closeTimer = null;
+        try {
+          this.ws.terminate();
+        } catch {
+          // ignore terminate errors
+        }
+      }, CDP_CLOSE_TIMEOUT_MS);
+      this.closeTimer.unref?.();
     }
   }
 }

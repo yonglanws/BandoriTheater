@@ -1,7 +1,10 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { EventEmitter, getEventListeners } from 'node:events';
 import { promises as fs } from 'node:fs';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import type { WebSocket } from 'ws';
 
 import { parseStoryScript, type SayBeat, type StoryScript } from '../../src/common/storySchema.js';
 import {
@@ -15,6 +18,7 @@ import {
 import { storyMillis } from '../../src/common/timing.js';
 import type { SegmentPlan } from '../../src/common/rustTypes.js';
 import {
+  PageCdpClient,
   computeRenderableSegments,
   runProcess,
   sanitizedSubprocessEnv,
@@ -790,5 +794,224 @@ describe('SegmentCoordinator external cancellation gates', () => {
       }),
     ).rejects.toThrow('external-cancel');
     expect(renderCalls).toBeGreaterThan(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// PageCdpClient permanent error listener, send timeout/cancel, and ffExit catch
+// ---------------------------------------------------------------------------
+
+class FakeCdpWs extends EventEmitter {
+  readyState = 0;
+  sent: string[] = [];
+  closeCalls = 0;
+  terminateCalls = 0;
+  autoCloseOnClose = true;
+
+  send(data: string, cb?: (err?: Error) => void): void {
+    this.sent.push(data);
+    cb?.();
+  }
+
+  close(): void {
+    this.closeCalls += 1;
+    if (this.autoCloseOnClose) {
+      this.readyState = 3;
+      this.emit('close');
+    } else {
+      this.readyState = 2;
+    }
+  }
+
+  terminate(): void {
+    this.terminateCalls += 1;
+    this.readyState = 3;
+    this.emit('close');
+  }
+}
+
+describe('PageCdpClient hardening (P0-2 and P0-4 CDP timeout/abort)', () => {
+  function makeClient(fake: FakeCdpWs): PageCdpClient {
+    return new PageCdpClient('ws://127.0.0.1:1/fake', () => fake as unknown as WebSocket);
+  }
+
+  function pendingSize(client: PageCdpClient): number {
+    return (client as unknown as { pending: Map<number, unknown> }).pending.size;
+  }
+
+  it('open() never removes the permanent error listener and later ws error rejects all pending cleanly', async () => {
+    const fake = new FakeCdpWs();
+    const client = makeClient(fake);
+    const uncaught: unknown[] = [];
+    const unhandled: unknown[] = [];
+    const onUc = (err: unknown): void => {
+      uncaught.push(err);
+    };
+    const onUh = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('uncaughtException', onUc);
+    process.on('unhandledRejection', onUh);
+    try {
+      const openP = client.open();
+      fake.readyState = 1;
+      fake.emit('open');
+      await openP;
+      expect(fake.listenerCount('error')).toBeGreaterThanOrEqual(1);
+
+      const p1 = client.send('Page.captureScreenshot');
+      const p2 = client.send('Runtime.evaluate');
+      const p3 = client.eval('1+1');
+      const settledP = Promise.allSettled([p1, p2, p3]);
+
+      const hadListener = fake.emit('error', new Error('ECONNRESET boom'));
+      expect(hadListener).toBe(true);
+
+      const settled = await settledP;
+      expect(settled).toHaveLength(3);
+      for (const r of settled) {
+        expect(r.status).toBe('rejected');
+        if (r.status === 'rejected') {
+          expect((r.reason as Error).message).toContain('ECONNRESET boom');
+        }
+      }
+      expect(pendingSize(client)).toBe(0);
+      await expect(client.send('Runtime.enable')).rejects.toThrow(/ECONNRESET boom/);
+
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+      expect(uncaught).toEqual([]);
+      expect(unhandled).toEqual([]);
+    } finally {
+      client.close();
+      process.off('uncaughtException', onUc);
+      process.off('unhandledRejection', onUh);
+    }
+  });
+
+  it('open() rejects if the socket errors before opening without leaking listeners', async () => {
+    const fake = new FakeCdpWs();
+    const client = makeClient(fake);
+    const openP = client.open();
+    fake.emit('error', new Error('handshake refused'));
+    await expect(openP).rejects.toThrow(/handshake refused/);
+    client.close();
+  });
+
+  it('send rejects on timeoutMs with pending cleared and on signal abort / pre-abort', async () => {
+    const fake = new FakeCdpWs();
+    fake.readyState = 1;
+    const client = makeClient(fake);
+    await client.open();
+
+    await expect(client.send('Runtime.evaluate', {}, { timeoutMs: 30 })).rejects.toThrow(
+      /Runtime\.evaluate timed out after 30 ms/,
+    );
+    expect(pendingSize(client)).toBe(0);
+    expect(fake.closeCalls).toBeGreaterThanOrEqual(1);
+
+    const fake2 = new FakeCdpWs();
+    fake2.readyState = 1;
+    const client2 = makeClient(fake2);
+    await client2.open();
+    const controller = new AbortController();
+    const pending = client2.send(
+      'Page.captureScreenshot',
+      {},
+      { signal: controller.signal, timeoutMs: 10_000 },
+    );
+    expect(pendingSize(client2)).toBe(1);
+    controller.abort(new Error('cancelled-mid-call'));
+    await expect(pending).rejects.toThrow('cancelled-mid-call');
+    expect(pendingSize(client2)).toBe(0);
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0);
+
+    const pre = new AbortController();
+    pre.abort(new Error('pre-aborted'));
+    const sentBefore = fake2.sent.length;
+    await expect(
+      client2.send('Page.captureScreenshot', {}, { signal: pre.signal }),
+    ).rejects.toThrow('pre-aborted');
+    expect(fake2.sent.length).toBe(sentBefore);
+    client2.close();
+  });
+
+  it('close() force-terminates a wedged socket after the close grace timer', () => {
+    vi.useFakeTimers();
+    try {
+      const fake = new FakeCdpWs();
+      fake.readyState = 1;
+      fake.autoCloseOnClose = false;
+      const client = makeClient(fake);
+      client.close();
+      expect(fake.closeCalls).toBe(1);
+      expect(fake.terminateCalls).toBe(0);
+      vi.advanceTimersByTime(1_200);
+      expect(fake.terminateCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('runProcess removes its abort listener on both clean exit and mid-run abort', async () => {
+    const clean = new AbortController();
+    await runProcess(process.execPath, ['-e', 'process.exit(0)'], clean.signal);
+    expect(getEventListeners(clean.signal, 'abort')).toHaveLength(0);
+
+    const aborted = new AbortController();
+    const p = runProcess(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], aborted.signal);
+    await new Promise((r) => setTimeout(r, 100));
+    aborted.abort(new Error('kill-now'));
+    await expect(p).rejects.toThrow(/kill-now|Export cancelled/);
+    expect(getEventListeners(aborted.signal, 'abort')).toHaveLength(0);
+  });
+
+  it('pre-handled ffExit rejection never triggers unhandledRejection when loop fails and child exits non-zero', async () => {
+    const unhandled: unknown[] = [];
+    const onUh = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUh);
+    const spawned: ChildProcess[] = [];
+    try {
+      const loopFailure = (async () => {
+        const proc = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(7), 30);'], {
+          stdio: ['pipe', 'ignore', 'pipe'],
+          windowsHide: true,
+        });
+        spawned.push(proc);
+        const procRef = proc;
+        const exitP = new Promise<void>((resolve, reject) => {
+          procRef.once('error', reject);
+          procRef.once('exit', (code) => {
+            if (code === 0) resolve();
+            else reject(new Error(`ffmpeg exited ${code}`));
+          });
+        });
+        // Mirrors adapter.ts immediate pre-handling on ffExit / segExit.
+        void exitP.catch(() => undefined);
+        try {
+          await new Promise((r) => setTimeout(r, 60));
+          throw new Error('original capture screenshot failure');
+        } finally {
+          try {
+            procRef.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+          await Promise.race([
+            exitP.catch(() => undefined),
+            new Promise<void>((r) => setTimeout(r, 500)),
+          ]);
+        }
+      })();
+      await expect(loopFailure).rejects.toThrow('original capture screenshot failure');
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+      expect(unhandled).toEqual([]);
+    } finally {
+      for (const proc of spawned) proc.kill('SIGKILL');
+      process.off('unhandledRejection', onUh);
+    }
   });
 });

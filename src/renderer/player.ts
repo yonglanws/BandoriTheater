@@ -336,6 +336,8 @@ export class StoryPlayer implements RenderDriver {
   private resolvedAssets: ResolvedAssetMap | null = null;
   private readonly cast = new Map<number, CastMember>();
   private readonly fadeComposites = new Map<number, { rt: RenderTexture; sprite: Sprite }>();
+  /** Reusable offscreen scratch container for fading Live2D actors (lazy for bare test instances). */
+  private fadeScratch: Container | null = null;
   private readonly voiceEnvelopes = new Map<string, { fps: number; rms: number[] }>();
   private voiceTracks: Map<string, LipSyncTrackData> = new Map();
   private readonly backgroundTextures = new Map<string, Texture>();
@@ -1617,63 +1619,71 @@ export class StoryPlayer implements RenderDriver {
     const renderer = this.app.renderer;
     const swapped: Live2dActorState[] = [];
     const activeCompositeIds = new Set<number>();
+    const scratch = this.fadeScratch ?? (this.fadeScratch = new Container());
+    const composites =
+      this.fadeComposites ?? new Map<number, { rt: RenderTexture; sprite: Sprite }>();
 
-    for (const actor of this.live2d.list()) {
-      if (actor.placeholder || !actor.model.visible) continue;
-      if (actor.fadeAlpha <= 0.005) {
-        actor.model.visible = false;
-        swapped.push(actor);
-        continue;
-      }
-      if (actor.fadeAlpha < 0.999) {
-        let comp = this.fadeComposites.get(actor.characterId);
-        if (comp === undefined) {
-          const rt = RenderTexture.create({
-            width: LOGICAL_STAGE_WIDTH,
-            height: LOGICAL_STAGE_HEIGHT,
-          });
-          const sprite = new Sprite(rt);
-          sprite.x = 0;
-          sprite.y = 0;
-          sprite.width = LOGICAL_STAGE_WIDTH;
-          sprite.height = LOGICAL_STAGE_HEIGHT;
-          sprite.zIndex = 15;
-          this.characterLayer.addChild(sprite);
-          comp = { rt, sprite };
-          this.fadeComposites.set(actor.characterId, comp);
+    try {
+      for (const actor of this.live2d.list()) {
+        if (actor.placeholder || !actor.model.visible) continue;
+        if (actor.fadeAlpha <= 0.005) {
+          actor.model.visible = false;
+          swapped.push(actor);
+          continue;
         }
-        // Render only this actor in logical 1280×720 space into its own RT.
-        const modelNode = actor.model as unknown as Container;
-        const savedParent = modelNode.parent;
-        const savedIndex = savedParent ? savedParent.getChildIndex(modelNode) : 0;
-        const scratch = new Container();
-        scratch.addChild(modelNode);
-        renderer.render(scratch, { renderTexture: comp.rt, clear: true });
-        scratch.removeChild(modelNode);
-        if (savedParent !== null) {
-          savedParent.addChildAt(modelNode, Math.min(savedIndex, savedParent.children.length));
+        if (actor.fadeAlpha < 0.999) {
+          let comp = composites.get(actor.characterId);
+          if (comp === undefined) {
+            const rt = RenderTexture.create({
+              width: LOGICAL_STAGE_WIDTH,
+              height: LOGICAL_STAGE_HEIGHT,
+            });
+            const sprite = new Sprite(rt);
+            sprite.x = 0;
+            sprite.y = 0;
+            sprite.width = LOGICAL_STAGE_WIDTH;
+            sprite.height = LOGICAL_STAGE_HEIGHT;
+            sprite.zIndex = 15;
+            this.characterLayer.addChild(sprite);
+            comp = { rt, sprite };
+            composites.set(actor.characterId, comp);
+          }
+          // Render only this actor in logical 1280×720 space into its own RT,
+          // reusing `fadeScratch` instead of allocating a Container per frame.
+          const modelNode = actor.model as unknown as Container;
+          const savedParent = modelNode.parent;
+          const savedIndex = savedParent ? savedParent.getChildIndex(modelNode) : 0;
+          scratch.addChild(modelNode);
+          try {
+            renderer.render(scratch, { renderTexture: comp.rt, clear: true });
+          } finally {
+            if (modelNode.parent === scratch) scratch.removeChild(modelNode);
+            if (savedParent !== null && modelNode.parent !== savedParent) {
+              savedParent.addChildAt(modelNode, Math.min(savedIndex, savedParent.children.length));
+            }
+          }
+          comp.sprite.alpha = actor.fadeAlpha;
+          comp.sprite.visible = true;
+          activeCompositeIds.add(actor.characterId);
+          actor.model.visible = false;
+          swapped.push(actor);
         }
-        scratch.destroy();
-        comp.sprite.alpha = actor.fadeAlpha;
-        comp.sprite.visible = true;
-        activeCompositeIds.add(actor.characterId);
-        actor.model.visible = false;
-        swapped.push(actor);
       }
-    }
 
-    for (const [id, comp] of this.fadeComposites.entries()) {
-      if (!activeCompositeIds.has(id)) comp.sprite.visible = false;
-    }
+      for (const [id, comp] of composites.entries()) {
+        if (!activeCompositeIds.has(id)) comp.sprite.visible = false;
+      }
 
-    if (targetRT !== undefined) {
-      renderer.render(this.app.stage, { renderTexture: targetRT });
-    } else {
-      renderer.render(this.app.stage);
-    }
-
-    for (const actor of swapped) {
-      actor.model.visible = true;
+      if (targetRT !== undefined) {
+        renderer.render(this.app.stage, { renderTexture: targetRT });
+      } else {
+        renderer.render(this.app.stage);
+      }
+    } finally {
+      for (const actor of swapped) {
+        actor.model.visible = true;
+      }
+      if (scratch.children.length > 0) scratch.removeChildren();
     }
   }
 
@@ -1689,11 +1699,16 @@ export class StoryPlayer implements RenderDriver {
     this.videoFrame = videoFrameIndex;
   }
 
-  async stepFrames(storySteps: number): Promise<{ storyFrame: number; storyMs: number }> {
+  async stepFrames(
+    storySteps: number,
+    options?: { render?: boolean },
+  ): Promise<{ storyFrame: number; storyMs: number }> {
+    const shouldRender = options?.render !== false;
     const steps = Math.max(0, Math.floor(storySteps));
     // Substep visual/Live2D state updates (<= 4 story steps ≈ 66.7 ms at 60 Hz, well
     // inside Live2D's 200 ms delta clamp) so large segment seeks do not drop delayed
-    // motions, slide poses, or motion playhead positions. Render GPU once at the end.
+    // motions, slide poses, or motion playhead positions. Render GPU once at the end
+    // unless `options.render === false`.
     const VISUAL_CHUNK_STEPS = 4;
     let sinceVisual = 0;
     for (let i = 0; i < steps; i += 1) {
@@ -1706,19 +1721,24 @@ export class StoryPlayer implements RenderDriver {
       }
     }
     this.updateVisuals(this.clock.nowMs);
-    this.renderStage();
+    if (shouldRender) this.renderStage();
     return { storyFrame: this.clock.frameIndex, storyMs: this.clock.nowMs };
   }
 
-  private getCaptureGlTexture(): WebGLTexture | null {
+  private ensureCaptureRT(): RenderTexture {
     if (this.captureRT === null) {
       this.captureRT = RenderTexture.create({
         width: this.initOptions?.width ?? 1920,
         height: this.initOptions?.height ?? 1080,
       });
     }
-    this.renderStageWithFades(this.captureRT);
-    const baseTexture = this.captureRT.baseTexture as unknown as {
+    return this.captureRT;
+  }
+
+  private getCaptureGlTexture(): WebGLTexture | null {
+    const rt = this.ensureCaptureRT();
+    this.renderStageWithFades(rt);
+    const baseTexture = rt.baseTexture as unknown as {
       _glTextures?: Record<number, { texture?: WebGLTexture }>;
     };
     const glTextures = baseTexture._glTextures;
@@ -1743,9 +1763,11 @@ export class StoryPlayer implements RenderDriver {
   private async convertFrame(): Promise<Uint8Array> {
     const width = this.initOptions?.width ?? 1920;
     const height = this.initOptions?.height ?? 1080;
+    let captureAlreadyRendered = false;
     if (this.converter !== null) {
       try {
         const glTexture = this.getCaptureGlTexture();
+        captureAlreadyRendered = true; // getCaptureGlTexture rendered captureRT already
         if (glTexture !== null) {
           const frame = await this.converter.convert(glTexture);
           return frame.bytes;
@@ -1753,6 +1775,12 @@ export class StoryPlayer implements RenderDriver {
       } catch (error) {
         this.lastError = error instanceof Error ? error.message : String(error);
       }
+    }
+    if (!captureAlreadyRendered) {
+      // No GPU converter (or captureRT not yet drawn this frame): draw captureRT
+      // exactly once before extract.pixels so fallback never reads stale/black RT.
+      const rt = this.ensureCaptureRT();
+      this.renderStageWithFades(rt);
     }
     const rgba = this.extractRgba();
     if (rgba.byteLength < width * height * 4) {
@@ -1797,7 +1825,8 @@ export class StoryPlayer implements RenderDriver {
     const endFrame = Math.min(job.totalVideoFrames, job.segment?.endFrame ?? job.totalVideoFrames);
     const targetStoryFrame = storyFrameForVideoFrame(startFrame, job.fps);
     while (this.clock.frameIndex < targetStoryFrame && !this.finished) {
-      await this.stepFrames(1);
+      const chunk = Math.min(60, targetStoryFrame - this.clock.frameIndex);
+      await this.stepFrames(chunk, { render: false });
     }
 
     let rendered = 0;
@@ -1823,7 +1852,7 @@ export class StoryPlayer implements RenderDriver {
           if (this.phase === 'aborted') break;
           await this.prepareFrame(vf);
           const steps = storyStepsForVideoFrame(vf, job.fps);
-          if (steps > 0) await this.stepFrames(steps);
+          if (steps > 0) await this.stepFrames(steps, { render: false });
           const glTexture = this.getCaptureGlTexture();
           if (glTexture === null) {
             throw new Error('gpuYuv420: capture GL texture unavailable during overlap render');
@@ -1844,9 +1873,10 @@ export class StoryPlayer implements RenderDriver {
       if (this.phase !== 'aborted') this.phase = 'finished';
     } else {
       for (let vf = startFrame; vf < endFrame; vf += 1) {
+        if (this.phase === 'aborted') break;
         await this.prepareFrame(vf);
         const steps = storyStepsForVideoFrame(vf, job.fps);
-        if (steps > 0) await this.stepFrames(steps);
+        if (steps > 0) await this.stepFrames(steps, { render: false });
         const keyframe =
           vf === startFrame ||
           (job.keyframeIntervalFrames !== undefined &&
@@ -1881,65 +1911,93 @@ export class StoryPlayer implements RenderDriver {
   // -------------------------------------------------------------------------
 
   getStaticSceneSignature(): string {
-    const round = (value: number, digits = 3): number => {
-      const factor = 10 ** digits;
-      return Math.round(value * factor) / factor;
-    };
+    // Raw double precision on continuous visual parameters (no rounding-collapse
+    // collisions): any change in blink/breath/mouth/pose/alpha produces a different
+    // signature. Time-varying systems whose playhead is not fully modelled by
+    // scalars (gesture motion window, expression crossfade, emotion icon, telop,
+    // animated ambient particles) include the current virtual clock ms phase so
+    // they NEVER false-repeat mid-animation (`签名相同 ⇒ 像素一致` safety red line).
+    const nowMs = this.clock.nowMs;
     const cam = this.lastCameraFrame;
     const fx = this.lastEffectSample;
     const actors = this.live2d.list().map((actor) => {
-      const blink = sampleBlink(this.clock.nowMs, actor.seed);
-      const breathing = sampleBreathing(this.clock.nowMs, actor.seed);
+      const blink = sampleBlink(nowMs, actor.seed).amount;
+      const breathing = sampleBreathing(nowMs, actor.seed).paramBreath;
+      const mouth = mouthOpenValue(actor.lipSyncMode, actor.rms);
+      const motionBusy = nowMs < (actor.motionBusyUntilMs ?? 0);
+      const exprBusy = nowMs - (actor.expressionChangedAtMs ?? -1e12) < 600;
+      const animTick = motionBusy || exprBusy ? Math.floor(nowMs * 10) : 0;
+      const scaleX = actor.model.scale?.x ?? actor.baseScale ?? 1;
+      const scaleY = actor.model.scale?.y ?? actor.baseScale ?? 1;
       return [
         actor.characterId,
-        round(actor.model.x, 2),
-        round(actor.model.y, 2),
-        round(actor.fadeAlpha * actor.model.alpha, 2),
-        round(blink.amount, 2),
-        round(breathing.paramBreath, 2),
-        round(mouthOpenValue(actor.lipSyncMode, actor.rms), 2),
+        actor.placeholder === true ? 1 : 0,
+        actor.model.visible === false ? 0 : 1,
+        actor.model.x,
+        actor.model.y,
+        scaleX,
+        scaleY,
+        actor.model.rotation ?? 0,
+        actor.fadeAlpha,
+        actor.model.alpha,
+        actor.alpha ?? 1,
+        actor.brightness ?? 1,
+        actor.lipSyncMode,
+        actor.mouthActive === true ? 1 : 0,
+        blink,
+        breathing,
+        mouth,
         actor.lastMotionCue ? `${actor.lastMotionCue.group}:${actor.lastMotionCue.index}` : '',
         actor.lastExpressionName ?? '',
+        animTick,
       ];
     });
     const prefabs = fx?.prefabs ?? [];
     const ambientAnimated = prefabs.some((p) =>
       /rain|snow|kira|sparkle|film_noise|reminiscence/i.test(p),
     );
+    const storyBeat = this.story?.beats[this.beatIndex];
+    const telop =
+      storyBeat?.kind === 'telop'
+        ? ['beat', storyBeat.id, this.beatElapsedMs()]
+        : fx?.telop !== null && fx?.telop !== undefined && fx.telop.visible
+          ? ['fx', fx.telop.text, fx.telop.progress]
+          : null;
     return JSON.stringify({
       storyId: this.story?.id ?? '',
       beatIndex: this.beatIndex,
       background: this.currentBackgroundId,
-      backgroundCrossfade: this.backgroundCrossfade ? round(this.bgNext.alpha, 2) : 1,
+      backgroundTarget: this.backgroundCrossfade?.bgId ?? '',
+      backgroundCrossfade: this.backgroundCrossfade !== null ? this.bgNext.alpha : 1,
+      bgNextVisible: this.bgNext.visible ?? true,
+      mood: [this.moodRect?.tint ?? 0, this.moodRect?.alpha ?? 0],
       camera: cam
-        ? [
-            round(cam.x, 4),
-            round(cam.y, 4),
-            round(cam.zoom, 4),
-            round(cam.fieldRotation.character.y, 3),
-            round(cam.shakeX, 2),
-            round(cam.shakeY, 2),
-          ]
+        ? [cam.x, cam.y, cam.zoom, cam.fieldRotation?.character?.y ?? 0, cam.shakeX, cam.shakeY]
         : null,
       layout: this.currentLayout.map((entry) => [
         entry.characterId,
-        round(entry.x, 2),
+        entry.x,
         entry.zIndex,
-        round(entry.alpha, 2),
-        round(entry.brightness, 2),
+        entry.alpha,
+        entry.brightness,
       ]),
       dialogue:
         this.dialogueAlpha > 0.004
-          ? [this.dialogueTextKey, this.lastRenderedTypewriterChars, round(this.dialogueAlpha, 3)]
+          ? [this.dialogueTextKey, this.lastRenderedTypewriterChars, this.dialogueAlpha]
           : null,
-      ambientTick: ambientAnimated ? Math.round(this.clock.nowMs) : 0,
+      telop,
+      emotionIcon: this.activeEmotion !== null ? Math.floor(nowMs) : null,
+      ambientTick: ambientAnimated ? Math.floor(nowMs) : 0,
       effects: fx
         ? [
-            round(fx.blackAlpha, 3),
-            round(fx.whiteAlpha, 3),
-            round(fx.flashbackAmount, 3),
-            round(fx.screenShake.x, 2),
-            round(fx.screenShake.y, 2),
+            fx.blackAlpha,
+            fx.whiteAlpha,
+            fx.flashbackAmount,
+            fx.screenShake.x,
+            fx.screenShake.y,
+            fx.windowShake?.x ?? 0,
+            fx.windowShake?.y ?? 0,
+            fx.flashback === true ? 1 : 0,
             this.activePrefabsKey,
           ]
         : null,
@@ -1988,6 +2046,11 @@ export class StoryPlayer implements RenderDriver {
 
   async dispose(): Promise<void> {
     this.clearFadeComposites();
+    if (this.fadeScratch !== null) {
+      this.fadeScratch.removeChildren();
+      this.fadeScratch.destroy({ children: false });
+      this.fadeScratch = null;
+    }
     this.live2d.destroyAll();
     this.converter?.dispose();
     this.converter = null;

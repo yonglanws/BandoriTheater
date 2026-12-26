@@ -376,7 +376,10 @@ export interface RenderDriver {
     resolvedAssets: ResolvedAssetMap,
   ): Promise<{ estimatedFrames: number }>;
   prepareFrame(videoFrameIndex: number): Promise<void>;
-  stepFrames(storySteps: number): Promise<{ storyFrame: number; storyMs: number }>;
+  stepFrames(
+    storySteps: number,
+    options?: { render?: boolean },
+  ): Promise<{ storyFrame: number; storyMs: number }>;
   captureFrame(
     videoFrameIndex: number,
     forceKeyframe?: boolean,
@@ -404,7 +407,7 @@ export function createTheaterBridge(driver: RenderDriver): BandoriTheaterBridge 
     },
     loadStory: (story, resolvedAssets) => driver.loadStory(story, resolvedAssets),
     prepareFrame: (videoFrameIndex) => driver.prepareFrame(videoFrameIndex),
-    stepFrames: (storySteps) => driver.stepFrames(storySteps),
+    stepFrames: (storySteps, options) => driver.stepFrames(storySteps, options),
     captureFrame: (videoFrameIndex, forceKeyframe) =>
       driver.captureFrame(videoFrameIndex, forceKeyframe),
     renderToEnd: (job) => driver.renderToEnd(job),

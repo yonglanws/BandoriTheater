@@ -474,7 +474,10 @@ export interface BandoriTheaterBridge {
     resolvedAssets: ResolvedAssetMap,
   ): Promise<{ estimatedFrames: number }>;
   prepareFrame(videoFrameIndex: number): Promise<void>;
-  stepFrames(storySteps: number): Promise<{ storyFrame: number; storyMs: number }>;
+  stepFrames(
+    storySteps: number,
+    options?: { render?: boolean },
+  ): Promise<{ storyFrame: number; storyMs: number }>;
   captureFrame(
     videoFrameIndex: number,
     forceKeyframe?: boolean,

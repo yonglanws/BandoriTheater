@@ -364,6 +364,10 @@ export interface Live2dActorState {
   /** Last CONFIRMED started motion cue on the runtime's virtual clock (never pre-written on failure). */
   lastMotionCue?: { group: string; index: number; startedAtMs: number };
   lastExpressionName?: string;
+  /** Virtual-clock ms until which a gesture motion/crossfade tail is still animating the model. */
+  motionBusyUntilMs?: number;
+  /** Virtual-clock ms when the current expression last started crossfading. */
+  expressionChangedAtMs?: number;
 }
 
 interface MotionLike {
@@ -1147,6 +1151,11 @@ export class Live2dStageRuntime {
           const started = mm._startMotion(cached);
           if (started !== false) {
             actor.lastMotionCue = { group, index, startedAtMs: currentMs };
+            const durMs = (clipDurationMs ?? 2_000) / motionSpeed;
+            actor.motionBusyUntilMs = Math.max(
+              actor.motionBusyUntilMs ?? 0,
+              currentMs + Math.max(500, durMs) + 600,
+            );
             return;
           }
           if (this.latestMotionTokenByChar.get(characterId) === token) {
@@ -1182,6 +1191,11 @@ export class Live2dStageRuntime {
             }
             if (this.latestMotionTokenByChar.get(characterId) !== token) return; // stale late resolve
             actor.lastMotionCue = { group, index, startedAtMs: this.clockNowMs };
+            const durMs = (clipDurationMs ?? 2_000) / motionSpeed;
+            actor.motionBusyUntilMs = Math.max(
+              actor.motionBusyUntilMs ?? 0,
+              this.clockNowMs + Math.max(500, durMs) + 600,
+            );
           },
           (err: unknown) => {
             if (this.latestMotionTokenByChar.get(characterId) === token) {
@@ -1210,6 +1224,7 @@ export class Live2dStageRuntime {
     if (actor === undefined || expression.length === 0) return;
     if (!force && actor.lastExpressionName === expression) return;
     actor.lastExpressionName = expression;
+    actor.expressionChangedAtMs = this.clockNowMs;
     try {
       const e = actor.model.expression?.(expression);
       if (e && typeof (e as Promise<unknown>).catch === 'function') {

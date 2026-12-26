@@ -10,7 +10,7 @@
 //! plan/audio/pipe/media surface and leaves the socket to Node.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bandori_audio::{
@@ -255,6 +255,21 @@ struct PipeState {
 struct PipeEntry {
     state: Mutex<PipeState>,
     abort: PipeAbortHandle,
+    finishing: AtomicBool,
+}
+
+fn remove_session_handle(handle: u32) {
+    if let Ok(mut map) = sessions().lock() {
+        map.remove(&handle);
+    }
+}
+
+fn ensure_not_finishing(entry: &PipeEntry) -> napi::Result<()> {
+    if entry.finishing.load(Ordering::SeqCst) {
+        Err(napi::Error::from_reason("pipe session is finishing or finished"))
+    } else {
+        Ok(())
+    }
 }
 
 fn sessions() -> &'static Mutex<HashMap<u32, Arc<PipeEntry>>> {
@@ -301,6 +316,7 @@ pub fn open_pipe_session(opts_json: String) -> napi::Result<u32> {
                 last_frame: Vec::new(),
             }),
             abort,
+            finishing: AtomicBool::new(false),
         });
         sessions()
             .lock()
@@ -323,6 +339,7 @@ impl Task for WriteFrameTask {
     fn compute(&mut self) -> napi::Result<Self::Output> {
         catch_napi_panic(|| {
             let mut state = self.entry.state.lock().map_err(|_| state_error())?;
+            ensure_not_finishing(&self.entry)?;
             let frames_written = {
                 let session = state
                     .session
@@ -355,12 +372,15 @@ pub fn write_pipe_frame_async(
     frame: Uint8Array,
     repeat_count: Option<u32>,
 ) -> napi::Result<AsyncTask<WriteFrameTask>> {
-    let entry = lookup_session(handle)?;
-    Ok(AsyncTask::new(WriteFrameTask {
-        entry,
-        frame: frame.as_ref().to_vec(),
-        repeat: repeat_count.unwrap_or(1).max(1),
-    }))
+    catch_napi_panic(|| {
+        let entry = lookup_session(handle)?;
+        ensure_not_finishing(&entry)?;
+        Ok(AsyncTask::new(WriteFrameTask {
+            entry,
+            frame: frame.as_ref().to_vec(),
+            repeat: repeat_count.unwrap_or(1).max(1),
+        }))
+    })
 }
 
 pub struct RepeatFrameTask {
@@ -375,6 +395,7 @@ impl Task for RepeatFrameTask {
     fn compute(&mut self) -> napi::Result<Self::Output> {
         catch_napi_panic(|| {
             let mut state = self.entry.state.lock().map_err(|_| state_error())?;
+            ensure_not_finishing(&self.entry)?;
             if state.last_frame.is_empty() {
                 return Err(napi::Error::from_reason(
                     "repeatPipeFrameAsync requires a previously written frame",
@@ -409,11 +430,15 @@ pub fn repeat_pipe_frame_async(handle: u32, count: u32) -> napi::Result<AsyncTas
             "repeat count must be >= 1",
         )));
     }
-    let entry = lookup_session(handle)?;
-    Ok(AsyncTask::new(RepeatFrameTask { entry, count }))
+    catch_napi_panic(|| {
+        let entry = lookup_session(handle)?;
+        ensure_not_finishing(&entry)?;
+        Ok(AsyncTask::new(RepeatFrameTask { entry, count }))
+    })
 }
 
 pub struct FinishPipeTask {
+    handle: u32,
     entry: Arc<PipeEntry>,
 }
 
@@ -434,29 +459,50 @@ impl Task for FinishPipeTask {
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
+        remove_session_handle(self.handle);
         Ok(output)
+    }
+
+    fn reject(&mut self, _env: Env, err: napi::Error) -> napi::Result<Self::JsValue> {
+        remove_session_handle(self.handle);
+        Err(err)
+    }
+
+    fn finally(&mut self, _env: Env) -> napi::Result<()> {
+        remove_session_handle(self.handle);
+        Ok(())
+    }
+}
+
+impl Drop for FinishPipeTask {
+    fn drop(&mut self) {
+        // Also runs when the JS side drops/cancels the task without settling,
+        // guaranteeing the registry handle never leaks.
+        remove_session_handle(self.handle);
     }
 }
 
 /// Close stdin, wait for FFmpeg and resolve with the `PipeReport` JSON. The
-/// handle is retired before the wait so no further writes can race the rename.
+/// handle STAYS in the registry while finishing so `abortPipeSession` remains
+/// effective during the final encode/rename window; new writes are rejected via
+/// `entry.finishing` and the handle is reaped on settle/drop.
 #[napi]
 pub fn finish_pipe_session_async(handle: u32) -> napi::Result<AsyncTask<FinishPipeTask>> {
-    let entry = sessions()
-        .lock()
-        .map_err(|_| registry_error())?
-        .remove(&handle)
-        .ok_or_else(|| {
-            napi::Error::new(
+    catch_napi_panic(|| {
+        let entry = lookup_session(handle)?;
+        if entry.finishing.swap(true, Ordering::SeqCst) {
+            return Err(napi::Error::new(
                 Status::InvalidArg,
-                format!("unknown pipe session handle: {handle}"),
-            )
-        })?;
-    Ok(AsyncTask::new(FinishPipeTask { entry }))
+                format!("pipe session {handle} is already finishing"),
+            ));
+        }
+        Ok(AsyncTask::new(FinishPipeTask { handle, entry }))
+    })
 }
 
 /// Abort a session: flip the lock-free flag *before* touching the session
-/// mutex so a worker blocked on stdin can always be cancelled.
+/// mutex so a worker blocked on stdin can always be cancelled. Returns `true`
+/// iff `handle` was still registered (including while `finish` is in flight).
 #[napi]
 pub fn abort_pipe_session(handle: u32) -> bool {
     let entry = sessions()
@@ -467,10 +513,16 @@ pub fn abort_pipe_session(handle: u32) -> bool {
         return false;
     };
     entry.abort.abort_now();
-    if let Ok(mut state) = entry.state.try_lock()
-        && let Some(mut session) = state.session.take()
-    {
-        let _ = session.abort();
+    if let Ok(mut state) = entry.state.try_lock() {
+        if let Some(mut session) = state.session.take() {
+            let _ = session.abort();
+        }
+        // Standalone abort (no finish task active) reaps its own registry slot
+        // immediately; during finish, FinishPipeTask reaps on settle/drop.
+        if !entry.finishing.load(Ordering::SeqCst) {
+            drop(state);
+            remove_session_handle(handle);
+        }
     }
     true
 }

@@ -6,8 +6,12 @@
 //! FFmpeg exited successfully. Dropping an unfinished session kills the child
 //! and removes the partial file.
 
-use std::io::Write;
+use std::collections::VecDeque;
+use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use bandori_core::{BandoriError, Result, VideoCodec, color_tag_args, vui_bsf_for_codec};
 use bandori_media::{
@@ -210,19 +214,46 @@ pub struct PipeReport {
     pub aborted: bool,
 }
 
+/// Bounded stderr ring-buffer size retained for error summaries (64 KiB tail).
+const STDERR_RING_CAPACITY: usize = 64 * 1024;
+/// Bounded deadline for joining the stderr drain thread once child is dead.
+const STDERR_JOIN_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Kill the child (and its process tree on Windows so wrapper scripts cannot
+/// orphan a grandchild holding pipes open).
+fn kill_child_tree(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        let pid = child.id().to_string();
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid, "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+}
+
 /// A live FFmpeg child process fed with raw frames over stdin.
 pub struct PipeSession {
-    child: Option<Child>,
+    child: Arc<Mutex<Option<Child>>>,
     stdin: Option<ChildStdin>,
     abort: PipeAbortHandle,
     opts: PipeSessionOptions,
     frames_written: u64,
     bytes_written: u64,
     finished: bool,
+    stderr_tail: Arc<Mutex<VecDeque<u8>>>,
+    stderr_thread: Option<JoinHandle<()>>,
 }
 
 impl PipeSession {
-    /// Spawn the FFmpeg child process.
+    /// Spawn the FFmpeg child process with a concurrent stderr drain thread.
     pub fn spawn(opts: PipeSessionOptions) -> Result<Self> {
         opts.validate()?;
         let partial = partial_path(&opts.out_path);
@@ -233,7 +264,7 @@ impl PipeSession {
         }
         let args = pipe_ffmpeg_args(&opts, &partial)?;
 
-        let mut child = Command::new(&opts.ffmpeg_path)
+        let mut spawned = Command::new(&opts.ffmpeg_path)
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -243,20 +274,106 @@ impl PipeSession {
                 program: opts.ffmpeg_path.clone(),
                 message: error.to_string(),
             })?;
-        let stdin = child.stdin.take().ok_or_else(|| BandoriError::Spawn {
-            program: opts.ffmpeg_path.clone(),
-            message: "child stdin was not piped".to_string(),
-        })?;
+        let Some(stdin) = spawned.stdin.take() else {
+            let _ = kill_child_tree(&mut spawned);
+            let _ = spawned.wait();
+            return Err(BandoriError::Spawn {
+                program: opts.ffmpeg_path.clone(),
+                message: "child stdin was not piped".to_string(),
+            });
+        };
+
+        let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
+        let stderr_thread = match spawned.stderr.take() {
+            Some(mut stderr_pipe) => {
+                let tail_for_thread = Arc::clone(&stderr_tail);
+                match thread::Builder::new()
+                    .name("bandori-pipe-stderr".to_string())
+                    .spawn(move || {
+                        let mut buf = [0u8; 8192];
+                        loop {
+                            match stderr_pipe.read(&mut buf) {
+                                Ok(0) => break,
+                                Ok(n) => {
+                                    let mut tail = lock_mutex(&tail_for_thread);
+                                    tail.extend(buf[..n].iter().copied());
+                                    if tail.len() > STDERR_RING_CAPACITY {
+                                        let excess = tail.len() - STDERR_RING_CAPACITY;
+                                        tail.drain(..excess);
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    }) {
+                    Ok(handle) => Some(handle),
+                    Err(error) => {
+                        let mut spawned = spawned;
+                        let _ = kill_child_tree(&mut spawned);
+                        let _ = spawned.wait();
+                        drop(stdin);
+                        return Err(BandoriError::Spawn {
+                            program: opts.ffmpeg_path.clone(),
+                            message: format!("failed to spawn stderr drain thread: {error}"),
+                        });
+                    }
+                }
+            }
+            None => None,
+        };
+
+        let child_shared = Arc::new(Mutex::new(Some(spawned)));
+        let abort = PipeAbortHandle::new();
+        // Killing FFmpeg from the lock-free abort callback closes the kernel
+        // pipe's read end and immediately wakes a writer blocked in write_all
+        // — without ever touching `session`'s state mutex.
+        let weak_child = Arc::downgrade(&child_shared);
+        abort.on_abort(move || {
+            if let Some(shared) = weak_child.upgrade()
+                && let Ok(mut guard) = shared.try_lock()
+                && let Some(child) = guard.as_mut()
+            {
+                kill_child_tree(child);
+            }
+        });
 
         Ok(Self {
-            child: Some(child),
+            child: child_shared,
             stdin: Some(stdin),
-            abort: PipeAbortHandle::new(),
+            abort,
             opts,
             frames_written: 0,
             bytes_written: 0,
             finished: false,
+            stderr_tail,
+            stderr_thread,
         })
+    }
+
+    fn join_stderr_thread(&mut self) {
+        let Some(handle) = self.stderr_thread.take() else {
+            return;
+        };
+        let deadline = Instant::now() + STDERR_JOIN_TIMEOUT;
+        while !handle.is_finished() {
+            if Instant::now() >= deadline {
+                // Never block indefinitely if a detached grandchild inherited
+                // and holds the write end of stderr open.
+                drop(handle);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = handle.join();
+    }
+
+    fn stderr_summary(&self) -> String {
+        let tail = lock_mutex(&self.stderr_tail);
+        let bytes: Vec<u8> = tail.iter().copied().collect();
+        drop(tail);
+        let text = String::from_utf8_lossy(&bytes);
+        let trimmed = text.trim();
+        trimmed.chars().skip(trimmed.chars().count().saturating_sub(2_000)).collect()
     }
 
     /// The lock-free abort handle (clone it into the producer thread).
@@ -319,27 +436,60 @@ impl PipeSession {
         Ok(())
     }
 
-    /// Flush stdin and wait for FFmpeg, renaming `*.partial.mp4` on success.
+    /// Close stdin and wait for FFmpeg, renaming `*.partial.mp4` only when not
+    /// aborted and FFmpeg exited 0.
     pub fn finish(mut self) -> Result<PipeReport> {
         // Closing stdin is the EOF signal FFmpeg waits for.
         self.stdin.take();
-        let child = self.child.take();
-        let Some(child) = child else {
-            return Err(BandoriError::invalid_input("pipe session has no child"));
-        };
-        let output = child.wait_with_output()?;
-        self.finished = true;
-
         let partial = partial_path(&self.opts.out_path);
-        if !output.status.success() {
+
+        // Poll `try_wait` (releasing `child` lock between polls) so `abort_now()`
+        // callbacks can always kill FFmpeg even while `finish` is waiting.
+        let status = loop {
+            let maybe_status = {
+                let mut guard = lock_mutex(&self.child);
+                let Some(c) = guard.as_mut() else {
+                    return Err(BandoriError::invalid_input("pipe session has no child"));
+                };
+                c.try_wait()?
+            };
+            if let Some(done) = maybe_status {
+                break done;
+            }
+            if self.abort.is_aborted()
+                && let Ok(mut guard) = self.child.try_lock()
+                && let Some(c) = guard.as_mut()
+            {
+                kill_child_tree(c);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        // Drop the reaped Child handle so Drop never touches it again.
+        lock_mutex(&self.child).take();
+        self.join_stderr_thread();
+
+        // Never resurrect a cancelled export's file via rename: check abort
+        // BEFORE `finalize_partial` and remove `.partial` instead.
+        if self.abort.is_aborted() {
             cleanup_partial(&partial);
+            self.finished = true;
+            return Err(BandoriError::Aborted);
+        }
+
+        if !status.success() {
+            let stderr = self.stderr_summary();
+            cleanup_partial(&partial);
+            self.finished = true;
             return Err(BandoriError::External {
                 program: self.opts.ffmpeg_path.clone(),
-                code: output.status.code(),
-                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+                code: status.code(),
+                stderr,
             });
         }
+        // If rename fails (`?`), `self.finished` stays `false` so Drop cleans
+        // up `.partial` (Drop also unconditionally sweeps `.partial`).
         finalize_partial(&partial, &self.opts.out_path)?;
+        self.finished = true;
 
         let bytes = std::fs::metadata(&self.opts.out_path)
             .map(|m| m.len())
@@ -369,10 +519,11 @@ impl PipeSession {
     pub fn abort(&mut self) -> Result<()> {
         self.abort.abort_now();
         self.stdin.take();
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
+        if let Some(mut child) = lock_mutex(&self.child).take() {
+            kill_child_tree(&mut child);
             let _ = child.wait();
         }
+        self.join_stderr_thread();
         self.finished = true;
         cleanup_partial(&partial_path(&self.opts.out_path));
         Ok(())
@@ -381,15 +532,20 @@ impl PipeSession {
 
 impl Drop for PipeSession {
     fn drop(&mut self) {
-        if self.finished {
-            return;
-        }
-        // Unfinished session: never leave a stale `*.partial.mp4` behind.
         self.stdin.take();
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
+        // Kill and reap any still-running child BEFORE joining stderr so the
+        // drain thread can always reach EOF and join never deadlocks.
+        if let Ok(mut guard) = self.child.try_lock()
+            && let Some(mut child) = guard.take()
+        {
+            if !self.finished || self.abort.is_aborted() {
+                kill_child_tree(&mut child);
+            }
             let _ = child.wait();
         }
+        self.join_stderr_thread();
+        // After a successful finish `.partial` was renamed away, so any
+        // `.partial` still on disk is an aborted/failed leftover.
         cleanup_partial(&partial_path(&self.opts.out_path));
     }
 }
@@ -562,5 +718,234 @@ mod tests {
         assert!(json.contains("\"outPath\":\"/tmp/out.mp4\""), "{json}");
         assert!(json.contains("\"durationSec\":3.0"), "{json}");
         assert!(json.contains("\"frames\":90"), "{json}");
+    }
+
+    // -----------------------------------------------------------------------
+    // Fake-ffmpeg lifecycle tests (cross-platform Windows + POSIX)
+    // -----------------------------------------------------------------------
+
+    struct FakeFfmpeg {
+        dir: std::path::PathBuf,
+        bin: String,
+    }
+
+    impl Drop for FakeFfmpeg {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    static FAKE_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+
+    fn make_fake_ffmpeg(tag: &str, js_source: &str) -> FakeFfmpeg {
+        let dir = std::env::temp_dir().join(format!(
+            "bandori-pipe-fake-{}-{}-{}",
+            std::process::id(),
+            tag,
+            FAKE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("fake_enc.js");
+        std::fs::write(&script, js_source).unwrap();
+        let js_display = script.to_string_lossy().replace('\\', "/");
+
+        #[cfg(windows)]
+        let bin_path = dir.join("fake-ffmpeg.cmd");
+        #[cfg(windows)]
+        std::fs::write(&bin_path, format!("@echo off\r\nnode \"{js_display}\" %*\r\n")).unwrap();
+
+        #[cfg(not(windows))]
+        let bin_path = dir.join("fake-ffmpeg.sh");
+        #[cfg(not(windows))]
+        {
+            std::fs::write(&bin_path, format!("#!/bin/sh\nexec node '{js_display}' \"$@\"\n")).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&bin_path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&bin_path, perms).unwrap();
+        }
+
+        FakeFfmpeg {
+            bin: bin_path.to_string_lossy().to_string(),
+            dir,
+        }
+    }
+
+    fn small_opts(fake: &FakeFfmpeg) -> PipeSessionOptions {
+        let out = fake.dir.join("out.mp4").to_string_lossy().to_string();
+        PipeSessionOptions {
+            out_path: out,
+            width: 64,
+            height: 64,
+            fps: 30,
+            format: PipeFormat::Nv12,
+            codec: VideoCodec::H264,
+            encoder: EncoderBackend::Cpu,
+            crf: 30,
+            dedup: false,
+            ffmpeg_path: fake.bin.clone(),
+            vaapi_device: DEFAULT_VAAPI_DEVICE.to_string(),
+            low_power: false,
+            max_output_mbps: None,
+        }
+    }
+
+    fn finish_bounded(session: PipeSession) -> Result<PipeReport> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(session.finish());
+        });
+        rx.recv_timeout(Duration::from_secs(25))
+            .expect("pipe finish deadlocked past 25s")
+    }
+
+    #[test]
+    fn abort_before_rename_removes_partial_and_never_creates_output() {
+        let fake = make_fake_ffmpeg(
+            "abort-rename",
+            r#"
+            const fs = require('fs');
+            process.stdin.on('data', () => {});
+            process.stdin.on('end', () => {
+                fs.writeFileSync(process.argv[process.argv.length - 1], 'encoded');
+                process.exit(0);
+            });
+            process.stdin.resume();
+            "#,
+        );
+        let opts = small_opts(&fake);
+        let out_path = opts.out_path.clone();
+        let partial = partial_path(&out_path);
+        let session = PipeSession::spawn(opts).unwrap();
+        let handle = session.abort_handle();
+        handle.abort_now();
+        // Plant a partial that finished writing just as cancel arrived: rename
+        // must never happen and `.partial` must be removed.
+        std::fs::write(&partial, b"finished-partial").unwrap();
+
+        let err = finish_bounded(session).unwrap_err();
+        assert_eq!(err.code(), bandori_core::ErrorCode::Aborted, "{err}");
+        assert!(!std::path::Path::new(&out_path).exists(), "output must not be renamed");
+        assert!(!std::path::Path::new(&partial).exists(), ".partial must be removed");
+    }
+
+    #[test]
+    fn failed_rename_cleans_partial_on_drop() {
+        let fake = make_fake_ffmpeg(
+            "rename-fail",
+            r#"
+            const fs = require('fs');
+            process.stdin.on('data', () => {});
+            process.stdin.on('end', () => {
+                fs.writeFileSync(process.argv[process.argv.length - 1], 'encoded-payload');
+                process.exit(0);
+            });
+            process.stdin.resume();
+            "#,
+        );
+        let opts = small_opts(&fake);
+        let out_path = opts.out_path.clone();
+        let partial = partial_path(&out_path);
+        // Block `out_path` with a non-empty directory so both remove_file and
+        // rename fail on Windows and POSIX alike.
+        std::fs::create_dir_all(&out_path).unwrap();
+        std::fs::write(std::path::Path::new(&out_path).join("blocker.txt"), b"x").unwrap();
+
+        let mut session = PipeSession::spawn(opts).unwrap();
+        let frame = vec![0x80u8; 64 * 64 * 3 / 2];
+        session.write_frame(&frame).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+
+        let err = finish_bounded(session).unwrap_err();
+        assert_ne!(err.code(), bandori_core::ErrorCode::Aborted, "{err}");
+        assert!(
+            !std::path::Path::new(&partial).exists(),
+            ".partial must be cleaned by Drop after failed rename"
+        );
+    }
+
+    #[test]
+    fn stderr_flood_does_not_deadlock_and_tail_reaches_error_summary() {
+        // 5 MiB written synchronously BEFORE reading stdin: without a concurrent
+        // stderr drain thread this blocks on the OS pipe buffer immediately.
+        let js_common = r#"
+            const fs = require('fs');
+            const block = 's'.repeat(65536);
+            for (let i = 0; i < 80; i++) fs.writeSync(2, block);
+            fs.writeSync(2, 'STDERR-TAIL-END\n');
+        "#;
+        let ok_fake = make_fake_ffmpeg(
+            "flood-ok",
+            &format!(
+                "{js_common}
+                const out = process.argv[process.argv.length - 1];
+                process.stdin.on('data', () => {{}});
+                process.stdin.on('end', () => {{ fs.writeFileSync(out, 'ok-mp4'); process.exit(0); }});
+                process.stdin.resume();
+                "
+            ),
+        );
+        let ok_opts = small_opts(&ok_fake);
+        let ok_out = ok_opts.out_path.clone();
+        let mut session = PipeSession::spawn(ok_opts).unwrap();
+        let frame = vec![0x10u8; 64 * 64 * 3 / 2];
+        session.write_frame(&frame).unwrap();
+        session.write_frame(&frame).unwrap();
+        let report = finish_bounded(session).expect("finish after 5MB stderr must succeed");
+        assert_eq!(report.frames, 2);
+        assert!(std::path::Path::new(&ok_out).exists());
+
+        let fail_fake = make_fake_ffmpeg(
+            "flood-fail",
+            &format!(
+                "{js_common}
+                fs.writeSync(2, 'tail-line-check');
+                process.exit(3);
+                "
+            ),
+        );
+        let fail_opts = small_opts(&fail_fake);
+        let fail_out = fail_opts.out_path.clone();
+        let session = PipeSession::spawn(fail_opts).unwrap();
+        let err = finish_bounded(session).expect_err("exit 3 must fail");
+        assert_eq!(err.code(), bandori_core::ErrorCode::External, "{err}");
+        assert!(err.to_string().contains("tail-line-check"), "stderr tail missing: {err}");
+        assert!(!std::path::Path::new(&fail_out).exists());
+        assert!(!std::path::Path::new(&partial_path(&fail_out)).exists());
+    }
+
+    #[test]
+    fn abort_now_breaks_a_writer_blocked_on_full_stdin_pipe() {
+        // Node keeps running without reading stdin: pipe buffer fills quickly.
+        let fake = make_fake_ffmpeg(
+            "no-read",
+            r#"setInterval(() => {}, 1000); process.stdin.pause();"#,
+        );
+        let mut opts = small_opts(&fake);
+        opts.width = 1024;
+        opts.height = 1024;
+        let out_path = opts.out_path.clone();
+        let session = PipeSession::spawn(opts).unwrap();
+        let abort_handle = session.abort_handle();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let mut session = session;
+            let big_frame = vec![0x55u8; 1024 * 1024 * 3 / 2];
+            let res = session.write_frame(&big_frame);
+            drop(session);
+            let _ = tx.send(res);
+        });
+
+        // Give the writer 250 ms to fill the OS pipe and block in write_all.
+        std::thread::sleep(Duration::from_millis(250));
+        let t0 = Instant::now();
+        abort_handle.abort_now();
+        assert!(t0.elapsed() < Duration::from_secs(2), "abort_now itself must not hang");
+        let write_res = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("writer stayed blocked in write_all after abort_now");
+        assert!(write_res.is_err(), "blocked write should fail after kill");
+        assert!(!std::path::Path::new(&partial_path(&out_path)).exists());
     }
 }

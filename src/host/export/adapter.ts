@@ -37,7 +37,8 @@ import type {
   ResolvedCharacterAsset,
 } from '../../common/bridgeProtocol.js';
 import type { VideoCodec } from '../../common/rustTypes.js';
-import { isSilenceBgm, type StoryScript } from '../../common/storySchema.js';
+import { isSilenceBgm, type SayBeat, type StoryScript } from '../../common/storySchema.js';
+import { getCharacterProfile } from '../../common/bandori/characters.js';
 import { baseSayDurationSec } from '../../common/sayTiming.js';
 import { storyFrameForVideoFrame, storyStepsForVideoFrame } from '../../common/timing.js';
 import { isPathInside, toPosixPath } from '../../common/pathUtils.js';
@@ -1108,25 +1109,77 @@ export async function createExportBridgeAdapter(
           null,
         ) as Record<string, { fps: number; rms: number[] }>;
         const voiceWavs = new Map<string, { path: string; durationSec: number; volume: number }>();
+        let ttsUnconfiguredVoiceLines = 0;
+        let ttsUnconfiguredVoiceCharacterIds: number[] = [];
+        const ttsUntranslatedBeatIds: string[] = [];
+        let ttsSkippedNonVerbalLines = 0;
         if (tts.enabled) {
           report({ type: 'phase', phase: 'tts', message: 'Synthesizing voice lines' });
-          const sayBeats = story.beats.filter((beat) => beat.kind === 'say');
+          // Deterministic TTS preflight: classify untranslated (empty `textOverride`
+          // on speakable text), non-verbal (punctuation-only body), and unconfigured
+          // voice lines BEFORE synthesis so silent drops are never invisible.
+          const plannedTts: Array<{
+            beat: SayBeat;
+            profile: TtsVoiceProfile;
+            spokenText: string;
+          }> = [];
+          const unconfiguredCounts = new Map<number, number>();
+          for (const beat of story.beats) {
+            if (beat.kind !== 'say') continue;
+            // Keep existing mode-2 and speakerId >= 900_000 skip semantics unchanged.
+            if (beat.lipSyncMode === 0 || beat.speakerId <= 0 || beat.speakerId >= 900_000) {
+              continue;
+            }
+            const spokenText = (beat.voice?.textOverride ?? '').trim();
+            if (spokenText.length === 0) {
+              if (/[\p{L}\p{N}]/u.test(beat.body)) {
+                ttsUntranslatedBeatIds.push(beat.id);
+                warn(
+                  `TTS untranslated textOverride missing for beat ${beat.id} (speaker ${beat.speakerId}); skipped synthesis rather than dropping silently`,
+                  'tts_untranslated',
+                );
+              } else {
+                ttsSkippedNonVerbalLines += 1;
+              }
+              continue;
+            }
+            const profile: TtsVoiceProfile | undefined =
+              oneshotRegistry?.resolveVoice(beat.speakerId) ?? tts.voiceFor(beat.speakerId);
+            if (profile === undefined) {
+              unconfiguredCounts.set(
+                beat.speakerId,
+                (unconfiguredCounts.get(beat.speakerId) ?? 0) + 1,
+              );
+              ttsUnconfiguredVoiceLines += 1;
+              continue;
+            }
+            plannedTts.push({ beat, profile, spokenText });
+          }
+          ttsUnconfiguredVoiceCharacterIds = [...unconfiguredCounts.keys()].sort((a, b) => a - b);
+          if (ttsUnconfiguredVoiceCharacterIds.length > 0) {
+            const detailParts = ttsUnconfiguredVoiceCharacterIds
+              .slice(0, 5)
+              .map((id) => {
+                const name = getCharacterProfile(id)?.name.en ?? `character ${id}`;
+                return `${name}(#${id}): ${unconfiguredCounts.get(id) ?? 0} line(s)`;
+              })
+              .join('; ');
+            const summaryMsg =
+              `TTS unconfigured voice for ${ttsUnconfiguredVoiceCharacterIds.length} character(s), ` +
+              `${ttsUnconfiguredVoiceLines} line(s) skipped (configure one-shot persona_storage or tts.voices): ${detailParts}`;
+            warn(summaryMsg, 'tts_unconfigured_voice');
+            logger.warn(`[export] ${summaryMsg}`);
+          }
+
           let cursor = 0;
           const workerCount = Math.max(1, tts.effectiveConcurrency);
           const runWorker = async (): Promise<void> => {
-            while (cursor < sayBeats.length) {
+            while (cursor < plannedTts.length) {
               throwIfAborted(signal);
               const idx = cursor++;
-              const beat = sayBeats[idx];
-              if (beat === undefined || beat.kind !== 'say') continue;
-              if (beat.lipSyncMode === 0 || beat.speakerId <= 0 || beat.speakerId >= 900_000) {
-                continue;
-              }
-              const spokenText = (beat.voice?.textOverride ?? '').trim();
-              if (spokenText.length === 0) continue;
-              const profile: TtsVoiceProfile | undefined =
-                oneshotRegistry?.resolveVoice(beat.speakerId) ?? tts.voiceFor(beat.speakerId);
-              if (profile === undefined) continue;
+              const planned = plannedTts[idx];
+              if (planned === undefined) continue;
+              const { beat, profile, spokenText } = planned;
               const res = await tts.synthesize({
                 lineId: beat.id,
                 characterId: beat.speakerId,
@@ -2122,6 +2175,13 @@ export async function createExportBridgeAdapter(
           bgmTracks,
           seTracks,
           voiceTracks,
+          ttsOkLines: voiceWavs.size,
+          ttsUnconfiguredVoiceLines,
+          ttsUnconfiguredVoiceCharacterIds,
+          ttsUntranslated: ttsUntranslatedBeatIds.length,
+          ttsUntranslatedLines: ttsUntranslatedBeatIds.length,
+          ttsUntranslatedBeatIds,
+          ttsSkippedNonVerbalLines,
           durationSec: Number(totalSec.toFixed(3)),
           wallMs: Date.now() - startedMs,
           phaseTimings,

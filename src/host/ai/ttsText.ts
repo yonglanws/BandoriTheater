@@ -108,6 +108,8 @@ export interface TranslateBatchOptions {
   readonly maxSpecialSceneRatio?: number;
   readonly pairwiseAddressHint?: string;
   readonly signal?: AbortSignal;
+  /** When provided, translate only `say` beats whose `id` is in this set. */
+  readonly onlyBeatIds?: readonly string[];
 }
 
 function normalizeEmotion(raw: unknown, fallback: BangEmotion): BangEmotion {
@@ -217,9 +219,11 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
       : 14;
   if (options.signal?.aborted) throw options.signal.reason ?? new Error('TTS translation aborted');
   const maxSpecialRatio = options.maxSpecialSceneRatio ?? 0.15;
+  const onlyBeatSet = options.onlyBeatIds !== undefined ? new Set(options.onlyBeatIds) : null;
   const sayEntries: Array<{ beat: SayBeat; index: number }> = [];
   options.story.beats.forEach((beat, index) => {
     if (beat.kind === 'say' && beat.body.trim() !== '') {
+      if (onlyBeatSet !== null && !onlyBeatSet.has(beat.id)) return;
       sayEntries.push({ beat, index });
     }
   });

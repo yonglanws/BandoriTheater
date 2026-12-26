@@ -1,14 +1,14 @@
 /**
- * BanG Dream! 35-character Irodori-TTS one-shot voice registry (`main120_cap7`).
+ * BanG Dream! Irodori-TTS one-shot voice registry (`main120_cap7` pack, 45 canonical characters).
  *
  * Loads operator-supplied `plugin_config_oneshot_bang.json` (e.g. from
- * `D:\Users\桌面\TTS\deliverables_oneshot_bang\plugin_config_oneshot_bang.json`
- * via `BANDORI_TTS_ONESHOT_CONFIG`) without committing any `.wav` or model
- * binaries into git.
+ * `plugin_config_oneshot_bang.json` via `BANDORI_TTS_ONESHOT_CONFIG`) without
+ * committing any `.wav` or model binaries into git. Character IDs and names
+ * come from `CHARACTER_PROFILES` ground truth (MyGO 36..40, Mujica 337..341).
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { getCharacterProfile } from '../../common/bandori/characters.js';
+import { CHARACTER_PROFILES } from '../../common/bandori/characters.js';
 import type { TtsVoiceProfile } from './ttsClient.js';
 
 export const ONESHOT_DEFAULT_RECIPE = 'main120_cap7' as const;
@@ -63,41 +63,20 @@ export interface OneshotBangRegistry {
   readonly serverRefRoot: string;
   readonly localRoot: string;
   readonly byCharacterId: ReadonlyMap<number, OneshotCharacterVoice>;
+  /** Number of characters resolved from `persona_storage`. */
+  readonly loadedCount: number;
+  /** `persona_id` keys from `persona_storage` that could not be mapped to a character ID. */
+  readonly unmatchedPersonaIds: readonly string[];
   resolveVoice(characterId: number, emotion?: string): TtsVoiceProfile | undefined;
 }
 
-/** Canonical Bestdori characterId (1..35) -> deliverables directory romaji. */
-export const BANDORI_ROMAJI_BY_ID: Readonly<Record<number, string>> = {
-  1: 'kasumi',
-  2: 'tae',
-  3: 'rimi',
+/**
+ * Historical local deliverables directory slugs where `name.en`'s given name
+ * differs from the directory slug (e.g. `Moca` -> `moka`, `Rei` -> `layer`).
+ */
+const LEGACY_DIR_SLUG_OVERRIDES: Readonly<Record<number, string>> = {
   4: 'saaya',
-  5: 'arisa',
-  6: 'ran',
   7: 'moka',
-  8: 'himari',
-  9: 'tomoe',
-  10: 'tsugumi',
-  11: 'kokoro',
-  12: 'kaoru',
-  13: 'hagumi',
-  14: 'kanon',
-  15: 'misaki',
-  16: 'aya',
-  17: 'hina',
-  18: 'chisato',
-  19: 'maya',
-  20: 'eve',
-  21: 'yukina',
-  22: 'sayo',
-  23: 'lisa',
-  24: 'ako',
-  25: 'rinko',
-  26: 'mashiro',
-  27: 'toko',
-  28: 'nanami',
-  29: 'tsukushi',
-  30: 'rui',
   31: 'layer',
   32: 'lock',
   33: 'masking',
@@ -105,21 +84,69 @@ export const BANDORI_ROMAJI_BY_ID: Readonly<Record<number, string>> = {
   35: 'chuchu',
 };
 
+function deriveRomajiSlug(id: number, enName: string): string {
+  const override = LEGACY_DIR_SLUG_OVERRIDES[id];
+  if (override !== undefined) return override;
+  const given = (enName.split(' ')[0] ?? '').toLowerCase().replace(/[^a-z0-9-]/g, '');
+  return given !== '' ? given : `character-${id}`;
+}
+
+/**
+ * Canonical characterId -> local directory slug for ALL 45 `CHARACTER_PROFILES`
+ * (derived from `name.en` given name plus legacy directory overrides, never
+ * truncated at ID 35).
+ */
+export const BANDORI_ROMAJI_BY_ID: Readonly<Record<number, string>> = Object.fromEntries(
+  CHARACTER_PROFILES.map((profile) => [profile.id, deriveRomajiSlug(profile.id, profile.name.en)]),
+);
+
 function normalizePersonaKey(raw: string): string {
   return raw.replace(/[\s\u3000（）()]/g, '').toLowerCase();
 }
 
+function stripParentheticals(raw: string): string {
+  return raw.replace(/[（(][^）)]*[）)]/g, '').trim();
+}
+
+function extractParentheticals(raw: string): string[] {
+  const out: string[] = [];
+  const re = /[（(]([^（）()]+)[）)]/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(raw)) !== null) {
+    const inner = match[1]?.trim();
+    if (inner !== undefined && inner !== '') out.push(inner);
+  }
+  return out;
+}
+
 function buildPersonaLookup(): Map<string, number> {
   const map = new Map<string, number>();
-  for (const [idStr, romaji] of Object.entries(BANDORI_ROMAJI_BY_ID)) {
-    const id = Number(idStr);
-    const profile = getCharacterProfile(id);
-    if (profile !== undefined) {
-      map.set(normalizePersonaKey(profile.name.cn), id);
-      map.set(normalizePersonaKey(profile.name.jp), id);
+
+  // Pass 1: full localized names, name segments, stage/parenthetical aliases,
+  // and canonical slugs (authoritative keys — later given names never overwrite).
+  for (const profile of CHARACTER_PROFILES) {
+    const id = profile.id;
+    map.set(normalizePersonaKey(profile.name.cn), id);
+    for (const part of profile.name.cn.split('/')) {
+      const key = normalizePersonaKey(part);
+      if (key !== '') map.set(key, id);
     }
-    map.set(romaji, id);
+    map.set(normalizePersonaKey(profile.name.jp), id);
+    map.set(normalizePersonaKey(stripParentheticals(profile.name.jp)), id);
+    map.set(normalizePersonaKey(profile.name.en), id);
+    map.set(normalizePersonaKey(stripParentheticals(profile.name.en)), id);
+    for (const inner of [
+      ...extractParentheticals(profile.name.jp),
+      ...extractParentheticals(profile.name.en),
+      ...extractParentheticals(profile.name.cn),
+    ]) {
+      const key = normalizePersonaKey(inner);
+      if (key !== '' && !map.has(key)) map.set(key, id);
+    }
+    const slug = BANDORI_ROMAJI_BY_ID[id];
+    if (slug !== undefined) map.set(normalizePersonaKey(slug), id);
   }
+
   // Known display aliases in plugin_config_oneshot_bang.json.
   map.set(normalizePersonaKey('奥泽美咲（米歇尔）'), 15);
   map.set(normalizePersonaKey('CHU²（珠手知由）'), 35);
@@ -127,6 +154,15 @@ function buildPersonaLookup(): Map<string, number> {
   map.set(normalizePersonaKey('LOCK（朝日六花）'), 32);
   map.set(normalizePersonaKey('MASKING（佐藤益木）'), 33);
   map.set(normalizePersonaKey('PAREO（鳰原令王那）'), 34);
+
+  // Pass 2: English given names (`Tomori`, `Uika`, `Sakiko`) — never overwrite
+  // a key already claimed by a different character ID.
+  for (const profile of CHARACTER_PROFILES) {
+    const given = profile.name.en.split(' ')[0] ?? '';
+    const key = normalizePersonaKey(given);
+    if (key !== '' && !map.has(key)) map.set(key, profile.id);
+  }
+
   return map;
 }
 
@@ -152,13 +188,18 @@ export function createBangOneshotRegistry(
   }
 
   const byCharacterId = new Map<number, OneshotCharacterVoice>();
+  const unmatchedPersonaIds: string[] = [];
   for (const entry of raw.persona_storage ?? []) {
-    if (!entry.persona_id || !entry.ref_audio_path) continue;
+    if (!entry.persona_id) continue;
     const key = normalizePersonaKey(entry.persona_id);
     const characterId = lookup.get(key);
-    if (characterId === undefined) continue;
-    const romaji = BANDORI_ROMAJI_BY_ID[characterId];
-    if (!romaji) continue;
+    if (characterId === undefined) {
+      unmatchedPersonaIds.push(entry.persona_id);
+      continue;
+    }
+    if (!entry.ref_audio_path) continue;
+    // Never drop a provided ref_audio_path because a static slug table missed an ID.
+    const romaji = BANDORI_ROMAJI_BY_ID[characterId] ?? `character-${characterId}`;
     const localRefWav =
       localRoot.length > 0 ? path.join(localRoot, romaji, 'emotion_refs', 'main.wav') : '';
     byCharacterId.set(characterId, {
@@ -180,6 +221,8 @@ export function createBangOneshotRegistry(
     serverRefRoot: raw.server_ref_root ?? '',
     localRoot,
     byCharacterId,
+    loadedCount: byCharacterId.size,
+    unmatchedPersonaIds,
     resolveVoice(characterId: number, emotion = '平静'): TtsVoiceProfile | undefined {
       const voice = byCharacterId.get(characterId);
       if (voice === undefined) return undefined;

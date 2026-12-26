@@ -573,9 +573,22 @@ export function buildStoryService(
       });
       throwIfRequestAborted(signal);
       await rememberStory(revised.story);
+      const extraDiagnostics: Diagnostic[] = [
+        ...revised.warnings.map((message) => ({
+          severity: 'WARN' as const,
+          code: 'REVISE_WARNING',
+          message,
+        })),
+        ...revised.ttsUntranslatedBeatIds.map((beatId) => ({
+          severity: 'WARN' as const,
+          code: 'TTS_UNTRANSLATED',
+          message: `Revised line ${beatId} could not be translated to Japanese; left untranslated rather than reading stale text`,
+          beatId,
+        })),
+      ];
       return {
         story: revised.story,
-        diagnostics: lintToDiagnostics(revised.lint),
+        diagnostics: [...lintToDiagnostics(revised.lint), ...extraDiagnostics],
       };
     },
 
@@ -768,8 +781,13 @@ export async function createHostRuntime(options: HostRuntimeOptions = {}): Promi
         if (profile !== undefined) voices[characterId] = profile;
       }
       logger.info(
-        `[tts] loaded oneshot registry (${oneshotRegistry.byCharacterId.size} voices, recipe=${oneshotRegistry.recipe})`,
+        `[tts] loaded oneshot registry (loadedCount=${oneshotRegistry.loadedCount}, recipe=${oneshotRegistry.recipe}, unmatched=${oneshotRegistry.unmatchedPersonaIds.length})`,
       );
+      if (oneshotRegistry.unmatchedPersonaIds.length > 0) {
+        logger.warn(
+          `[tts] oneshot persona_storage unmatched persona_id(s) (${oneshotRegistry.unmatchedPersonaIds.length}): ${oneshotRegistry.unmatchedPersonaIds.slice(0, 5).join(', ')}`,
+        );
+      }
     } catch (error) {
       logger.warn(
         `[tts] failed to load oneshot registry "${oneshotPath}": ${describeError(error)}`,

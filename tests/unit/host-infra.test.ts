@@ -1018,6 +1018,61 @@ describe('bangOneshotRegistry (35-char main120_cap7)', () => {
     expect(reg.byCharacterId.get(1)?.localRefWav).toContain('kasumi');
   });
 
+  it('resolves MyGO 36..40 and Mujica 337..341 by ground-truth names, romaji slugs and given names', async () => {
+    const { BANDORI_ROMAJI_BY_ID } = await import('../../src/host/tts/bangOneshotRegistry.js');
+    expect(Object.keys(BANDORI_ROMAJI_BY_ID)).toHaveLength(45);
+    expect(BANDORI_ROMAJI_BY_ID[36]).toBe('tomori');
+    expect(BANDORI_ROMAJI_BY_ID[337]).toBe('uika');
+    expect(BANDORI_ROMAJI_BY_ID[341]).toBe('sakiko');
+
+    const reg = createBangOneshotRegistry(
+      {
+        persona_storage: [
+          { persona_id: 'tomori', ref_audio_path: '/refs/x.wav' },
+          { persona_id: '高松 灯', ref_audio_path: '/refs/tomori-cn.wav' },
+          { persona_id: 'uika', ref_audio_path: '/refs/uika.wav' },
+          { persona_id: '三角 初华', ref_audio_path: '/refs/uika-cn.wav' },
+          { persona_id: 'Doloris', ref_audio_path: '/refs/doloris.wav' },
+          { persona_id: 'Sakiko', ref_audio_path: '/refs/sakiko.wav' },
+          { persona_id: '丰川 祥子', ref_audio_path: '/refs/sakiko-cn.wav' },
+          { persona_id: 'Umiri', ref_audio_path: '/refs/umiri.wav' },
+          { persona_id: 'Nyamu', ref_audio_path: '/refs/nyamu.wav' },
+          { persona_id: 'Mutsumi', ref_audio_path: '/refs/mutsumi.wav' },
+          { persona_id: 'anon', ref_audio_path: '/refs/anon.wav' },
+          { persona_id: 'Rana', ref_audio_path: '/refs/rana.wav' },
+          { persona_id: 'Soyo', ref_audio_path: '/refs/soyo.wav' },
+          { persona_id: 'Taki', ref_audio_path: '/refs/taki.wav' },
+          { persona_id: '不存在角色xyz', ref_audio_path: '/refs/unknown.wav' },
+        ],
+      },
+      '/local/root',
+    );
+
+    // Ground truth from characters.ts: 337 = Uika Misumi, 341 = Sakiko Togawa (not shifted!).
+    expect(reg.resolveVoice(36)?.refWav).toBe('/refs/tomori-cn.wav');
+    expect(reg.resolveVoice(37)?.refWav).toBe('/refs/anon.wav');
+    expect(reg.resolveVoice(38)?.refWav).toBe('/refs/rana.wav');
+    expect(reg.resolveVoice(39)?.refWav).toBe('/refs/soyo.wav');
+    expect(reg.resolveVoice(40)?.refWav).toBe('/refs/taki.wav');
+    expect(reg.resolveVoice(337)?.refWav).toBe('/refs/doloris.wav');
+    expect(reg.resolveVoice(338)?.refWav).toBe('/refs/mutsumi.wav');
+    expect(reg.resolveVoice(339)?.refWav).toBe('/refs/umiri.wav');
+    expect(reg.resolveVoice(340)?.refWav).toBe('/refs/nyamu.wav');
+    expect(reg.resolveVoice(341)?.refWav).toBe('/refs/sakiko-cn.wav');
+    expect(reg.resolveVoice(338)).toBeDefined();
+
+    // 10 distinct characters (all 5 MyGO + all 5 Mujica) even with multiple aliases each.
+    expect(reg.loadedCount).toBe(10);
+    expect(reg.byCharacterId.size).toBe(10);
+    for (const id of [36, 37, 38, 39, 40, 337, 338, 339, 340, 341]) {
+      expect(reg.resolveVoice(id), `voice ${id}`).toBeDefined();
+    }
+    expect(reg.unmatchedPersonaIds).toEqual(['不存在角色xyz']);
+    // Local ref path always derived (never dropped for any matched character).
+    expect(reg.byCharacterId.get(337)?.localRefWav).toContain('uika');
+    expect(reg.byCharacterId.get(341)?.localRefWav).toContain('sakiko');
+  });
+
   it('forwards optional main120_cap7 params into Irodori request payload', () => {
     const payload = buildTtsRequestPayload(
       {

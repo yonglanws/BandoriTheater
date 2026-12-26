@@ -55,15 +55,29 @@ export function isJapaneseSpeechText(text: string): boolean {
   return core.replace(/[^\u4e00-\u9fff]/g, '').length <= 2;
 }
 
-/** Sanitize TTS caption: strip age/gender/timbre terms that fight the reference WAV. */
+const CAPTION_IDENTITY_WORDS_RE =
+  /(?:男性|女性|少年|少女|老人|子供|高校生|大学生|男の子|女の子|お姉さん|お兄さん)/g;
+const HAN_RE = /\p{Script=Han}/u;
+const KANA_CAPTION_RE = /[ぁ-んァ-ヶ]/u;
+
+/**
+ * Sanitize TTS caption: strip age/gender/timbre identity terms that fight the
+ * reference WAV, and replace non-Japanese (Han-only without kana) captions with
+ * the Japanese `DEFAULT_EMOTION_CAPTIONS` prosody fallback.
+ *
+ * Only applied to `ttsCaption` — never to spoken `textOverride` (`isJapaneseSpeechText`).
+ */
 export function sanitizeTtsCaption(caption: string, emotion?: BangEmotion): string {
+  const fallback =
+    emotion !== undefined ? DEFAULT_EMOTION_CAPTIONS[emotion] : DEFAULT_EMOTION_CAPTIONS['平静'];
   const cleaned = caption
     .replace(/\b(?:male|female|boy|girl|man|woman|child|elderly|young)\b/gi, '')
-    .replace(/[男性女性少年少女老人子供]{2}/g, '')
+    .replace(CAPTION_IDENTITY_WORDS_RE, '')
     .replace(/\s+/g, ' ')
     .trim();
-  if (cleaned !== '') return cleaned.slice(0, 96);
-  return emotion ? DEFAULT_EMOTION_CAPTIONS[emotion] : DEFAULT_EMOTION_CAPTIONS['平静'];
+  if (cleaned === '') return fallback;
+  if (HAN_RE.test(cleaned) && !KANA_CAPTION_RE.test(cleaned)) return fallback;
+  return cleaned.slice(0, 96);
 }
 
 /** Infer a sensible coarse emotion from Live2D motion/expression & text cues. */

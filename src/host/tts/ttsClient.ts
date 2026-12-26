@@ -15,6 +15,7 @@ import path from 'node:path';
 
 import { DEFAULT_CONFIG, type TtsConfig, type TtsProvider } from '../../common/configSchema.js';
 import type { LipSyncMode } from '../../common/storySchema.js';
+import { DEFAULT_EMOTION_CAPTIONS } from '../ai/ttsText.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -148,10 +149,29 @@ export function sanitizeTtsCaption(caption: string | undefined): string {
     joined.length > TTS_CAPTION_MAX_CHARS ? joined.slice(0, TTS_CAPTION_MAX_CHARS).trim() : joined;
 
   // Strip voice-identity words that fight the reference audio.
-  return capped
+  const cleaned = capped
     .replace(/\b(?:male|female|boy|girl|man|woman|child|elderly|young)\b/gi, '')
+    .replace(/(?:男性|女性|少年|少女|老人|子供|高校生|大学生|男の子|女の子|お姉さん|お兄さん)/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+  if (cleaned === '') return '';
+  // Reject Chinese-only / kana-less Han captions (never reject spoken ttsText here).
+  if (/\p{Script=Han}/u.test(cleaned) && !/[ぁ-んァ-ヶ]/u.test(cleaned)) return '';
+  return cleaned;
+}
+
+/**
+ * Resolve the outgoing Irodori caption without ever sending `caption: ''`:
+ * request caption -> `voice.caption` -> Japanese default prosody caption.
+ */
+function resolveRequestCaption(request: TtsSynthesisRequest): string {
+  if (request.caption !== undefined && request.caption.trim() !== '') {
+    const primary = sanitizeTtsCaption(request.caption);
+    if (primary !== '') return primary;
+  }
+  const voiceCaption = sanitizeTtsCaption(request.voice?.caption);
+  if (voiceCaption !== '') return voiceCaption;
+  return DEFAULT_EMOTION_CAPTIONS['平静'];
 }
 
 /**
@@ -311,7 +331,7 @@ export function buildTtsRequestPayload(
   const baseUrl = normalizeBaseUrl(config.baseUrl);
   if (baseUrl === '' || config.provider === 'none') return null;
 
-  const caption = sanitizeTtsCaption(request.caption ?? request.voice?.caption);
+  const caption = resolveRequestCaption(request);
   const refWav = request.voice?.refWav ?? '';
   const speed = clampTtsSpeed(request.speed, {
     specialScene: request.specialScene,
@@ -439,8 +459,9 @@ export class TtsClient {
 
   /** Synthesize a line; never throws — failures return a silent WAV fallback. */
   async synthesize(request: TtsSynthesisRequest): Promise<TtsAudioResult> {
-    const caption = sanitizeTtsCaption(request.caption ?? request.voice?.caption);
-    const emotion = (request.emotion ?? caption).trim() || 'neutral';
+    const rawCaption = sanitizeTtsCaption(request.caption ?? request.voice?.caption);
+    const caption = resolveRequestCaption(request);
+    const emotion = (request.emotion ?? rawCaption).trim() || 'neutral';
     const refWav = request.voice?.refWav ?? '';
 
     const fallback = (reason: string): TtsAudioResult => ({

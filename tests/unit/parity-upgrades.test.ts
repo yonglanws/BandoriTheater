@@ -266,13 +266,13 @@ describe('dialogue polish, voice direction, and director review', () => {
   it('attaches voice captions without breaking lipSyncMode=2 and applies director patches', async () => {
     const story = sampleStory();
     const voiceLlm = createMockLlmClient(() =>
-      JSON.stringify({ directions: [{ id: 'say-1', ttsCaption: '轻声、带犹豫' }] }),
+      JSON.stringify({ directions: [{ id: 'say-1', ttsCaption: '少し囁くように、戸惑いながら' }] }),
     );
     const voiced = await directBandoriVoices({ story, personas, llm: voiceLlm });
     expect(voiced.directedCount).toBe(1);
     const s1 = voiced.story.beats.find((b) => b.id === 'say-1');
     const s2 = voiced.story.beats.find((b) => b.id === 'say-2');
-    expect(s1?.kind === 'say' ? s1.voice?.ttsCaption : '').toBe('轻声、带犹豫');
+    expect(s1?.kind === 'say' ? s1.voice?.ttsCaption : '').toBe('少し囁くように、戸惑いながら');
     expect(s2?.kind === 'say' ? s2.lipSyncMode : 0).toBe(2);
 
     const revLlm = createMockLlmClient(() =>

@@ -24,6 +24,7 @@ import { formatCurveVerifiedExpressions, loadCostumeLive2dSemantics } from './li
 import type { LlmClient, LlmMessage } from './llmClient.js';
 import { actingPersonaPrompt, dialoguePersonaPrompt, type PersonaEntry } from './personas.js';
 import { LINE_LIMITS, TERSE_CHARACTER_IDS, type StoryLanguage } from './prompts.js';
+import { inferEmotionFromBeat, sanitizeTtsCaption } from './ttsText.js';
 
 export interface PolishDialogueLine {
   readonly id: string;
@@ -190,7 +191,8 @@ export async function directBandoriVoices(
     'You are the voice recording director for BanG Dream! TTS synthesis.',
     hasJpVoice
       ? 'For each `say` beat, return a concise JAPANESE prosody/delivery caption (2–3 short phrases, e.g. "少し早口で、明るく" / "落ち着いたトーンで、間を置いて", never age/gender/voice identity).'
-      : 'For each `say` beat, return a concise emotional delivery caption (≤18 chars describing delivery/prosody ONLY, never age/gender/voice identity).',
+      : 'For each `say` beat, return a concise JAPANESE prosody/delivery caption (2–3 short phrases with kana, e.g. "少し落ち着いて、柔らかく", never age/gender/voice identity).',
+    'Every `ttsCaption` MUST be natural Japanese with kana (never Chinese or romaji-only).',
     'Return ONE JSON object: `{ "directions": [{ "id": "beat_id", "ttsCaption": "..." }] }`.',
     'Skip beats that need no special note.',
     actingBlock,
@@ -226,7 +228,12 @@ export async function directBandoriVoices(
         typeof row?.ttsCaption === 'string' &&
         row.ttsCaption.trim() !== ''
       ) {
-        dirMap.set(row.id.trim(), row.ttsCaption.trim().slice(0, 48));
+        const id = row.id.trim();
+        const targetBeat = sayBeats.find((b) => b.id === id);
+        const emotion = targetBeat !== undefined ? inferEmotionFromBeat(targetBeat) : undefined;
+        // Route through sanitizeTtsCaption so Chinese / kana-less model outputs
+        // never overwrite Japanese captions (falls back to Japanese default).
+        dirMap.set(id, sanitizeTtsCaption(row.ttsCaption, emotion));
       }
     }
   }

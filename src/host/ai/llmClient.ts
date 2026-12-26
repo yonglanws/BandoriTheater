@@ -6,7 +6,7 @@
  * Zero external SDKs: a single injectable `fetch` (plus an injectable `sleep`
  * and an optional scripted `mock`) keeps the whole module hermetic in tests.
  */
-import type { AiConfig } from '../../common/configSchema.js';
+import type { AiConfig, StageModelOverride } from '../../common/configSchema.js';
 
 // ---------------------------------------------------------------------------
 // Messages & config
@@ -40,8 +40,8 @@ export interface LlmClientConfig {
   maxTokens?: number;
   /** `'auto'` sends `response_format: json_object` and drops it on 400/422. */
   jsonMode?: 'auto' | 'off';
-  /** Per-stage primary model override (`{ plan: 'qwen3:32b', script: '…' }`). */
-  stageModels?: Readonly<Record<string, string>>;
+  /** Per-stage primary model override (string or `{ model, fallbackModels, temperature, maxTokens }`, plus `'*'` wildcard). */
+  stageModels?: Readonly<Record<string, StageModelOverride>>;
   /** Extra HTTP headers. */
   headers?: Readonly<Record<string, string>>;
 }
@@ -154,31 +154,108 @@ export class LlmJsonError extends LlmError {
 // JSON extraction + truncated JSON salvage
 // ---------------------------------------------------------------------------
 
-/** Strip ```json fences and return the first balanced JSON object/array. */
-export function extractJsonPayload(text: string): string {
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
-  const body = (fenced?.[1] ?? text).trim();
-  const start = body.search(/[[{]/);
-  if (start < 0) return body;
-  let depth = 0;
+function topLevelSpans(segment: string, baseOffset: number): Array<{ start: number; end: number }> {
+  const openStack: Array<{ pos: number; expected: string }> = [];
+  const intervals: Array<{ start: number; end: number }> = [];
   let inString = false;
   let escaped = false;
-  for (let i = start; i < body.length; i += 1) {
-    const ch = body.charAt(i);
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment.charAt(i);
     if (inString) {
-      if (escaped) escaped = false;
+      // Raw unescaped newlines cannot appear inside JSON strings; reset for prose lines.
+      if (ch === '\n') {
+        inString = false;
+        escaped = false;
+      } else if (escaped) escaped = false;
       else if (ch === '\\') escaped = true;
       else if (ch === '"') inString = false;
       continue;
     }
     if (ch === '"') inString = true;
-    else if (ch === '{' || ch === '[') depth += 1;
+    else if (ch === '{') openStack.push({ pos: i, expected: '}' });
+    else if (ch === '[') openStack.push({ pos: i, expected: ']' });
     else if (ch === '}' || ch === ']') {
-      depth -= 1;
-      if (depth === 0) return body.slice(start, i + 1);
+      const top = openStack[openStack.length - 1];
+      if (top !== undefined && top.expected === ch) {
+        openStack.pop();
+        intervals.push({ start: top.pos, end: i + 1 });
+      }
     }
   }
-  return body.slice(start);
+  for (const open of openStack) {
+    intervals.push({ start: open.pos, end: segment.length });
+  }
+  // Keep only intervals not strictly contained inside another interval: nested
+  // `{...}` / `[...]` children can never hijack an outer JSON object/array.
+  const roots = intervals.filter(
+    (iv) =>
+      !intervals.some(
+        (other) =>
+          other !== iv &&
+          other.start <= iv.start &&
+          other.end >= iv.end &&
+          (other.start < iv.start || other.end > iv.end),
+      ),
+  );
+  return roots.map((iv) => ({ start: baseOffset + iv.start, end: baseOffset + iv.end }));
+}
+
+/**
+ * Extract a JSON object/array payload. Prefers the LAST parseable TOP-LEVEL
+ * candidate (models often emit illustrative `{...}` examples before the real
+ * answer); falls back to the latest top-level span for truncation salvage.
+ */
+export function extractJsonPayload(text: string): string {
+  const candidates: Array<{ start: number; candidate: string }> = [];
+  for (const match of text.matchAll(/```(?:json)?[ \t]*\r?\n?([\s\S]*?)```/gi)) {
+    const body = (match[1] ?? '').trim();
+    if (body === '') continue;
+    const index = match.index ?? 0;
+    const bodyStart = index + match[0].indexOf(body);
+    candidates.push({ start: bodyStart, candidate: body });
+  }
+
+  // Split on blank lines so a stray `{` in one prose paragraph cannot swallow
+  // a complete JSON object in a later paragraph, while multi-line pretty JSON
+  // inside a paragraph stays intact.
+  let segmentStart = 0;
+  const segments: Array<{ start: number; text: string }> = [];
+  for (const match of text.matchAll(/\r?\n[ \t\r]*\r?\n/g)) {
+    const idx = match.index ?? 0;
+    segments.push({ start: segmentStart, text: text.slice(segmentStart, idx) });
+    segmentStart = idx + match[0].length;
+  }
+  segments.push({ start: segmentStart, text: text.slice(segmentStart) });
+
+  for (const seg of segments) {
+    for (const span of topLevelSpans(seg.text, seg.start)) {
+      const candidate = text.slice(span.start, span.end).trim();
+      if (candidate !== '') candidates.push({ start: span.start, candidate });
+    }
+  }
+  candidates.sort((a, b) => b.start - a.start);
+
+  const seen = new Set<string>();
+  for (const item of candidates) {
+    if (item.candidate === '' || seen.has(item.candidate)) continue;
+    seen.add(item.candidate);
+    try {
+      const parsed = JSON.parse(item.candidate) as unknown;
+      if (parsed !== null && typeof parsed === 'object') return item.candidate;
+    } catch {
+      // Try the next earlier candidate; latest top-level span is kept as salvage fallback.
+    }
+  }
+  const fallback = candidates.find((c) => c.candidate !== '')?.candidate;
+  return fallback ?? text.trim();
+}
+
+export function isAbortError(error: unknown, signal?: AbortSignal): boolean {
+  return (
+    signal?.aborted === true ||
+    error instanceof LlmAbortError ||
+    (error instanceof Error && (error.name === 'LlmAbortError' || error.name === 'AbortError'))
+  );
 }
 
 /**
@@ -304,9 +381,14 @@ export class LlmClient {
   > &
     LlmClientConfig;
   private readonly fetchImpl: typeof fetch | undefined;
-  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly sleepImpl: (ms: number) => Promise<void>;
+  private readonly hasCustomSleep: boolean;
   private readonly mock: LlmMockHandler | undefined;
   private readonly controllers = new Set<AbortController>();
+  private readonly abortLinks = new Map<
+    AbortController,
+    { signal: AbortSignal; handler: () => void }
+  >();
 
   constructor(config: LlmClientConfig = {}, deps: LlmClientDeps = {}) {
     this.config = {
@@ -324,7 +406,8 @@ export class LlmClient {
       jsonMode: config.jsonMode ?? 'auto',
     };
     this.fetchImpl = deps.fetch;
-    this.sleep = deps.sleep ?? defaultSleep;
+    this.sleepImpl = deps.sleep ?? defaultSleep;
+    this.hasCustomSleep = deps.sleep !== undefined;
     this.mock = deps.mock;
   }
 
@@ -334,10 +417,28 @@ export class LlmClient {
     return this.config.baseUrl !== '' && this.config.model !== '';
   }
 
-  /** Model chain for a stage: primary → `fallbackModels`, de-duplicated. */
+  private stageOverrideFor(stage?: string): {
+    model?: string;
+    fallbackModels?: readonly string[];
+    temperature?: number;
+    maxTokens?: number;
+  } {
+    const raw =
+      (stage !== undefined ? this.config.stageModels?.[stage] : undefined) ??
+      this.config.stageModels?.['*'];
+    if (raw === undefined) return {};
+    if (typeof raw === 'string') return { model: raw };
+    return raw;
+  }
+
+  /** Model chain for a stage: stage override → primary → `fallbackModels`, de-duplicated. */
   chainFor(stage?: string): string[] {
-    const stageModel = stage === undefined ? undefined : this.config.stageModels?.[stage];
-    const raw = [stageModel ?? this.config.model, ...(this.config.fallbackModels ?? [])];
+    const ov = this.stageOverrideFor(stage);
+    const raw = [
+      ov.model ?? this.config.model,
+      ...(ov.fallbackModels ?? []),
+      ...(this.config.fallbackModels ?? []),
+    ];
     return [
       ...new Set(raw.filter((model): model is string => typeof model === 'string' && model !== '')),
     ];
@@ -345,8 +446,10 @@ export class LlmClient {
 
   /** Abort every in-flight request (graceful shutdown). */
   abortAll(): void {
-    for (const controller of this.controllers) controller.abort();
-    this.controllers.clear();
+    for (const controller of [...this.controllers]) {
+      controller.abort();
+      this.releaseAbort(controller);
+    }
   }
 
   private linkAbort(signal: AbortSignal | undefined): AbortController {
@@ -354,12 +457,21 @@ export class LlmClient {
     this.controllers.add(controller);
     if (signal !== undefined) {
       if (signal.aborted) controller.abort();
-      else signal.addEventListener('abort', () => controller.abort(), { once: true });
+      else {
+        const handler = (): void => controller.abort();
+        this.abortLinks.set(controller, { signal, handler });
+        signal.addEventListener('abort', handler, { once: true });
+      }
     }
     return controller;
   }
 
   private releaseAbort(controller: AbortController): void {
+    const link = this.abortLinks.get(controller);
+    if (link !== undefined) {
+      link.signal.removeEventListener('abort', link.handler);
+      this.abortLinks.delete(controller);
+    }
     this.controllers.delete(controller);
   }
 
@@ -367,16 +479,67 @@ export class LlmClient {
     if (controller.signal.aborted || signal?.aborted === true) throw new LlmAbortError();
   }
 
+  private async waitBeforeRetry(ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal === undefined) {
+      await this.sleepImpl(ms);
+      return;
+    }
+    if (signal.aborted) throw new LlmAbortError();
+    if (this.hasCustomSleep) {
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = (): void => {
+          signal.removeEventListener('abort', onAbort);
+          reject(new LlmAbortError());
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        Promise.resolve(this.sleepImpl(ms)).then(
+          () => {
+            signal.removeEventListener('abort', onAbort);
+            resolve();
+          },
+          (error: unknown) => {
+            signal.removeEventListener('abort', onAbort);
+            reject(error);
+          },
+        );
+      });
+      return;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = (): void => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+        reject(new LlmAbortError());
+      };
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
   /** Complete a chat request through the model chain (mock-aware). */
   async complete(request: LlmRequest): Promise<LlmResponse> {
+    if (request.signal?.aborted) throw new LlmAbortError();
+    const ov = this.stageOverrideFor(request.stage);
+    const effectiveRequest: LlmRequest = {
+      ...request,
+      ...(request.temperature === undefined && ov.temperature !== undefined
+        ? { temperature: ov.temperature }
+        : {}),
+      ...(request.maxTokens === undefined && ov.maxTokens !== undefined
+        ? { maxTokens: ov.maxTokens }
+        : {}),
+    };
     const chain =
-      request.models !== undefined && request.models.length > 0
-        ? [...request.models]
-        : this.chainFor(request.stage);
+      effectiveRequest.models !== undefined && effectiveRequest.models.length > 0
+        ? [...effectiveRequest.models]
+        : this.chainFor(effectiveRequest.stage);
     const models = chain.length > 0 ? chain : [this.config.model || 'mock-model'];
 
     if (this.mock !== undefined) {
-      return this.completeWithMock(models, request);
+      return this.completeWithMock(models, effectiveRequest);
     }
 
     if (this.config.baseUrl === '') {
@@ -388,15 +551,19 @@ export class LlmClient {
     let attempts = 0;
     let lastError: unknown = null;
     for (const model of models) {
-      let jsonMode = this.jsonModeFor(request);
+      if (effectiveRequest.signal?.aborted) throw new LlmAbortError();
+      let jsonMode = this.jsonModeFor(effectiveRequest);
       for (let attempt = 0; attempt <= this.config.maxRetries; attempt += 1) {
+        if (effectiveRequest.signal?.aborted) throw new LlmAbortError();
         attempts += 1;
         try {
-          const response = await this.callOnce(model, request, jsonMode);
+          const response = await this.callOnce(model, effectiveRequest, jsonMode);
           return { ...response, attempts };
         } catch (error) {
           lastError = error;
-          if (error instanceof LlmAbortError) throw error;
+          if (error instanceof LlmAbortError || effectiveRequest.signal?.aborted) {
+            throw new LlmAbortError();
+          }
           if (error instanceof LlmHttpError) {
             if (error.status === 401 || error.status === 403) throw error;
             if (jsonMode && (error.status === 400 || error.status === 422)) {
@@ -409,7 +576,10 @@ export class LlmClient {
             throw error;
           }
           if (attempt >= this.config.maxRetries) break;
-          await this.sleep(this.config.retryBaseMs * 2 ** attempt);
+          await this.waitBeforeRetry(
+            this.config.retryBaseMs * 2 ** attempt,
+            effectiveRequest.signal,
+          );
         }
       }
     }
@@ -457,9 +627,11 @@ export class LlmClient {
     models: readonly string[],
     request: LlmRequest,
   ): Promise<LlmResponse> {
+    if (request.signal?.aborted) throw new LlmAbortError();
     const mock = this.mock as LlmMockHandler;
     const model = models[0] ?? 'mock-model';
     const content = await mock({ model, attempt: 1, request });
+    if (request.signal?.aborted) throw new LlmAbortError();
     return {
       content,
       model,
@@ -494,20 +666,23 @@ export class LlmClient {
           ? this.buildGeminiRequest(model, request, jsonMode)
           : this.buildOpenAiRequest(model, request, jsonMode);
 
-      let response: Response;
+      let bodyText: string;
       try {
-        response = await fetchImpl(url, { ...init, signal: controller.signal });
+        const response = await fetchImpl(url, { ...init, signal: controller.signal });
+        const text = await response.text();
+        if (!response.ok) throw new LlmHttpError(response.status, text);
+        bodyText = text;
       } catch (error) {
+        if (error instanceof LlmHttpError) throw error;
         if (request.signal?.aborted === true) throw new LlmAbortError();
         if (timedOut) {
           throw new LlmTransportError(`LLM request timed out after ${this.config.timeoutMs}ms`);
         }
         if (controller.signal.aborted) throw new LlmAbortError();
-        throw new LlmTransportError(`LLM transport failure: ${(error as Error).message}`);
+        throw new LlmTransportError(
+          `LLM transport failure: ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
-
-      const bodyText = await response.text();
-      if (!response.ok) throw new LlmHttpError(response.status, bodyText);
 
       let payload: unknown;
       try {
@@ -607,6 +782,7 @@ function readContentParts(value: unknown): string {
     .map((part) => {
       if (typeof part === 'string') return part;
       const record = readRecord(part);
+      if (record?.['thought'] === true || record?.['type'] === 'thought') return '';
       return typeof record?.['text'] === 'string' ? (record['text'] as string) : '';
     })
     .join('');
@@ -685,6 +861,7 @@ export function createLlmClient(ai: AiConfig, deps: LlmClientDeps = {}): LlmClie
       maxTokens: ai.maxTokens,
       timeoutMs: ai.timeoutMs,
       maxRetries: ai.maxRetries,
+      stageModels: ai.stageModels,
     },
     deps,
   );

@@ -60,11 +60,11 @@ export const CORE_BACKGROUND_SEMANTICS: Readonly<Record<string, BackgroundSemant
     moodTags: ['warm', 'calm'],
   },
   bg01000: {
-    labelCn: 'RiNG 练习室',
+    labelCn: 'LIVEHOUSE RiNG 外观正门',
     locationGroup: 'livehouse',
-    indoor: true,
-    timeOfDay: 'indoor',
-    moodTags: ['energetic', 'warm'],
+    indoor: false,
+    timeOfDay: 'day',
+    moodTags: ['bright', 'outdoor'],
   },
 };
 

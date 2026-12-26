@@ -732,12 +732,25 @@ function lintPronouns(
   }
 }
 
-function lintHonorifics(state: LintState, beat: SayBeat, index: number): void {
+function lintHonorifics(
+  state: LintState,
+  beat: SayBeat,
+  index: number,
+  language: StoryLanguage,
+): void {
+  const textToCheck =
+    language === 'jp'
+      ? beat.body
+      : /[\u3040-\u30ff]/.test(beat.voice?.textOverride ?? '')
+        ? (beat.voice?.textOverride ?? '')
+        : '';
+  if (textToCheck === '') return;
+
   for (const rule of VOICE_HONORIFIC_RULES) {
     if (rule.speakerId !== beat.speakerId) continue;
-    const drifted = rule.drifted.find((form) => beat.body.includes(form));
+    const drifted = rule.drifted.find((form) => textToCheck.includes(form));
     if (drifted === undefined) continue;
-    const allowed = rule.allowed.some((form) => beat.body.includes(form));
+    const allowed = rule.allowed.some((form) => textToCheck.includes(form));
     if (allowed) continue;
     pushDiagnostic(
       state,
@@ -1055,7 +1068,7 @@ export function lintStoryScript(
     lintMotionExprValidity(state, beat, index, options);
     lintMidlineMotionSafety(state, beat, index, language);
     lintPronouns(state, beat, index, language);
-    lintHonorifics(state, beat, index);
+    lintHonorifics(state, beat, index, language);
     lintDuoSentinel(state, beat, index);
     lintZeroGap(state, beat, index);
 

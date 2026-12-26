@@ -1,13 +1,15 @@
 /**
- * `src/host/rag/` barrel — `'BDTH'` SQ8 vector index + GBP corpus ingestion.
- *
- * - `vectorIndex`      contiguous `Int8Array` slab + `Float32Array` scales,
- *                      cosine search with metadata filters, deterministic
- *                      BM25 + CJK-bigram lexical fallback, binary save/load
- * - `corpusIngester`   minimal GBP scenario JSON parser → scene / banter chunks
- *                      with band, character, location, era and mood metadata
+ * `src/host/rag/` barrel — `'BDTH'` SQ8 vector index, incremental hash cache,
+ * corpus chunkers, OpenAI-compatible embedding/rerank clients, and adaptive
+ * hybrid retriever.
  */
+export * from './buildOptions.js';
 export * from './corpusIngester.js';
+export * from './embeddingClient.js';
+export * from './incrementalCache.js';
+export * from './rerankClient.js';
+export * from './retriever.js';
+export * from './storyCorpus.js';
 export * from './vectorIndex.js';
 
 import type { CorpusChunk } from './corpusIngester.js';

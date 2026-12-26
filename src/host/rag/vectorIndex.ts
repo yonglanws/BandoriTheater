@@ -786,7 +786,11 @@ export class Sq8VectorIndex {
     index.ensureCapacity(count);
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     for (let row = 0; row < count; row += 1) {
-      index.scales[row] = view.getFloat32(VECTOR_HEADER_BYTES + row * 4, true);
+      const scale = view.getFloat32(VECTOR_HEADER_BYTES + row * 4, true);
+      if (!Number.isFinite(scale) || scale < 0) {
+        throw new VectorIndexFormatError(`Invalid SQ8 row scale at row ${row}: ${scale}`);
+      }
+      index.scales[row] = scale;
     }
     index.slab.set(bytes.subarray(scalesEnd, payloadEnd), 0);
     index._count = count;
@@ -796,8 +800,13 @@ export class Sq8VectorIndex {
       index.norms[row] = sq8RowNorm(index.get(row), index.scales[row] ?? 0);
     }
 
-    const embeddedRecords = readTrailingRecords(bytes, payloadEnd);
+    const embeddedRecords = readTrailingRecords(bytes, payloadEnd, count);
     const source = records ?? embeddedRecords;
+    if (source !== undefined && source !== null && source.length !== count) {
+      throw new VectorIndexFormatError(
+        `Record count mismatch: expected ${count}, received ${source.length}`,
+      );
+    }
     for (let row = 0; row < count; row += 1) {
       const record = source?.[row];
       index._records.push({
@@ -840,8 +849,12 @@ function encodeRecords(records: readonly VectorIndexRecord[]): Uint8Array {
 function readTrailingRecords(
   bytes: Uint8Array,
   offset: number,
+  expectedCount: number,
 ): readonly VectorIndexRecord[] | null {
-  if (offset + 4 > bytes.byteLength) return null;
+  if (offset === bytes.byteLength) return null;
+  if (offset + 4 > bytes.byteLength) {
+    throw new VectorIndexFormatError('Truncated SQ8 record table header');
+  }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const jsonLength = view.getUint32(offset, true);
   const start = offset + 4;
@@ -851,17 +864,32 @@ function readTrailingRecords(
     );
   }
   const json = new TextDecoder().decode(bytes.subarray(start, start + jsonLength));
-  const parsed: unknown = JSON.parse(json);
-  if (!Array.isArray(parsed)) {
-    throw new VectorIndexFormatError('Embedded record table is not a JSON array');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    throw new VectorIndexFormatError('Embedded record table is not valid JSON');
+  }
+  if (!Array.isArray(parsed) || parsed.length !== expectedCount) {
+    throw new VectorIndexFormatError(
+      `Embedded record table length mismatch: expected ${expectedCount} records`,
+    );
   }
   return parsed.map((entry, row) => {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      throw new VectorIndexFormatError(`Invalid record entry at row ${row}`);
+    }
     const record = entry as Partial<VectorIndexRecord>;
+    const meta = record.metadata;
+    if (meta !== undefined && (typeof meta !== 'object' || meta === null || Array.isArray(meta))) {
+      throw new VectorIndexFormatError(`Invalid record metadata at row ${row}`);
+    }
     return {
       id: typeof record.id === 'string' ? record.id : `row-${row}`,
       text: typeof record.text === 'string' ? record.text : '',
-      metadata: (record.metadata ?? {}) as ChunkMetadata,
-      ordinal: typeof record.ordinal === 'number' ? record.ordinal : row,
+      metadata: (meta ?? {}) as ChunkMetadata,
+      // Row position is authoritative — never trust serialized ordinals.
+      ordinal: row,
     };
   });
 }

@@ -42,9 +42,12 @@ import {
   buildPlannerMessages,
   buildRepairMessages,
   buildScriptMessages,
+  buildVoiceBible,
   estimateLineCountForDuration,
   type StoryLanguage,
 } from './prompts.js';
+import { dialoguePersonaPrompt, type PersonaEntry } from './personas.js';
+import type { BandoriRagRetriever } from '../rag/retriever.js';
 import type { ChunkMetadata, VectorFilter, VectorSearchHit } from '../rag/vectorIndex.js';
 
 // ---------------------------------------------------------------------------
@@ -1364,6 +1367,8 @@ export interface StagedGenerationOptions {
   readonly llm: LlmClient;
   readonly catalog?: StagedAssetCatalog;
   readonly exemplarSource?: ExemplarSource;
+  readonly ragRetriever?: BandoriRagRetriever;
+  readonly personas?: readonly PersonaEntry[];
   readonly language?: StoryLanguage;
   readonly bandIds?: readonly number[];
   readonly era?: string;
@@ -1517,18 +1522,51 @@ export async function generateStagedStory(
     plan.title,
     ...plan.scenes.map((scene) => `${scene.title} ${scene.mood} ${scene.telop ?? ''}`),
   ].join(' ');
-  const exemplars = retrieveExemplars(
-    options.exemplarSource,
-    exemplarQuery,
-    options.exemplarTopK ?? 4,
-    bandIds.length > 0 ? { bandIds } : undefined,
-  );
+  const castIds = plan.cast.map((member) => member.characterId);
+  let exemplars: RagExemplar[];
+  if (options.ragRetriever !== undefined) {
+    const retrieved = await options.ragRetriever.retrieve({
+      prompt: exemplarQuery,
+      stage: 'script',
+      characterIds: castIds,
+      bandIds,
+      maxChunks: options.exemplarTopK ?? 6,
+      maxCharBudget: 3600,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
+    exemplars = retrieved.items.map((item) => ({
+      id: item.id,
+      text: item.text,
+      score: item.score,
+      kind: item.sourceKind,
+      scenarioId: item.scenarioId,
+      metadata: item.metadata,
+    }));
+  } else {
+    exemplars = retrieveExemplars(
+      options.exemplarSource,
+      exemplarQuery,
+      options.exemplarTopK ?? 4,
+      bandIds.length > 0 ? { bandIds } : undefined,
+    );
+  }
+
+  const personaBlock =
+    options.personas !== undefined && options.personas.length > 0
+      ? dialoguePersonaPrompt(options.personas, castIds, {
+          era,
+          contextText: prompt,
+          maxCharsPerChar: 1800,
+        })
+      : '';
+  const voiceBible = [buildVoiceBible(castIds), personaBlock].filter(Boolean).join('\n\n');
 
   const scriptMessages = buildScriptMessages({
     prompt,
     language,
     plan,
     exemplars,
+    voiceBible,
     allowedMotions:
       Object.keys(assets.allowedMotions).length > 0
         ? assets.allowedMotions

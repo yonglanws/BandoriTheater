@@ -494,13 +494,14 @@ export interface CorpusIngestOptions {
   minChunkChars?: number;
   includeSceneChunks?: boolean;
   includeBanterChunks?: boolean;
+  includeDirectingChunks?: boolean;
   /** Fallback `location` label when the scene carries no telop. */
   locationHint?: string;
 }
 
 /** A corpus chunk ready to be embedded / indexed. */
 export interface CorpusChunk extends VectorChunk {
-  readonly kind: 'scene' | 'banter';
+  readonly kind: 'scene' | 'banter' | 'directing';
   readonly scenarioId: string;
   readonly metadata: ChunkMetadata;
 }
@@ -615,7 +616,14 @@ function buildMetadata(
   const body = talks.map((talk) => talk.body).join('\n');
   const location = slice.telop !== '' ? slice.telop : (options.locationHint ?? '');
   const mood = inferMoodBucket(body, bandIds, slice.effectTags);
+  const sourceKind =
+    kind === 'banter'
+      ? 'dialogue_voice'
+      : kind === 'directing'
+        ? 'directing_precedent'
+        : 'canon_story';
   return {
+    sourceKind,
     scenarioId,
     storyType: options.storyType ?? scenarioStoryType(scenarioId),
     era: options.era ?? inferEraFromScenarioId(scenarioId),
@@ -664,6 +672,7 @@ export function ingestParsedScenario(
   const minChars = options.minChunkChars ?? MIN_CHUNK_CHARS;
   const includeScene = options.includeSceneChunks ?? true;
   const includeBanter = options.includeBanterChunks ?? true;
+  const includeDirecting = options.includeDirectingChunks ?? false;
   const chunks: CorpusChunk[] = [];
 
   const scenes = sliceScenarioScenes(parsed);
@@ -711,6 +720,30 @@ export function ingestParsedScenario(
     }
   }
 
+  if (includeDirecting) {
+    for (const scene of scenes) {
+      const motionSummary = scene.talks
+        .filter((t) => t.motionNames.length > 0 || t.expressionNames.length > 0)
+        .slice(0, 12)
+        .map(
+          (t) =>
+            `${t.displayName || `#${t.speakerId}`}:m=${t.motionNames[0] ?? '-'},e=${t.expressionNames[0] ?? 'default'}${t.whenFinishCloseWindow ? ',close' : ''}`,
+        )
+        .join(' | ');
+      if (motionSummary === '') continue;
+      const metadata = buildMetadata(parsed, scene.talks, scene, options, 'directing');
+      const header = buildEmbeddingHeader(metadata);
+      const text = `${header}\n[directing] ${motionSummary}`;
+      chunks.push({
+        id: `${scenarioId}#directing-${scene.index}`,
+        text,
+        metadata,
+        kind: 'directing',
+        scenarioId,
+      });
+    }
+  }
+
   return chunks;
 }
 
@@ -731,5 +764,8 @@ export async function ingestGbpScenarioFile(
 /** True when `chunk` is a corpus chunk produced by this module. */
 export function isCorpusChunk(chunk: VectorChunk): chunk is CorpusChunk {
   const kind = chunk.metadata.kind;
-  return (kind === 'scene' || kind === 'banter') && typeof chunk.metadata.scenarioId === 'string';
+  return (
+    (kind === 'scene' || kind === 'banter' || kind === 'directing') &&
+    typeof chunk.metadata.scenarioId === 'string'
+  );
 }

@@ -12,7 +12,7 @@
  */
 import type { SayBeat, StoryScript } from '../../common/storySchema.js';
 import { getCharacterProfile } from '../../common/bandori/characters.js';
-import { parseJsonResponse, type LlmClient, type LlmMessage } from './llmClient.js';
+import { isAbortError, parseJsonResponse, type LlmClient, type LlmMessage } from './llmClient.js';
 
 export const BANG_EMOTIONS = ['平静', '开心', '生气', '伤心', '害羞', '惊讶'] as const;
 export type BangEmotion = (typeof BANG_EMOTIONS)[number];
@@ -28,7 +28,7 @@ export const DEFAULT_EMOTION_CAPTIONS: Readonly<Record<BangEmotion, string>> = {
 };
 
 const SIMPLIFIED_CN_ONLY_RE =
-  /[这那你我他它们说么为什关开没时过给让还觉听见话问长头门车书风电云爱乐响声边现]/;
+  /[这那你我他它们说么为什关开没时过给让还觉听见话问长头门车书风电云爱乐响边现]/;
 const KANA_RE = /[\u3040-\u30ff]/;
 const CJK_RE = /[\u4e00-\u9fff]/;
 
@@ -117,11 +117,34 @@ function normalizeEmotion(raw: unknown, fallback: BangEmotion): BangEmotion {
   return fallback;
 }
 
+function buildCanonicalJpHonorifics(castIds: readonly number[]): string {
+  const rows: string[] = [];
+  const seen = new Set<string>();
+  for (const id of castIds) {
+    const profile = getCharacterProfile(id);
+    if (!profile) continue;
+    for (const h of profile.honorifics) {
+      const target = getCharacterProfile(h.targetId);
+      if (!target) continue;
+      // Include all bandmates (even off-screen mentions like Anon -> 立希 = りっきー) and fellow cast.
+      if (target.bandId !== profile.bandId && !castIds.includes(h.targetId)) continue;
+      const line = `${profile.name.jp} → ${target.name.jp}: ${h.form}`;
+      if (!seen.has(line)) {
+        seen.add(line);
+        rows.push(line);
+      }
+    }
+  }
+  return rows.join('\n');
+}
+
 function buildTranslateMessages(
   lines: ReadonlyArray<{ beat: SayBeat; index: number }>,
   storyTitle: string,
   pairwiseAddressHint: string | undefined,
+  castIds: readonly number[],
 ): LlmMessage[] {
+  const canonicalJpHonorifics = buildCanonicalJpHonorifics(castIds);
   const items = lines.map(({ beat }) => {
     const profile = getCharacterProfile(beat.speakerId);
     const emotionHint = inferEmotionFromBeat(beat);
@@ -130,7 +153,9 @@ function buildTranslateMessages(
       speaker: beat.displayName,
       jpName: profile?.name.jp ?? beat.displayName,
       firstPerson: profile?.firstPerson ?? '私',
-      style: profile?.speakingStyle.slice(0, 80) ?? '',
+      catchphrases: profile?.catchphrases.slice(0, 4) ?? [],
+      voiceSample: profile?.voiceSample ?? '',
+      style: profile?.speakingStyle ?? '',
       cn: beat.body,
       motionCue: beat.motions.map((m) => `${m.motionName}/${m.expressionName}`).join(','),
       emotionHint,
@@ -143,6 +168,9 @@ function buildTranslateMessages(
     'Translate every Chinese subtitle line into natural, spoken Japanese matching the character voice.',
     'CRITICAL RULES:',
     '- Output MUST be natural spoken Japanese WITH kana (never leave simplified Chinese characters, never pure-kanji output).',
+    '- Follow the EXACT canonical JP call-names/honorifics listed below consistently across every line (e.g. Kasumi calls Tae `おたえ` and Rimi `りみりん`; Tomori calls Anon `あのんちゃん`; Anon calls Tomori `ともりん`).',
+    '- Match each speaker’s authentic Japanese speech register (`voiceSample` / `style` / `catchphrases`): e.g. Arisa uses rough tsundere endings (`〜だろっ！/〜じゃねーか/〜だよ`), NOT prim `〜わ/〜わね`.',
+    '- Optional Irodori inline mood emoji: add AT MOST 1 matching emoji ONLY on strong emotional lines (e.g. `😭`/`🥺` placed at the START of the clause so the opening doesn’t sound cheerful; `😆`/`😊`/`😮‍💨`/`😲`/`😠`/`🫣` sparingly; zero on calm neutral lines).',
     '- Preserve pauses (`……`), hesitation, breathing, and emotional subtext.',
     '- Choose emotion ONLY from: 平静, 开心, 生气, 伤心, 害羞, 惊讶.',
     '- `ttsCaption`: 2–3 short Japanese prosody/breath phrases describing delivery ONLY (never age, gender, or voice identity).',
@@ -154,7 +182,10 @@ function buildTranslateMessages(
 
   const user = [
     `Episode: ${storyTitle}`,
-    pairwiseAddressHint ? `Address rules:\n${pairwiseAddressHint}` : '',
+    canonicalJpHonorifics
+      ? `Canonical JP honorifics (MUST follow strictly):\n${canonicalJpHonorifics}`
+      : '',
+    pairwiseAddressHint ? `Additional address rules:\n${pairwiseAddressHint}` : '',
     'Lines to translate & direct:',
     JSON.stringify(items, null, 2),
   ]
@@ -177,8 +208,14 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
   translated: number;
   failedBeatIds: string[];
   specialSceneCount: number;
+  model: string;
 }> {
-  const batchSize = options.batchSize ?? 14;
+  const rawBatchSize = options.batchSize;
+  const batchSize =
+    rawBatchSize !== undefined && Number.isFinite(rawBatchSize)
+      ? Math.max(1, Math.min(100, Math.floor(rawBatchSize)))
+      : 14;
+  if (options.signal?.aborted) throw options.signal.reason ?? new Error('TTS translation aborted');
   const maxSpecialRatio = options.maxSpecialSceneRatio ?? 0.15;
   const sayEntries: Array<{ beat: SayBeat; index: number }> = [];
   options.story.beats.forEach((beat, index) => {
@@ -188,18 +225,30 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
   });
 
   if (sayEntries.length === 0) {
-    return { story: options.story, translated: 0, failedBeatIds: [], specialSceneCount: 0 };
+    return {
+      story: options.story,
+      translated: 0,
+      failedBeatIds: [],
+      specialSceneCount: 0,
+      model: 'skipped',
+    };
   }
 
+  const castIds = [...new Set(options.story.appearCharacters.map((c) => c.characterId))];
   const results = new Map<string, TranslatedTtsLine>();
   const failedBeatIds: string[] = [];
+  let lastModel = 'llm';
 
   for (let start = 0; start < sayEntries.length; start += batchSize) {
+    if (options.signal?.aborted) {
+      throw options.signal.reason ?? new Error('TTS translation aborted');
+    }
     const batch = sayEntries.slice(start, start + batchSize);
     const messages = buildTranslateMessages(
       batch,
       options.story.title,
       options.pairwiseAddressHint,
+      castIds,
     );
     let parsedLines: unknown[] = [];
     try {
@@ -210,9 +259,14 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
         temperature: 0.35,
         ...(options.signal === undefined ? {} : { signal: options.signal }),
       });
+      if (options.signal?.aborted) {
+        throw options.signal.reason ?? new Error('TTS translation aborted');
+      }
+      if (resp.model) lastModel = resp.model;
       const data = parseJsonResponse<{ lines?: unknown }>(resp.content);
       if (Array.isArray(data?.lines)) parsedLines = data.lines;
-    } catch {
+    } catch (err) {
+      if (isAbortError(err, options.signal)) throw err;
       parsedLines = [];
     }
 
@@ -269,6 +323,9 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
     const failedEntries = sayEntries.filter((entry) => failedBeatIds.includes(entry.beat.id));
     const rescued = new Set<string>();
     for (let start = 0; start < failedEntries.length; start += 8) {
+      if (options.signal?.aborted) {
+        throw options.signal.reason ?? new Error('TTS translation aborted');
+      }
       const batch = failedEntries.slice(start, start + 8);
       try {
         const rescueMsgs: LlmMessage[] = [
@@ -295,6 +352,9 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
           temperature: 0.25,
           ...(options.signal === undefined ? {} : { signal: options.signal }),
         });
+        if (options.signal?.aborted) {
+          throw options.signal.reason ?? new Error('TTS translation aborted');
+        }
         const data = parseJsonResponse<{ lines?: unknown }>(resp.content);
         if (!Array.isArray(data?.lines)) continue;
         for (const item of data.lines) {
@@ -322,7 +382,8 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
           });
           rescued.add(id);
         }
-      } catch {
+      } catch (err) {
+        if (isAbortError(err, options.signal)) throw err;
         // Keep failedBeatIds report accurate if rescue also fails.
       }
     }
@@ -370,5 +431,6 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
     translated: results.size,
     failedBeatIds,
     specialSceneCount: specialUsed,
+    model: lastModel,
   };
 }

@@ -29,8 +29,9 @@ pub use ffmpeg::{
 };
 pub use filter::{filter_chain_for_input, normalize_pixel_format, software_filter_chain};
 pub use probe::{
-    clear_probe_cache, parse_encoder_list, probe_encoders, probe_encoders_cached,
-    probe_results_from_names,
+    cached_lp_probe_with, clear_lp_probe_cache, clear_probe_cache, parse_encoder_list,
+    probe_encoders, probe_encoders_cached, probe_low_power_ffmpeg,
+    probe_results_from_names, probe_trial_ffmpeg_uncached, select_working_low_power,
 };
 
 /// Crate name reported by `version`.

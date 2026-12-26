@@ -10,7 +10,16 @@
 export const PIPE_FORMATS = ['yuv420p', 'nv12', 'rgba', 'mjpeg'] as const;
 export type PipeFormat = (typeof PIPE_FORMATS)[number];
 
-export const ENCODER_BACKENDS = ['auto', 'nvidia', 'intel', 'amd', 'videotoolbox', 'cpu'] as const;
+export const ENCODER_BACKENDS = [
+  'auto',
+  'nvidia',
+  'intel',
+  'amd',
+  'videotoolbox',
+  'cpu',
+  'vaapi',
+  'qsv',
+] as const;
 export type EncoderBackend = (typeof ENCODER_BACKENDS)[number];
 
 export const VIDEO_CODECS = ['h264', 'hevc'] as const;

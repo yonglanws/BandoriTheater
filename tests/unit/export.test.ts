@@ -273,8 +273,11 @@ describe('ffmpeg encoder args', () => {
     );
   });
 
-  it('builds QSV args (veryfast + async_depth 4, low_power before global_quality)', () => {
+  it('builds QSV args (veryfast + async_depth 4, default low_power 1 before global_quality, explicit false disables)', () => {
     expect(encoderArgs({ family: 'qsv' }).join(' ')).toBe(
+      '-c:v h264_qsv -preset veryfast -async_depth 4 -low_power 1 -global_quality 30',
+    );
+    expect(encoderArgs({ family: 'qsv', lowPower: false }).join(' ')).toBe(
       '-c:v h264_qsv -preset veryfast -async_depth 4 -global_quality 30',
     );
     const lowPower = encoderArgs({ family: 'qsv', codec: 'hevc', crf: 27, lowPower: true });
@@ -284,8 +287,11 @@ describe('ffmpeg encoder args', () => {
     expect(lowPower.indexOf('-low_power')).toBeLessThan(lowPower.indexOf('-global_quality'));
   });
 
-  it('builds VAAPI args with -vaapi_device, CQP and the low-power flag', () => {
+  it('builds VAAPI args with -vaapi_device, CQP and default -low_power 1 (explicit false disables)', () => {
     expect(encoderArgs({ family: 'vaapi' }).join(' ')).toBe(
+      `-vaapi_device ${DEFAULT_VAAPI_DEVICE} -c:v h264_vaapi -low_power 1 -rc_mode CQP -qp 30`,
+    );
+    expect(encoderArgs({ family: 'vaapi', lowPower: false }).join(' ')).toBe(
       `-vaapi_device ${DEFAULT_VAAPI_DEVICE} -c:v h264_vaapi -rc_mode CQP -qp 30`,
     );
     expect(

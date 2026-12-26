@@ -14,7 +14,9 @@
  *
  * Every spawn uses an argument array (never a shell) and `windowsHide: true`.
  */
-import { statSync } from 'node:fs';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import ffmpegStatic from 'ffmpeg-static';
@@ -305,7 +307,7 @@ export interface EncoderArgsOptions {
   readonly codec?: VideoCodec;
   /** CRF / QP (default {@link DEFAULT_CRF} = `30`). */
   readonly crf?: number;
-  /** QSV / VAAPI `-low_power 1` (part of the `lp -> non-lp -> software` chain). */
+  /** QSV / VAAPI `-low_power 1` (default `true`; explicit `false` disables it). */
   readonly lowPower?: boolean;
   readonly vaapiDevice?: string;
 }
@@ -356,7 +358,7 @@ export function encoderArgs(options: EncoderArgsOptions): string[] {
   const family = options.family;
   const codec: VideoCodec = options.codec ?? 'h264';
   const crf = options.crf ?? DEFAULT_CRF;
-  const lowPower = options.lowPower === true;
+  const lowPower = options.lowPower ?? true;
   const vaapiDevice = options.vaapiDevice ?? DEFAULT_VAAPI_DEVICE;
   const args: string[] = [];
 
@@ -413,4 +415,342 @@ export function encoderArgs(options: EncoderArgsOptions): string[] {
   // HEVC always needs the `hvc1` tag for Apple players.
   if (codec === 'hevc' && family !== 'software') args.push('-tag:v', 'hvc1');
   return args;
+}
+
+// ---------------------------------------------------------------------------
+// Real 3-frame trial encode probing + low_power -> non-low_power -> CPU fallback
+// ---------------------------------------------------------------------------
+
+const PROBE_SECRET_ENV_RE =
+  /(?:API_KEY|APIKEY|ACCESS_KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|PRIVATE_KEY)/i;
+
+function probeSubprocessEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined || PROBE_SECRET_ENV_RE.test(key)) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+const hwaccelsCache = new Map<string, string>();
+
+/** List `ffmpeg -hwaccels` output (cached per binary path for process lifetime). */
+export function listFfmpegHwaccels(ffmpegPath?: string | null): string {
+  const bin =
+    ffmpegPath !== undefined && ffmpegPath !== null && ffmpegPath !== '' ? ffmpegPath : 'ffmpeg';
+  const cached = hwaccelsCache.get(bin);
+  if (cached !== undefined) return cached;
+  let text = '';
+  try {
+    const r = spawnSync(bin, ['-hide_banner', '-hwaccels'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 5000,
+      env: probeSubprocessEnv(),
+    });
+    text = `${r.stdout ?? ''}\n${r.stderr ?? ''}`;
+  } catch {
+    text = '';
+  }
+  hwaccelsCache.set(bin, text);
+  return text;
+}
+
+/** List `/dev/dri/renderD*` nodes (empty on non-Linux or when absent). */
+export function listDriRenderNodes(): string[] {
+  try {
+    return readdirSync('/dev/dri').filter((name) => name.startsWith('renderD'));
+  } catch {
+    return [];
+  }
+}
+
+export interface EncoderProbeRunResult {
+  readonly ok: boolean;
+  readonly exitCode?: number | null;
+  readonly timedOut?: boolean;
+  readonly reason?: string;
+}
+
+export interface EncoderProbeRunnerOptions {
+  readonly signal: AbortSignal;
+  readonly timeoutMs: number;
+  readonly env: NodeJS.ProcessEnv;
+}
+
+export type EncoderProbeRunner = (
+  args: readonly string[],
+  options: EncoderProbeRunnerOptions,
+) => Promise<EncoderProbeRunResult>;
+
+function killProcessTree(proc: ChildProcess): void {
+  const pid = proc.pid;
+  try {
+    if (process.platform === 'win32' && pid !== undefined && pid > 0) {
+      spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+        timeout: 3000,
+      });
+    } else {
+      proc.kill('SIGKILL');
+    }
+  } catch {
+    // Already exited.
+  }
+}
+
+function runProbeProcess(
+  ffmpegPath: string,
+  args: readonly string[],
+  options: EncoderProbeRunnerOptions,
+): Promise<EncoderProbeRunResult> {
+  return new Promise<EncoderProbeRunResult>((resolve) => {
+    if (options.signal.aborted) {
+      resolve({ ok: false, exitCode: null, reason: 'aborted' });
+      return;
+    }
+    let proc: ChildProcess;
+    try {
+      proc = spawn(ffmpegPath, [...args], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        windowsHide: true,
+        env: options.env,
+      });
+    } catch (error) {
+      resolve({
+        ok: false,
+        exitCode: null,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+
+    let settled = false;
+    let timedOut = false;
+    let stderrTail = '';
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      options.signal.removeEventListener('abort', onAbort);
+      proc.stderr?.removeAllListeners();
+    };
+    const settle = (result: EncoderProbeRunResult): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killProcessTree(proc);
+      settle({ ok: false, exitCode: null, timedOut: true, reason: 'timeout' });
+    }, options.timeoutMs);
+    timer.unref?.();
+
+    const onAbort = (): void => {
+      killProcessTree(proc);
+      settle({ ok: false, exitCode: null, reason: 'aborted' });
+    };
+    options.signal.addEventListener('abort', onAbort, { once: true });
+    if (options.signal.aborted) {
+      onAbort();
+      return;
+    }
+
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      stderrTail = (stderrTail + chunk.toString('utf8')).slice(-1000);
+    });
+    proc.once('error', (err) => {
+      settle({ ok: false, exitCode: null, reason: err.message });
+    });
+    proc.once('exit', (code) => {
+      if (timedOut) {
+        settle({ ok: false, exitCode: null, timedOut: true, reason: 'timeout' });
+        return;
+      }
+      settle({
+        ok: code === 0,
+        exitCode: code,
+        ...(code === 0 ? {} : { reason: stderrTail.trim().slice(-300) || `exit ${code}` }),
+      });
+    });
+  });
+}
+
+const resolvedProbeCache = new Map<string, boolean>();
+const inflightProbeCache = new Map<string, Promise<boolean>>();
+
+/** Clear cached trial-encode results (used between isolated tests). */
+export function clearEncoderProbeCache(): void {
+  resolvedProbeCache.clear();
+  inflightProbeCache.clear();
+}
+
+export interface ProbeEncoderWorksOptions {
+  readonly ffmpegPath: string;
+  readonly family: EncoderFamily;
+  readonly codec?: VideoCodec;
+  readonly crf?: number;
+  readonly lowPower?: boolean;
+  readonly vaapiDevice?: string;
+  /** Override the full encoder argument list (defaults to `encoderArgs(...)`). */
+  readonly args?: readonly string[];
+  readonly globalArgs?: readonly string[];
+  readonly timeoutMs?: number;
+  readonly runner?: EncoderProbeRunner;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Real 3-frame lavfi trial encode cached by
+ * `${ffmpegPath}|${family}|${lowPower}|${device}|${argsHash}` (in-flight calls with
+ * the same key also share one Promise so concurrent jobs spawn at most one probe).
+ */
+export function probeEncoderWorks(options: ProbeEncoderWorksOptions): Promise<boolean> {
+  const family = options.family;
+  const codec: VideoCodec = options.codec ?? 'h264';
+  const lowPower = options.lowPower ?? true;
+  const device = options.vaapiDevice ?? (family === 'vaapi' ? DEFAULT_VAAPI_DEVICE : '');
+  const encArgs =
+    options.args ??
+    encoderArgs({
+      family,
+      codec,
+      crf: options.crf,
+      lowPower,
+      vaapiDevice: options.vaapiDevice,
+    });
+  const argsHash = createHash('sha256').update(encArgs.join(' ')).digest('hex').slice(0, 16);
+  const key = `${options.ffmpegPath}|${family}|${lowPower}|${device}|${argsHash}`;
+
+  const cached = resolvedProbeCache.get(key);
+  if (cached !== undefined) return Promise.resolve(cached);
+  const inflight = inflightProbeCache.get(key);
+  if (inflight !== undefined) return inflight;
+
+  const timeoutMs = Math.max(50, options.timeoutMs ?? 8000);
+  const task = (async (): Promise<boolean> => {
+    const ctrl = new AbortController();
+    const onOuterAbort = (): void => ctrl.abort(options.signal?.reason);
+    options.signal?.addEventListener('abort', onOuterAbort, { once: true });
+    try {
+      const fullArgs = [
+        ...(options.globalArgs ?? []),
+        '-f',
+        'lavfi',
+        '-i',
+        'color=black:s=256x256:r=30:d=0.2',
+        ...encArgs,
+        '-frames:v',
+        '3',
+        '-f',
+        'null',
+        '-',
+      ];
+      const run: EncoderProbeRunner =
+        options.runner ?? ((args, runOpts) => runProbeProcess(options.ffmpegPath, args, runOpts));
+      const r = await run(fullArgs, {
+        signal: ctrl.signal,
+        timeoutMs,
+        env: probeSubprocessEnv(),
+      });
+      if (options.signal?.aborted) {
+        throw options.signal.reason instanceof Error
+          ? options.signal.reason
+          : new Error('Export cancelled');
+      }
+      const ok = r.exitCode !== undefined && r.exitCode !== null ? r.exitCode === 0 : r.ok === true;
+      resolvedProbeCache.set(key, ok);
+      return ok;
+    } finally {
+      options.signal?.removeEventListener('abort', onOuterAbort);
+      inflightProbeCache.delete(key);
+    }
+  })();
+
+  inflightProbeCache.set(key, task);
+  return task;
+}
+
+export interface WorkingEncoderSelection {
+  readonly family: EncoderFamily;
+  readonly lowPower: boolean;
+  readonly args: string[];
+  readonly label: string;
+  readonly fellBack: boolean;
+}
+
+export interface SelectWorkingEncoderOptions {
+  readonly ffmpegPath: string;
+  readonly family: EncoderFamily;
+  readonly codec?: VideoCodec;
+  readonly crf?: number;
+  readonly lowPower?: boolean;
+  readonly vaapiDevice?: string;
+  readonly timeoutMs?: number;
+  readonly runner?: EncoderProbeRunner;
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * Choose working encoder args in order `LP hardware -> non-LP hardware -> CPU libx264/libx265`
+ * using cached 3-frame trial probes (for QSV/VAAPI families; other families pass through).
+ */
+export async function selectWorkingEncoderArgs(
+  options: SelectWorkingEncoderOptions,
+): Promise<WorkingEncoderSelection> {
+  const { family } = options;
+  const codec: VideoCodec = options.codec ?? 'h264';
+  const crf = options.crf ?? DEFAULT_CRF;
+  const wantLowPower = options.lowPower ?? true;
+  const vaapiDevice = options.vaapiDevice;
+
+  const probeOpts = (lp: boolean, fam: EncoderFamily): ProbeEncoderWorksOptions => ({
+    ffmpegPath: options.ffmpegPath,
+    family: fam,
+    codec,
+    crf,
+    lowPower: lp,
+    vaapiDevice,
+    timeoutMs: options.timeoutMs,
+    runner: options.runner,
+    signal: options.signal,
+  });
+
+  if (family === 'qsv' || family === 'vaapi') {
+    if (wantLowPower) {
+      const lpArgs = encoderArgs({ family, codec, crf, lowPower: true, vaapiDevice });
+      if (await probeEncoderWorks(probeOpts(true, family))) {
+        return {
+          family,
+          lowPower: true,
+          args: lpArgs,
+          label: `${encoderName(family, codec)}_lp`,
+          fellBack: false,
+        };
+      }
+    }
+    const nonLpArgs = encoderArgs({ family, codec, crf, lowPower: false, vaapiDevice });
+    if (await probeEncoderWorks(probeOpts(false, family))) {
+      return {
+        family,
+        lowPower: false,
+        args: nonLpArgs,
+        label: encoderName(family, codec),
+        fellBack: wantLowPower,
+      };
+    }
+    const swArgs = encoderArgs({ family: 'software', codec, crf, lowPower: false });
+    return {
+      family: 'software',
+      lowPower: false,
+      args: swArgs,
+      label: encoderName('software', codec),
+      fellBack: true,
+    };
+  }
+
+  const args = encoderArgs({ family, codec, crf, lowPower: false, vaapiDevice });
+  return { family, lowPower: false, args, label: encoderName(family, codec), fellBack: false };
 }

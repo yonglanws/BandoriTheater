@@ -46,7 +46,15 @@ import type { ExportAdapterContext, ExportBridgeAdapter } from '../main.js';
 import { AssetCache, BestdoriClient, loadCatalog } from '../assets/index.js';
 import { DirectChromiumBrowser } from '../pool/chromiumLauncher.js';
 import { TtsClient, type OneshotBangRegistry, type TtsVoiceProfile } from '../tts/index.js';
-import { backendPixelFormat, encoderArgs, resolveFfmpeg, type EncoderFamily } from './ffmpeg.js';
+import {
+  backendPixelFormat,
+  listDriRenderNodes,
+  listFfmpegHwaccels,
+  resolveFfmpeg,
+  resolveFfmpegPath,
+  selectWorkingEncoderArgs,
+  type EncoderFamily,
+} from './ffmpeg.js';
 import {
   buildLipSyncTrackFromMono,
   type LipSyncTrackData,
@@ -493,9 +501,40 @@ export class PageCdpClient {
 // FFmpeg helpers (JPEG image2pipe -> BT.709 limited-range MP4, then audio mux)
 // ---------------------------------------------------------------------------
 
-function resolveEncoderFamily(video: VideoConfig): EncoderFamily {
+export interface ResolveEncoderFamilyOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly listDriNodes?: () => readonly string[];
+  readonly listHwaccels?: () => string;
+}
+
+/**
+ * Map `video.encoder` to an `EncoderFamily` with platform-aware Intel selection:
+ * - Explicit `'vaapi'` is honored as `'vaapi'` (never rewritten to `'qsv'`).
+ * - Explicit `'qsv'` is honored as `'qsv'`.
+ * - `'intel'` picks `'vaapi'` on Linux when `/dev/dri/renderD*` exists AND ffmpeg
+ *   `-hwaccels` lists `vaapi`; otherwise `'qsv'` (Windows always uses `'qsv'`).
+ */
+export function resolveEncoderFamily(
+  video: Pick<VideoConfig, 'encoder'>,
+  options: ResolveEncoderFamilyOptions = {},
+): EncoderFamily {
   if (video.encoder === 'nvidia') return 'nvenc';
-  if (video.encoder === 'intel') return 'qsv';
+  if (video.encoder === 'vaapi') return 'vaapi';
+  if (video.encoder === 'qsv') return 'qsv';
+  if (video.encoder === 'intel') {
+    const platform = options.platform ?? process.platform;
+    if (platform === 'win32') return 'qsv';
+    if (platform === 'linux') {
+      const driNodes = (options.listDriNodes ?? listDriRenderNodes)();
+      if (driNodes.length > 0) {
+        const hwaccels =
+          options.listHwaccels?.() ?? listFfmpegHwaccels(resolveFfmpegPath() ?? 'ffmpeg');
+        if (hwaccels.toLowerCase().includes('vaapi')) return 'vaapi';
+      }
+      return 'qsv';
+    }
+    return 'qsv';
+  }
   if (video.encoder === 'amd') return 'amf';
   if (video.encoder === 'videotoolbox') return 'videotoolbox';
   return 'software';
@@ -1365,14 +1404,22 @@ export async function createExportBridgeAdapter(
           Math.ceil((loadRes.estimatedFrames * video.fps) / 60),
         );
 
-        const family = resolveEncoderFamily(video);
+        const configuredFamily = resolveEncoderFamily(video);
         const codec: VideoCodec = video.codec;
-        const encArgs = encoderArgs({
-          family,
+        // Trial-probe 3 frames BEFORE opening the real encode pipe:
+        // QSV/VAAPI low_power -> same backend non-low_power -> CPU libx264/libx265.
+        const encoderSelection = await selectWorkingEncoderArgs({
+          ffmpegPath: ffmpegInfo.path,
+          family: configuredFamily,
           codec,
           crf: video.crf,
+          lowPower: video.lowPower ?? true,
           vaapiDevice: video.vaapiDevice,
+          signal,
         });
+        throwIfAborted(signal);
+        const family = encoderSelection.family;
+        const encArgs = encoderSelection.args;
         const ffArgs = [
           '-y',
           '-f',
@@ -1959,6 +2006,10 @@ export async function createExportBridgeAdapter(
           codec,
           crf: video.crf,
           encoderBackend: family,
+          encoderConfiguredBackend: configuredFamily,
+          encoderLabel: encoderSelection.label,
+          encoderLowPower: encoderSelection.lowPower,
+          encoderFellBack: encoderSelection.fellBack,
           ffmpegSource: ffmpegInfo.source,
           rustMode: mode,
           webglRenderer: initInfo.webglRenderer,

@@ -6,13 +6,14 @@
 //! always ending with the software fallback (`libx264` / `libx265`).
 
 use std::collections::{HashMap, HashSet};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 
 use bandori_core::VideoCodec;
 
 use crate::encoder::{
-    DEFAULT_VAAPI_DEVICE, EncoderBackend, EncoderFamily, EncoderProbeResult, platform_priority,
+    DEFAULT_VAAPI_DEVICE, EncoderBackend, EncoderFamily, EncoderProbeResult, encoder_args,
+    platform_priority,
 };
 
 /// Parse the encoder table printed by `ffmpeg -encoders`.
@@ -197,6 +198,111 @@ pub fn clear_probe_cache() {
     if let Ok(mut cache) = probe_cache().lock() {
         cache.clear();
     }
+    clear_lp_probe_cache();
+}
+
+// ---------------------------------------------------------------------------
+// Real 3-frame trial encode probe + `-low_power 1` cache + fallback selection
+// ---------------------------------------------------------------------------
+
+fn lp_probe_cache() -> &'static Mutex<HashMap<String, bool>> {
+    static LP_CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    LP_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Clear cached `low_power` trial-encode results.
+pub fn clear_lp_probe_cache() {
+    if let Ok(mut cache) = lp_probe_cache().lock() {
+        cache.clear();
+    }
+}
+
+/// Generic cache wrapper around a trial probe closure (caches both `true` and `false`).
+pub fn cached_lp_probe_with<F>(key: &str, probe: F) -> bool
+where
+    F: FnOnce() -> bool,
+{
+    if let Ok(cache) = lp_probe_cache().lock()
+        && let Some(cached) = cache.get(key)
+    {
+        return *cached;
+    }
+    let result = probe();
+    if let Ok(mut cache) = lp_probe_cache().lock() {
+        cache.insert(key.to_string(), result);
+    }
+    result
+}
+
+/// Run a real 3-frame `lavfi color=black:s=256x256:r=30` trial encode (uncached).
+/// Stdio is nulled so verbose encoders cannot fill a pipe buffer and deadlock.
+pub fn probe_trial_ffmpeg_uncached(
+    ffmpeg: &str,
+    family: EncoderFamily,
+    codec: VideoCodec,
+    low_power: bool,
+    vaapi_device: &str,
+) -> bool {
+    if low_power && !family.supports_low_power() {
+        return false;
+    }
+    let enc_args = encoder_args(family, codec, 30, low_power, vaapi_device);
+    let mut cmd = Command::new(ffmpeg);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=256x256:r=30:d=0.2",
+        ])
+        .args(&enc_args)
+        .args(["-frames:v", "3", "-f", "null", "-"]);
+    matches!(cmd.status(), Ok(status) if status.success())
+}
+
+/// Cached `-low_power 1` 3-frame trial probe keyed by `(ffmpeg, family, codec, device, lp=1)`.
+pub fn probe_low_power_ffmpeg(
+    ffmpeg: &str,
+    family: EncoderFamily,
+    codec: VideoCodec,
+    vaapi_device: &str,
+) -> bool {
+    if !family.supports_low_power() {
+        return false;
+    }
+    let key = format!("{ffmpeg}|{family:?}|{codec:?}|lp=1|{vaapi_device}");
+    cached_lp_probe_with(&key, || {
+        probe_trial_ffmpeg_uncached(ffmpeg, family, codec, true, vaapi_device)
+    })
+}
+
+/// Pure selection over an injected trial-probe closure:
+/// `LP hardware -> non-LP hardware -> (Software, false)`.
+/// Testable without any GPU or ffmpeg installation.
+pub fn select_working_low_power<F>(
+    family: EncoderFamily,
+    want_low_power: bool,
+    mut probe: F,
+) -> (EncoderFamily, bool)
+where
+    F: FnMut(EncoderFamily, bool) -> bool,
+{
+    if family.supports_low_power() {
+        if want_low_power && probe(family, true) {
+            return (family, true);
+        }
+        if probe(family, false) {
+            return (family, false);
+        }
+    } else if probe(family, false) {
+        return (family, false);
+    }
+    (EncoderFamily::Software, false)
 }
 
 #[cfg(test)]
@@ -378,5 +484,56 @@ Encoders:
         );
         assert_eq!(results, again);
         clear_probe_cache();
+    }
+
+    #[test]
+    fn lp_probe_cache_wrapper_caches_false_and_true_per_key() {
+        clear_lp_probe_cache();
+        let mut calls = 0;
+        for _ in 0..3 {
+            let r = cached_lp_probe_with("ffmpegA|qsv|lp=true|dev", || {
+                calls += 1;
+                false
+            });
+            assert!(!r);
+        }
+        assert_eq!(calls, 1, "same key must hit cache after first call");
+
+        // Different key (different lowPower flag) probes again.
+        let r2 = cached_lp_probe_with("ffmpegA|qsv|lp=false|dev", || {
+            calls += 1;
+            true
+        });
+        assert!(r2);
+        assert_eq!(calls, 2);
+        clear_lp_probe_cache();
+    }
+
+    #[test]
+    fn select_working_low_power_falls_back_lp_to_nonlp_to_cpu() {
+        // LP fails (exit 1 simulated), non-LP succeeds -> same hardware family, low_power false.
+        let mut tried = Vec::new();
+        let sel = select_working_low_power(EncoderFamily::Vaapi, true, |fam, lp| {
+            tried.push((fam, lp));
+            !lp
+        });
+        assert_eq!(sel, (EncoderFamily::Vaapi, false));
+        assert_eq!(
+            tried,
+            vec![(EncoderFamily::Vaapi, true), (EncoderFamily::Vaapi, false)]
+        );
+
+        // Both LP and non-LP fail -> CPU software fallback.
+        let cpu = select_working_low_power(EncoderFamily::Qsv, true, |_fam, _lp| false);
+        assert_eq!(cpu, (EncoderFamily::Software, false));
+
+        // LP works -> selected directly without trying non-LP.
+        let mut lp_calls = 0;
+        let lp_ok = select_working_low_power(EncoderFamily::Qsv, true, |_fam, lp| {
+            lp_calls += 1;
+            lp
+        });
+        assert_eq!(lp_ok, (EncoderFamily::Qsv, true));
+        assert_eq!(lp_calls, 1);
     }
 }

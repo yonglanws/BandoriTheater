@@ -41,6 +41,8 @@ export const VideoConfigObjectSchema = z.object({
   /** Empty → `ffmpeg-static` → `PATH`. */
   ffmpegPath: z.string().default(''),
   vaapiDevice: z.string().default('/dev/dri/renderD128'),
+  /** QSV / VAAPI `-low_power 1` preference (default on; trial-probe falls back if unsupported). */
+  lowPower: z.boolean().default(true),
   /** 16/9 default; calibrate against bg00001 / bg01000. */
   backgroundDisplayAspect: z
     .number()

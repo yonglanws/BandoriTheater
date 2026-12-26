@@ -175,6 +175,17 @@ export const RagConfigSchema = z.object({
   loreDirs: z.array(z.string()).default([]),
   dialogueDirs: z.array(z.string()).default([]),
   cachePath: z.string().default(''),
+  /**
+   * Optional YAML overrides for Stage-3 selection (runtime defaults in
+   * `RAG_STAGE3_DEFAULTS`; kept `.optional()` so `defaults.rag` matches `config.example.yaml`).
+   * `rerankMinScore` is calibrated for bge-scale probabilities (default 0.12) and applies
+   * only to rerank scores, never to lexical fallback.
+   */
+  rerankMinScore: z.number().min(0).max(1).optional(),
+  relativeDropRatio: z.number().min(0).max(1).optional(),
+  elbowDropDelta: z.number().min(0).max(1).optional(),
+  minPerKind: z.number().int().min(0).optional(),
+  maxPerStory: z.number().int().min(1).optional(),
 });
 export type RagConfig = z.infer<typeof RagConfigSchema>;
 

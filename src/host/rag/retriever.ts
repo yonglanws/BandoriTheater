@@ -101,11 +101,29 @@ export interface StoryListSummary {
   readonly chunkCount: number;
 }
 
+/**
+ * Stage-3 selection defaults. `rerankMinScore` (0.12) is calibrated for
+ * `bge-reranker-v2-m3` sigmoid probabilities (typically 0.22–0.35 for relevant
+ * hits) and is NEVER applied to lexical fallback scores.
+ */
+export const RAG_STAGE3_DEFAULTS = {
+  rerankMinScore: 0.12,
+  relativeDropRatio: 0.75,
+  elbowDropDelta: 0.08,
+  minPerKind: 1,
+  maxPerStory: 2,
+} as const;
+
 export interface BandoriRagRetrieverOptions {
   readonly index: Sq8VectorIndex;
   readonly embeddingClient?: EmbeddingClient;
   readonly rerankClient?: RerankClient;
   readonly candidatePool?: number;
+  readonly rerankMinScore?: number;
+  readonly relativeDropRatio?: number;
+  readonly elbowDropDelta?: number;
+  readonly minPerKind?: number;
+  readonly maxPerStory?: number;
   readonly logger?: {
     warn?: (message: string) => void;
     info?: (message: string) => void;
@@ -403,6 +421,13 @@ export class BandoriRagRetriever {
   readonly rerankClient: RerankClient | undefined;
   readonly candidatePool: number;
   private readonly logger: BandoriRagRetrieverOptions['logger'];
+  private readonly stage3: {
+    readonly rerankMinScore: number;
+    readonly relativeDropRatio: number;
+    readonly elbowDropDelta: number;
+    readonly minPerKind: number;
+    readonly maxPerStory: number;
+  };
   private cachedRecordCount = -1;
   private lexicalIndex: HybridLexicalIndex | null = null;
   private scenarioMap = new Map<string, VectorIndexRecord[]>();
@@ -413,6 +438,33 @@ export class BandoriRagRetriever {
     this.rerankClient = options.rerankClient;
     this.candidatePool = Math.max(8, Math.min(128, Math.round(options.candidatePool ?? 32)));
     this.logger = options.logger;
+    const finiteOr = (v: number | undefined, fallback: number): number =>
+      typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+    this.stage3 = {
+      rerankMinScore: clamp(
+        finiteOr(options.rerankMinScore, RAG_STAGE3_DEFAULTS.rerankMinScore),
+        0,
+        1,
+      ),
+      relativeDropRatio: clamp(
+        finiteOr(options.relativeDropRatio, RAG_STAGE3_DEFAULTS.relativeDropRatio),
+        0,
+        1,
+      ),
+      elbowDropDelta: clamp(
+        finiteOr(options.elbowDropDelta, RAG_STAGE3_DEFAULTS.elbowDropDelta),
+        0,
+        1,
+      ),
+      minPerKind: Math.max(
+        0,
+        Math.floor(finiteOr(options.minPerKind, RAG_STAGE3_DEFAULTS.minPerKind)),
+      ),
+      maxPerStory: Math.max(
+        1,
+        Math.floor(finiteOr(options.maxPerStory, RAG_STAGE3_DEFAULTS.maxPerStory)),
+      ),
+    };
   }
 
   get canDense(): boolean {
@@ -659,16 +711,91 @@ export class BandoriRagRetriever {
 
     const selected: RagExcerpt[] = [];
     const usedCharsByKind = new Map<RagSourceKind, number>();
+    const selectedCountByKind = new Map<RagSourceKind, number>();
+    const selectedCountByStory = new Map<string, number>();
     let totalChars = 0;
+
+    // Base relevance excludes affinity bonuses so familiar characters cannot sneak
+    // irrelevant passages past relative/elbow cuts.
+    const rerankScoringActive = rerankMode === 'reranked';
+    const baseRelevanceOf = (c: (typeof pool)[number]): number => {
+      if (
+        rerankScoringActive &&
+        typeof c.rerankScore === 'number' &&
+        Number.isFinite(c.rerankScore)
+      ) {
+        return clamp(c.rerankScore, 0, 1);
+      }
+      return clamp(Math.max(c.lexicalScore, c.denseScore), 0, 1);
+    };
+    const passesRerankFloor = (c: (typeof pool)[number]): boolean => {
+      if (!rerankScoringActive) return true; // never apply rerank floor to lexical fallback
+      return (
+        typeof c.rerankScore === 'number' &&
+        Number.isFinite(c.rerankScore) &&
+        c.rerankScore >= this.stage3.rerankMinScore
+      );
+    };
+
+    // Group top base relevance and previous-group-neighbor base relevance per sourceKind.
+    const groupTopByKind = new Map<RagSourceKind, number>();
+    const prevBaseByOrdinal = new Map<number, number>();
+    const lastBaseInGroup = new Map<RagSourceKind, number>();
+    for (const c of pool) {
+      if (!passesRerankFloor(c)) continue;
+      const sk = inferSourceKind(c.record.metadata);
+      const base = baseRelevanceOf(c);
+      if (base > (groupTopByKind.get(sk) ?? 0)) groupTopByKind.set(sk, base);
+      prevBaseByOrdinal.set(c.record.ordinal, lastBaseInGroup.get(sk) ?? base);
+      lastBaseInGroup.set(sk, base);
+    }
+
+    const diversityKeyOf = (c: (typeof pool)[number]): string => {
+      const sid = (c.record.metadata.scenarioId ?? '').trim();
+      if (sid !== '' && !sid.startsWith('persona:')) return `story:${sid}`;
+      // Persona / missing-scenario chunks are bucketed by persona identity, not collapsed
+      // into a single shared story bucket.
+      const cid = c.record.metadata.characterIds?.[0];
+      const label = c.record.metadata['charLabels'];
+      const personaPart =
+        cid !== undefined
+          ? `cid:${cid}`
+          : typeof label === 'string' && label !== ''
+            ? `label:${label}`
+            : sid !== ''
+              ? `sid:${sid}`
+              : `id:${c.record.id}`;
+      return `persona:${personaPart}`;
+    };
 
     for (const c of pool) {
       if (selected.length >= maxChunks || totalChars >= maxCharBudget) break;
+      if (!passesRerankFloor(c)) continue;
       const sk = inferSourceKind(c.record.metadata);
       const quota = quotas.find((q) => q.kind === sk);
       if (quota === undefined) continue;
       const bucket = bucketFor(sk);
       const usedKind = usedCharsByKind.get(sk) ?? 0;
       if (bucket.length >= quota.slots || usedKind >= quota.charCap) continue;
+
+      const base = baseRelevanceOf(c);
+      if (base <= 0) continue;
+
+      const diversityKey = diversityKeyOf(c);
+      if ((selectedCountByStory.get(diversityKey) ?? 0) >= this.stage3.maxPerStory) continue;
+
+      const selectedInKind = selectedCountByKind.get(sk) ?? 0;
+      if (selectedInKind >= this.stage3.minPerKind) {
+        const groupTop = groupTopByKind.get(sk) ?? base;
+        const prevBase = prevBaseByOrdinal.get(c.record.ordinal) ?? base;
+        if (
+          base < groupTop * this.stage3.relativeDropRatio ||
+          (this.stage3.elbowDropDelta > 0 && prevBase - base >= this.stage3.elbowDropDelta)
+        ) {
+          continue;
+        }
+      }
+
       if (
         selected.some((s) => jaccardSimilarity(s.text, c.record.text) >= JACCARD_DEDUP_THRESHOLD)
       ) {
@@ -694,6 +821,8 @@ export class BandoriRagRetriever {
       bucket.push(excerpt);
       selected.push(excerpt);
       usedCharsByKind.set(sk, usedKind + excerpt.text.length);
+      selectedCountByKind.set(sk, selectedInKind + 1);
+      selectedCountByStory.set(diversityKey, (selectedCountByStory.get(diversityKey) ?? 0) + 1);
       totalChars += excerpt.text.length;
     }
 

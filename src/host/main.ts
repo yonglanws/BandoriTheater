@@ -763,6 +763,17 @@ export async function createHostRuntime(options: HostRuntimeOptions = {}): Promi
           ...(embeddingClient === undefined ? {} : { embeddingClient }),
           ...(rerankClient === undefined ? {} : { rerankClient }),
           candidatePool: config.rag.candidatePool,
+          ...(config.rag.rerankMinScore !== undefined
+            ? { rerankMinScore: config.rag.rerankMinScore }
+            : {}),
+          ...(config.rag.relativeDropRatio !== undefined
+            ? { relativeDropRatio: config.rag.relativeDropRatio }
+            : {}),
+          ...(config.rag.elbowDropDelta !== undefined
+            ? { elbowDropDelta: config.rag.elbowDropDelta }
+            : {}),
+          ...(config.rag.minPerKind !== undefined ? { minPerKind: config.rag.minPerKind } : {}),
+          ...(config.rag.maxPerStory !== undefined ? { maxPerStory: config.rag.maxPerStory } : {}),
           logger,
         })
       : null;

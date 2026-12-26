@@ -43,6 +43,26 @@ pub fn lip_sync_from_wav_file(path: &str, fps: u32) -> Result<Vec<f32>> {
     ))
 }
 
+/// Compute a lip-sync envelope from in-memory `wav` or raw `s16le` PCM bytes.
+pub fn lip_sync_from_bytes(bytes: &[u8], ext: &str, fps: u32) -> Result<Vec<f32>> {
+    let normalized = ext.trim_start_matches('.').to_ascii_lowercase();
+    match normalized.as_str() {
+        "wav" => {
+            let data = read_wav(bytes)?;
+            Ok(lip_sync_from_samples(
+                &data.samples,
+                data.spec.sample_rate,
+                fps,
+                data.spec.channels,
+            ))
+        }
+        "pcm" | "s16le" | "raw" => Ok(lip_sync_from_pcm(bytes, 48_000, fps, 1)),
+        other => Err(bandori_core::BandoriError::invalid_argument(format!(
+            "unsupported lip-sync input extension: {other} (expected wav or pcm)"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,5 +107,31 @@ mod tests {
     fn missing_wav_files_return_an_io_error() {
         let err = lip_sync_from_wav_file("/definitely/missing.wav", 30).unwrap_err();
         assert_eq!(err.code(), bandori_core::ErrorCode::Io);
+    }
+
+    #[test]
+    fn pcm_lip_sync_is_normalised_to_requested_frame_rate() {
+        let sample_rate = 48_000u32;
+        let pcm: Vec<u8> = (0..sample_rate)
+            .map(|i| {
+                let t = i as f32 / sample_rate as f32;
+                (((2.0 * std::f32::consts::PI * 440.0 * t).sin() * 0.6) * 32767.0) as i16
+            })
+            .flat_map(|s: i16| s.to_le_bytes())
+            .collect();
+        let values = lip_sync_from_pcm(&pcm, sample_rate, 30, 1);
+        assert_eq!(values.len(), 30);
+        assert!(values.iter().all(|v| (0.0..=1.0).contains(v)));
+        assert!(values.iter().any(|v| *v > 0.3));
+    }
+
+    #[test]
+    fn lip_sync_from_bytes_handles_pcm_and_rejects_unknown_extensions() {
+        // 64,000 s16le bytes = 32,000 samples at 48 kHz = 2/3 s -> 20 frames at 30 fps.
+        let pcm = [0u8; 64_000];
+        let values = lip_sync_from_bytes(&pcm, ".pcm", 30).unwrap();
+        assert_eq!(values.len(), 20);
+        let err = lip_sync_from_bytes(&[0u8; 16], "ogg", 30).unwrap_err();
+        assert!(err.to_string().contains("unsupported"), "{err}");
     }
 }

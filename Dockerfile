@@ -44,11 +44,11 @@ COPY native ./native
 # Builds the 7-crate workspace (bandori-cli + bandori-napi) and collects the
 # release artifacts for the runtime stage.
 RUN set -eux; \
-    cargo build --release --manifest-path native/bandori-export-rs/Cargo.toml; \
+    cargo build --release --manifest-path native/bandori-export-rs/Cargo.toml -p bandori-cli -p bandori-napi; \
     mkdir -p /out; \
-    find native/bandori-export-rs/target/release -maxdepth 1 -type f \
-      \( -name 'bandori-export-rs' -o -name 'libbandori_napi.so' -o -name 'bandori-export-napi.node' \) \
-      -exec cp -v {} /out/ \;
+    cp -v native/bandori-export-rs/target/release/bandori-export-rs /out/; \
+    cp -v native/bandori-export-rs/target/release/libbandori_napi.so /out/libbandori_napi.so; \
+    cp -v native/bandori-export-rs/target/release/libbandori_napi.so /out/bandori-export-napi.node
 
 # ---------------------------------------------------------------------------
 # Stage 3 — Ubuntu 24.04 runtime
@@ -68,7 +68,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     # Full Playwright Chromium binary (auto-discovered by chromiumLauncher.ts,
     # avoiding Ubuntu 24.04's snap transitional `chromium` apt shim).
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
-    BANDORI_RUST_CLI_PATH=/app/native-bin/bandori-export-rs
+    BANDORI_RUST_CLI_PATH=/app/native-bin/bandori-export-rs \
+    BANDORI_RUST_NAPI_PATH=/app/native-bin/bandori-export-napi.node
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \

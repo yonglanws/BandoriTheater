@@ -23,7 +23,10 @@ pub use encoder::{
     EncoderStep, backend_pixel_format, encoder_args, fallback_chain, families_for_backend,
     platform_priority,
 };
-pub use ffmpeg::{FfmpegOutput, cleanup_partial, finalize_partial, partial_path, run_ffmpeg};
+pub use ffmpeg::{
+    FfmpegOutput, cleanup_partial, finalize_partial, partial_path, resolve_ffmpeg_binary,
+    resolve_ffmpeg_from, run_ffmpeg,
+};
 pub use filter::{filter_chain_for_input, normalize_pixel_format, software_filter_chain};
 pub use probe::{
     clear_probe_cache, parse_encoder_list, probe_encoders, probe_encoders_cached,

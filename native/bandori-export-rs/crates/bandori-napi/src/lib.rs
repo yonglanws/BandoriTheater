@@ -14,8 +14,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bandori_audio::{
-    MixAudioPlan, lip_sync_from_pcm, lip_sync_from_samples, mix_audio_plan, read_wav,
-    read_wav_file,
+    MixAudioPlan, lip_sync_from_pcm, lip_sync_from_samples, mix_audio_plan, read_wav_file,
 };
 use bandori_core::{
     BandoriError, ErrorCode, Result as BandoriResult, StoryPlan, analyze_static_spans,
@@ -54,19 +53,39 @@ fn to_json<T: serde::Serialize>(value: &T) -> BandoriResult<String> {
     Ok(serde_json::to_string(value)?)
 }
 
+fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else if let Some(text) = payload.downcast_ref::<&'static str>() {
+        (*text).to_string()
+    } else {
+        "unknown Rust panic payload".to_string()
+    }
+}
+
+/// Catch panics *inside* Rust before they cross an `extern "C"` boundary.
+///
+/// `napi` v2 (with `default-features = false`) only emits `catch_unwind` when a
+/// macro flag is set, and `AsyncTask::compute` runs on libuv worker threads. An
+/// uncaught panic unwinding out of an `extern "C"` callback aborts the entire
+/// Node process even under `panic = "unwind"`, so every fallible boundary wraps
+/// its body here and surfaces a normal JS `Error` / rejected Promise instead.
+fn catch_napi_panic<T, F>(work: F) -> napi::Result<T>
+where
+    F: FnOnce() -> napi::Result<T>,
+{
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .map_err(|payload| {
+            napi::Error::new(
+                Status::GenericFailure,
+                format!("Rust panic caught: {}", panic_payload_message(payload)),
+            )
+        })?
+}
+
 /// `ffmpeg` binary used by the media exports: explicit arg > env > `PATH`.
 fn resolve_ffmpeg(ffmpeg_path: Option<String>) -> String {
-    if let Some(explicit) = ffmpeg_path
-        && !explicit.is_empty()
-    {
-        return explicit;
-    }
-    if let Ok(from_env) = std::env::var("BANDORI_FFMPEG_PATH")
-        && !from_env.is_empty()
-    {
-        return from_env;
-    }
-    "ffmpeg".to_string()
+    bandori_media::resolve_ffmpeg_binary(ffmpeg_path.as_deref())
 }
 
 /// `vaapiDevice` used by `probeEncoders`: env override > `/dev/dri/renderD128`.
@@ -126,12 +145,14 @@ impl From<EncoderProbeResult> for JsEncoderProbeResult {
 /// the software fallback). Never throws: a failed probe marks every row
 /// unavailable with the reason attached.
 #[napi]
-pub fn probe_encoders(ffmpeg_path: Option<String>) -> Vec<JsEncoderProbeResult> {
-    let ffmpeg = resolve_ffmpeg(ffmpeg_path);
-    bandori_media::probe_encoders(&ffmpeg, &resolve_vaapi_device())
-        .into_iter()
-        .map(JsEncoderProbeResult::from)
-        .collect()
+pub fn probe_encoders(ffmpeg_path: Option<String>) -> napi::Result<Vec<JsEncoderProbeResult>> {
+    catch_napi_panic(|| {
+        let ffmpeg = resolve_ffmpeg(ffmpeg_path);
+        Ok(bandori_media::probe_encoders(&ffmpeg, &resolve_vaapi_device())
+            .into_iter()
+            .map(JsEncoderProbeResult::from)
+            .collect())
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -141,28 +162,28 @@ pub fn probe_encoders(ffmpeg_path: Option<String>) -> Vec<JsEncoderProbeResult> 
 /// GOP-aligned segment plan as one-line JSON (`SegmentPlan`).
 #[napi]
 pub fn plan_segments(range_json: String, jobs: u32) -> napi::Result<String> {
-    plan_segments_json(&range_json, jobs).map_err(js_error)
+    catch_napi_panic(|| plan_segments_json(&range_json, jobs).map_err(js_error))
 }
 
 /// Normalise a 60 Hz StoryPlan timeline (fps default 60, totalFrames filled,
 /// beats sorted) and return it as JSON.
 #[napi]
 pub fn bake_story_plan(story_json: String) -> napi::Result<String> {
-    let mut plan: StoryPlan = parse_json(&story_json, "story plan")?;
-    if plan.fps == 0 {
-        plan.fps = 60;
-    }
-    plan.total_frames = plan.effective_total_frames();
-    plan.beats.sort_by_key(|beat| (beat.start_frame, beat.end_frame));
-    to_json(&plan).map_err(js_error)
+    catch_napi_panic(|| {
+        let mut plan: StoryPlan = parse_json(&story_json, "story plan")?;
+        plan.normalize();
+        to_json(&plan).map_err(js_error)
+    })
 }
 
 /// `BlackoutCovered` / `Wait` / `IdleHold` static spans as JSON.
 #[napi]
 pub fn analyze_static_spans_json(plan_json: String) -> napi::Result<String> {
-    let plan: StoryPlan = parse_json(&plan_json, "story plan")?;
-    let report = dedup_report(&analyze_static_spans(&plan));
-    to_json(&report).map_err(js_error)
+    catch_napi_panic(|| {
+        let plan: StoryPlan = parse_json(&plan_json, "story plan")?;
+        let report = dedup_report(&analyze_static_spans(&plan));
+        to_json(&report).map_err(js_error)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -171,20 +192,26 @@ pub fn analyze_static_spans_json(plan_json: String) -> napi::Result<String> {
 
 /// Lip-sync envelope (`[0, 1]` per video frame) from interleaved `s16le` PCM.
 #[napi]
-pub fn compute_lip_sync_from_pcm(pcm: Uint8Array, sample_rate: u32, fps: u32) -> Vec<f32> {
-    lip_sync_from_pcm(pcm.as_ref(), sample_rate, fps, 1)
+pub fn compute_lip_sync_from_pcm(
+    pcm: Uint8Array,
+    sample_rate: u32,
+    fps: u32,
+) -> napi::Result<Vec<f32>> {
+    catch_napi_panic(|| Ok(lip_sync_from_pcm(pcm.as_ref(), sample_rate, fps, 1)))
 }
 
 /// Lip-sync envelope from a WAV file on disk.
 #[napi]
 pub fn compute_lip_sync_from_file(path: String, fps: u32) -> napi::Result<Vec<f32>> {
-    let data = read_wav_file(&path).map_err(js_error)?;
-    Ok(lip_sync_from_samples(
-        &data.samples,
-        data.spec.sample_rate,
-        fps,
-        data.spec.channels,
-    ))
+    catch_napi_panic(|| {
+        let data = read_wav_file(&path).map_err(js_error)?;
+        Ok(lip_sync_from_samples(
+            &data.samples,
+            data.spec.sample_rate,
+            fps,
+            data.spec.channels,
+        ))
+    })
 }
 
 /// Lip-sync envelope from an in-memory buffer (`wav` or raw `s16le` PCM).
@@ -194,22 +221,26 @@ pub fn compute_lip_sync_from_bytes(
     ext: String,
     fps: u32,
 ) -> napi::Result<Vec<f32>> {
-    let normalized = ext.trim_start_matches('.').to_ascii_lowercase();
-    match normalized.as_str() {
-        "wav" => {
-            let data = read_wav(bytes.as_ref()).map_err(js_error)?;
-            Ok(lip_sync_from_samples(
-                &data.samples,
-                data.spec.sample_rate,
-                fps,
-                data.spec.channels,
-            ))
-        }
-        "pcm" | "s16le" | "raw" => Ok(lip_sync_from_pcm(bytes.as_ref(), 48_000, fps, 1)),
-        other => Err(js_error(BandoriError::invalid_argument(format!(
-            "unsupported lip-sync input extension: {other} (expected wav or pcm)"
-        )))),
+    catch_napi_panic(|| bandori_audio::lip_sync_from_bytes(bytes.as_ref(), &ext, fps).map_err(js_error))
+}
+
+/// Guarded panic self-test for release unwind verification (`BANDORI_NAPI_PANIC_SELFTEST=1`).
+///
+/// Disabled by default (returns `InvalidArg` without panicking) so it cannot be
+/// used to crash a production host; when explicitly opted in, it triggers a real
+/// Rust slice out-of-bounds panic inside `catch_napi_panic`.
+#[napi]
+pub fn debug_panic_selftest() -> napi::Result<String> {
+    if std::env::var("BANDORI_NAPI_PANIC_SELFTEST").as_deref() != Ok("1") {
+        return Err(js_error(BandoriError::invalid_argument(
+            "debug_panic_selftest is disabled (set BANDORI_NAPI_PANIC_SELFTEST=1 to opt in)",
+        )));
     }
+    catch_napi_panic(|| {
+        let empty: Vec<u32> = Vec::new();
+        let _value = empty[0];
+        Ok("unreachable".to_string())
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -259,22 +290,24 @@ fn lookup_session(handle: u32) -> napi::Result<Arc<PipeEntry>> {
 /// default via [`PipeSessionOptions`]).
 #[napi]
 pub fn open_pipe_session(opts_json: String) -> napi::Result<u32> {
-    let opts: PipeSessionOptions = parse_json(&opts_json, "pipe session options")?;
-    let session = PipeSession::spawn(opts).map_err(js_error)?;
-    let abort = session.abort_handle();
-    let handle = NEXT_HANDLE.fetch_add(1, Ordering::SeqCst);
-    let entry = Arc::new(PipeEntry {
-        state: Mutex::new(PipeState {
-            session: Some(session),
-            last_frame: Vec::new(),
-        }),
-        abort,
-    });
-    sessions()
-        .lock()
-        .map_err(|_| registry_error())?
-        .insert(handle, entry);
-    Ok(handle)
+    catch_napi_panic(|| {
+        let opts: PipeSessionOptions = parse_json(&opts_json, "pipe session options")?;
+        let session = PipeSession::spawn(opts).map_err(js_error)?;
+        let abort = session.abort_handle();
+        let handle = NEXT_HANDLE.fetch_add(1, Ordering::SeqCst);
+        let entry = Arc::new(PipeEntry {
+            state: Mutex::new(PipeState {
+                session: Some(session),
+                last_frame: Vec::new(),
+            }),
+            abort,
+        });
+        sessions()
+            .lock()
+            .map_err(|_| registry_error())?
+            .insert(handle, entry);
+        Ok(handle)
+    })
 }
 
 pub struct WriteFrameTask {
@@ -288,23 +321,25 @@ impl Task for WriteFrameTask {
     type JsValue = u32;
 
     fn compute(&mut self) -> napi::Result<Self::Output> {
-        let mut state = self.entry.state.lock().map_err(|_| state_error())?;
-        let frames_written = {
-            let session = state
-                .session
-                .as_mut()
-                .ok_or_else(|| napi::Error::from_reason("pipe session is already finished"))?;
-            if self.repeat > 1 {
-                session
-                    .write_frame_repeated(&self.frame, self.repeat)
-                    .map_err(js_error)?;
-            } else {
-                session.write_frame(&self.frame).map_err(js_error)?;
-            }
-            session.frames_written()
-        };
-        state.last_frame = std::mem::take(&mut self.frame);
-        Ok(frames_written.min(u64::from(u32::MAX)) as u32)
+        catch_napi_panic(|| {
+            let mut state = self.entry.state.lock().map_err(|_| state_error())?;
+            let frames_written = {
+                let session = state
+                    .session
+                    .as_mut()
+                    .ok_or_else(|| napi::Error::from_reason("pipe session is already finished"))?;
+                if self.repeat > 1 {
+                    session
+                        .write_frame_repeated(&self.frame, self.repeat)
+                        .map_err(js_error)?;
+                } else {
+                    session.write_frame(&self.frame).map_err(js_error)?;
+                }
+                session.frames_written()
+            };
+            state.last_frame = std::mem::take(&mut self.frame);
+            Ok(frames_written.min(u64::from(u32::MAX)) as u32)
+        })
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
@@ -338,25 +373,27 @@ impl Task for RepeatFrameTask {
     type JsValue = u32;
 
     fn compute(&mut self) -> napi::Result<Self::Output> {
-        let mut state = self.entry.state.lock().map_err(|_| state_error())?;
-        if state.last_frame.is_empty() {
-            return Err(napi::Error::from_reason(
-                "repeatPipeFrameAsync requires a previously written frame",
-            ));
-        }
-        let last_frame = std::mem::take(&mut state.last_frame);
-        let frames_written = {
-            let session = state
-                .session
-                .as_mut()
-                .ok_or_else(|| napi::Error::from_reason("pipe session is already finished"))?;
-            session
-                .write_frame_repeated(&last_frame, self.count)
-                .map_err(js_error)
-                .map(|()| session.frames_written())
-        };
-        state.last_frame = last_frame;
-        Ok(frames_written?.min(u64::from(u32::MAX)) as u32)
+        catch_napi_panic(|| {
+            let mut state = self.entry.state.lock().map_err(|_| state_error())?;
+            if state.last_frame.is_empty() {
+                return Err(napi::Error::from_reason(
+                    "repeatPipeFrameAsync requires a previously written frame",
+                ));
+            }
+            let last_frame = std::mem::take(&mut state.last_frame);
+            let frames_written = {
+                let session = state
+                    .session
+                    .as_mut()
+                    .ok_or_else(|| napi::Error::from_reason("pipe session is already finished"))?;
+                session
+                    .write_frame_repeated(&last_frame, self.count)
+                    .map_err(js_error)
+                    .map(|()| session.frames_written())
+            };
+            state.last_frame = last_frame;
+            Ok(frames_written?.min(u64::from(u32::MAX)) as u32)
+        })
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
@@ -385,13 +422,15 @@ impl Task for FinishPipeTask {
     type JsValue = String;
 
     fn compute(&mut self) -> napi::Result<Self::Output> {
-        let mut state = self.entry.state.lock().map_err(|_| state_error())?;
-        let session = state
-            .session
-            .take()
-            .ok_or_else(|| napi::Error::from_reason("pipe session is already finished"))?;
-        let report = session.finish().map_err(js_error)?;
-        to_json(&report).map_err(js_error)
+        catch_napi_panic(|| {
+            let mut state = self.entry.state.lock().map_err(|_| state_error())?;
+            let session = state
+                .session
+                .take()
+                .ok_or_else(|| napi::Error::from_reason("pipe session is already finished"))?;
+            let report = session.finish().map_err(js_error)?;
+            to_json(&report).map_err(js_error)
+        })
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
@@ -449,11 +488,13 @@ impl Task for JsonTask {
     type JsValue = String;
 
     fn compute(&mut self) -> napi::Result<Self::Output> {
-        let work = self
-            .work
-            .take()
-            .ok_or_else(|| napi::Error::from_reason("task already consumed"))?;
-        work().map_err(js_error)
+        catch_napi_panic(|| {
+            let work = self
+                .work
+                .take()
+                .ok_or_else(|| napi::Error::from_reason("task already consumed"))?;
+            work().map_err(js_error)
+        })
     }
 
     fn resolve(&mut self, _env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
@@ -509,86 +550,4 @@ pub fn concat_segments_async(spec_json: String, ffmpeg_path: Option<String>) -> 
         let report = run_concat_mix(&resolve_ffmpeg(ffmpeg_path), &spec)?;
         to_json(&report)
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn protocol_version_is_stable() {
-        assert_eq!(NAPI_PROTOCOL, 1);
-        assert_eq!(protocol_version(), 1);
-        assert!(!version().is_empty());
-    }
-
-    #[test]
-    fn plan_segments_exposes_the_core_planner() {
-        let json = plan_segments(r#"{"startFrame":0,"endFrame":3600,"fps":30}"#.to_string(), 2)
-            .unwrap();
-        assert!(json.contains("\"jobs\":2"), "{json}");
-        assert!(json.contains("\"totalFrames\":3600"), "{json}");
-        assert!(plan_segments("not json".to_string(), 1).is_err());
-    }
-
-    #[test]
-    fn bake_story_plan_fills_fps_and_total_frames() {
-        let json = bake_story_plan(
-            r#"{"beats":[{"kind":"say","startFrame":30,"endFrame":60},{"kind":"wait","startFrame":0,"endFrame":30}]}"#
-                .to_string(),
-        )
-        .unwrap();
-        assert!(json.contains("\"fps\":60"), "{json}");
-        assert!(json.contains("\"totalFrames\":60"), "{json}");
-        // Sorted by startFrame: the wait beat comes first.
-        let first_wait = json.find("\"wait\"").unwrap();
-        let first_say = json.find("\"say\"").unwrap();
-        assert!(first_wait < first_say, "{json}");
-    }
-
-    #[test]
-    fn analyze_static_spans_json_reports_wait_spans() {
-        let json = analyze_static_spans_json(
-            r#"{"fps":30,"totalFrames":90,"beats":[{"kind":"wait","startFrame":0,"endFrame":60}]}"#
-                .to_string(),
-        )
-        .unwrap();
-        assert!(json.contains("\"Wait\""), "{json}");
-        assert!(json.contains("\"totalFrames\":90"), "{json}");
-    }
-
-    #[test]
-    fn lip_sync_from_pcm_is_normalised() {
-        let sample_rate = 48_000u32;
-        let samples: Vec<i16> = (0..sample_rate)
-            .map(|i| {
-                let t = i as f32 / sample_rate as f32;
-                ((2.0 * std::f32::consts::PI * 440.0 * t).sin() * 0.6 * 32767.0) as i16
-            })
-            .collect();
-        let pcm: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-        let values = compute_lip_sync_from_pcm(Uint8Array::new(pcm), sample_rate, 30);
-        assert_eq!(values.len(), 30);
-        assert!(values.iter().all(|v| (0.0..=1.0).contains(v)));
-        assert!(values.iter().any(|v| *v > 0.3));
-    }
-
-    #[test]
-    fn lip_sync_from_bytes_rejects_unknown_extensions() {
-        let err = compute_lip_sync_from_bytes(Uint8Array::new(vec![0u8; 16]), "ogg".to_string(), 30)
-            .unwrap_err();
-        assert!(err.reason.contains("unsupported"), "{}", err.reason);
-    }
-
-    #[test]
-    fn ffmpeg_resolution_prefers_explicit_then_env() {
-        assert_eq!(resolve_ffmpeg(Some("C:/ffmpeg.exe".to_string())), "C:/ffmpeg.exe");
-        assert_eq!(resolve_ffmpeg(None), resolve_ffmpeg(Some(String::new())));
-    }
-
-    #[test]
-    fn unknown_pipe_handles_are_rejected() {
-        assert!(lookup_session(9_999_999).is_err());
-        assert!(!abort_pipe_session(9_999_999));
-    }
 }

@@ -42,26 +42,6 @@ export interface EncoderProbeResult {
   reason?: string;
 }
 
-/** Returned by `startBridgeServer` — ephemeral loopback port, never `server.port`. */
-export interface BridgeServerInfo {
-  host: string;
-  port: number;
-  /** Always `/bridge/rs-stream`. */
-  path: string;
-  /** `ws://127.0.0.1:<port>/bridge/rs-stream` */
-  url: string;
-  /** 64-hex (32 random bytes) per-boot token checked via constant-time compare. */
-  token: string;
-}
-
-export interface BridgeServerOptions {
-  /** Host API port that MUST be rejected (default `9882`). */
-  rejectPort?: number;
-  /** Fixed token for tests; random 32-byte hex when omitted. */
-  token?: string;
-  host?: string;
-}
-
 export interface PipeSessionOptions {
   outPath: string;
   width: number;
@@ -124,18 +104,25 @@ export interface LipSyncEnvelope {
   values: number[];
 }
 
-/** NAPI-RS addon surface — camelCase, async methods return Promises. */
+/**
+ * NAPI-RS addon surface — camelCase, async `AsyncTask` methods return Promises.
+ *
+ * Mirrors `native/bandori-export-rs/crates/bandori-napi/src/lib.rs` `#[napi]`
+ * functions one-for-one (snake_case in Rust becomes camelCase on JS). The
+ * `/bridge/rs-stream` WebSocket server lives in Node, not in this addon.
+ */
 export interface BandoriNativeAddon {
   version(): string;
+  protocolVersion(): number;
   /** Cached (`OnceLock`) by `(ffmpeg, codec, backend, lowPower, vaapiDevice)`. */
-  probeEncoders(ffmpegPath?: string): EncoderProbeResult[];
-  /** `MIN_SEGMENT_FRAMES = 300`, enforces `jobs >= 1`. */
+  probeEncoders(ffmpegPath?: string | null): EncoderProbeResult[];
+  /** `MIN_SEGMENT_FRAMES`, enforces `jobs >= 1`; returns `SegmentPlan` JSON string. */
   planSegments(rangeJson: string, jobs: number): string;
-  /** 60 Hz StoryPlan timeline JSON. */
+  /** 60 Hz StoryPlan timeline JSON string. */
   bakeStoryPlan(storyJson: string): string;
-  /** `BlackoutCovered` / `Wait` / `IdleHold` static spans. */
+  /** `BlackoutCovered` / `Wait` / `IdleHold` static spans report JSON string. */
   analyzeStaticSpansJson(planJson: string): string;
-  /** `pcm` is any `Uint8Array` (a Node `Buffer` is assignable). */
+  /** `pcm` is any `Uint8Array` (a Node `Buffer` is assignable); returns plain JS `number[]`. */
   computeLipSyncFromPcm(pcm: Uint8Array, sampleRate: number, fps: number): number[];
   computeLipSyncFromFile(path: string, fps: number): number[];
   computeLipSyncFromBytes(bytes: Uint8Array, ext: string, fps: number): number[];
@@ -143,20 +130,76 @@ export interface BandoriNativeAddon {
   openPipeSession(optsJson: string): number;
   writePipeFrameAsync(handle: number, frame: Uint8Array, repeatCount?: number): Promise<number>;
   repeatPipeFrameAsync(handle: number, count: number): Promise<number>;
-  /** Atomic `*.partial.mp4` → rename + report JSON. */
+  /** Atomic `*.partial.mp4` → rename + report JSON string. */
   finishPipeSessionAsync(handle: number): Promise<string>;
-  /** Lock-free `PipeAbortHandle::abort_now()` BEFORE taking the mutex. */
+  /** Lock-free `PipeAbortHandle::abort_now()` BEFORE taking the mutex; `true` iff handle known. */
   abortPipeSession(handle: number): boolean;
-  /** Rejects the host API port; constant-time token check. */
-  startBridgeServer(optsJson: string): BridgeServerInfo;
-  getBridgeServerInfo(): BridgeServerInfo | null;
-  stopBridgeServer(): boolean;
-  mixAudioPlanAsync(planJson: string, outPath: string): Promise<string>;
-  mixWavAsync(specJson: string, outPath: string): Promise<string>;
-  /** BT.709 VUI BSF + `maxOutputMbps` gate. */
-  runRemuxAsync(specJson: string): Promise<string>;
+  mixAudioPlanAsync(planJson: string, outPath?: string | null): Promise<string>;
+  mixWavAsync(specJson: string, outPath?: string | null): Promise<string>;
+  /** BT.709 VUI BSF + `maxOutputMbps` gate (`ffmpegPath` -> Rust `Option<String>`). */
+  runRemuxAsync(specJson: string, ffmpegPath?: string | null): Promise<string>;
   /** Lossless `ffconcat -c:v copy` + VUI BSF + AAC mux (`ffmpegPath` -> Rust `Option<String>`). */
   concatSegmentsAsync(specJson: string, ffmpegPath?: string | null): Promise<string>;
+}
+
+/**
+ * NAPI exports relied on by the host (`BandoriNativeAddon` contract surface).
+ * Validated against both the loaded `.node` binary and `lib.rs` `#[napi]` fns.
+ */
+export const REQUIRED_NAPI_EXPORTS = [
+  'version',
+  'protocolVersion',
+  'probeEncoders',
+  'planSegments',
+  'bakeStoryPlan',
+  'analyzeStaticSpansJson',
+  'computeLipSyncFromPcm',
+  'computeLipSyncFromFile',
+  'computeLipSyncFromBytes',
+  'openPipeSession',
+  'writePipeFrameAsync',
+  'repeatPipeFrameAsync',
+  'finishPipeSessionAsync',
+  'abortPipeSession',
+  'mixAudioPlanAsync',
+  'mixWavAsync',
+  'runRemuxAsync',
+  'concatSegmentsAsync',
+] as const satisfies readonly (keyof BandoriNativeAddon)[];
+
+export type RequiredNapiExport = (typeof REQUIRED_NAPI_EXPORTS)[number];
+
+/** Convert a camelCase NAPI method name (`computeLipSyncFromPcm`) to Rust snake_case. */
+export function napiExportToSnakeCase(name: string): string {
+  return name
+    .replace(/([A-Z]+)([A-Z][a-z0-9]+)/g, '$1_$2')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase();
+}
+
+/** Extract snake_case `pub fn` names exported with `#[napi]` (excludes `#[napi(object)]` structs). */
+export function listNativeNapiFunctions(libRsSource: string): string[] {
+  const re = /#\s*\[\s*napi(?:\([^)]*\))?\s*\]\s*pub\s+fn\s+([A-Za-z_][A-Za-z0-9_]*)/g;
+  const out = new Set<string>();
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(libRsSource)) !== null) {
+    const name = match[1];
+    if (name !== undefined) out.add(name);
+  }
+  return [...out];
+}
+
+/**
+ * Static subset guard: returns every `exportNames` entry that has no matching
+ * `#[napi] pub fn` in `libRsSource` (catches ghost declarations such as
+ * `startBridgeServer` and non-existent sync variants like `writePipeFrame`).
+ */
+export function findMissingNativeExports(
+  exportNames: readonly string[],
+  libRsSource: string,
+): string[] {
+  const native = new Set(listNativeNapiFunctions(libRsSource));
+  return exportNames.filter((name) => !native.has(napiExportToSnakeCase(name)));
 }
 
 /** Result envelope of the standalone `bandori-export-rs` CLI (single-line JSON stdout). */

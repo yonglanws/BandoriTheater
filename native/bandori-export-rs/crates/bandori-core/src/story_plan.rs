@@ -133,6 +133,16 @@ impl StoryPlan {
             .max()
             .unwrap_or(0)
     }
+
+    /// Normalise for baking: default `fps = 60`, fill `total_frames` from the
+    /// furthest beat when missing, and sort beats by `(startFrame, endFrame)`.
+    pub fn normalize(&mut self) {
+        if self.fps == 0 {
+            self.fps = 60;
+        }
+        self.total_frames = self.effective_total_frames();
+        self.beats.sort_by_key(|beat| (beat.start_frame, beat.end_frame));
+    }
 }
 
 /// Dynamic (non-static) frame range of a beat, or `None` when the beat never
@@ -341,6 +351,33 @@ mod tests {
             beats,
             blackouts,
         }
+    }
+
+    #[test]
+    fn story_plan_normalize_fills_fps_total_frames_and_sorts_beats() {
+        let mut p: StoryPlan = serde_json::from_str(
+            r#"{"beats":[{"kind":"say","startFrame":30,"endFrame":60},{"kind":"wait","startFrame":0,"endFrame":30}]}"#,
+        )
+        .unwrap();
+        p.normalize();
+        assert_eq!(p.fps, 60);
+        assert_eq!(p.total_frames, 60);
+        assert_eq!(p.beats[0].kind, "wait");
+        assert_eq!(p.beats[1].kind, "say");
+    }
+
+    #[test]
+    fn static_spans_json_reports_wait_spans_and_handles_empty_plan() {
+        let p: StoryPlan = serde_json::from_str(
+            r#"{"fps":30,"totalFrames":90,"beats":[{"kind":"wait","startFrame":0,"endFrame":60}]}"#,
+        )
+        .unwrap();
+        let report = serde_json::to_string(&dedup_report(&analyze_static_spans(&p))).unwrap();
+        assert!(report.contains("\"kind\":\"wait\""), "{report}");
+        assert!(report.contains("\"totalFrames\":90"), "{report}");
+        let empty = serde_json::to_string(&dedup_report(&analyze_static_spans(&StoryPlan::default())))
+            .unwrap();
+        assert!(empty.contains("\"totalFrames\":0"), "{empty}");
     }
 
     #[test]

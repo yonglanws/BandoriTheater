@@ -42,6 +42,27 @@ impl FfmpegOutput {
     }
 }
 
+/// Pure precedence rule for the FFmpeg binary: explicit non-empty > env > `ffmpeg`.
+pub fn resolve_ffmpeg_from(explicit: Option<&str>, env_value: Option<&str>) -> String {
+    if let Some(value) = explicit
+        && !value.is_empty()
+    {
+        return value.to_string();
+    }
+    if let Some(value) = env_value
+        && !value.is_empty()
+    {
+        return value.to_string();
+    }
+    "ffmpeg".to_string()
+}
+
+/// Resolve the FFmpeg binary from `explicit` > `BANDORI_FFMPEG_PATH` > `PATH` (`ffmpeg`).
+pub fn resolve_ffmpeg_binary(explicit: Option<&str>) -> String {
+    let env_value = std::env::var("BANDORI_FFMPEG_PATH").ok();
+    resolve_ffmpeg_from(explicit, env_value.as_deref())
+}
+
 /// The sibling `*.partial.mp4` path used for atomic writes.
 pub fn partial_path(out_path: &str) -> String {
     format!("{out_path}.partial.mp4")
@@ -87,6 +108,21 @@ mod tests {
     #[test]
     fn partial_path_is_a_sibling_mp4() {
         assert_eq!(partial_path("/tmp/out.mp4"), "/tmp/out.mp4.partial.mp4");
+    }
+
+    #[test]
+    fn ffmpeg_resolution_prefers_explicit_then_env() {
+        assert_eq!(
+            resolve_ffmpeg_from(Some("C:/ffmpeg.exe"), Some("/usr/bin/ffmpeg")),
+            "C:/ffmpeg.exe"
+        );
+        assert_eq!(
+            resolve_ffmpeg_from(Some(""), Some("/usr/bin/ffmpeg")),
+            "/usr/bin/ffmpeg"
+        );
+        assert_eq!(resolve_ffmpeg_from(None, Some("")), "ffmpeg");
+        assert_eq!(resolve_ffmpeg_from(None, None), "ffmpeg");
+        assert_eq!(resolve_ffmpeg_binary(Some("C:/ffmpeg.exe")), "C:/ffmpeg.exe");
     }
 
     #[test]

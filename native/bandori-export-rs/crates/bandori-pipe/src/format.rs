@@ -10,6 +10,7 @@ pub enum PipeFormat {
     /// Semi-planar YUV 4:2:0 (`nv12`) — Intel QSV / VAAPI / AMF.
     Nv12,
     /// Planar YUV 4:2:0 (`yuv420p`) — NVENC / VideoToolbox / libx264.
+    #[serde(alias = "yuv420p", alias = "yuv420")]
     I420,
     /// Packed RGBA (`rgba`).
     Rgba,

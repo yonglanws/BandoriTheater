@@ -312,6 +312,15 @@ mod tests {
     }
 
     #[test]
+    fn plan_segments_json_validates_input_and_reports_expected_counts() {
+        let json = plan_segments_json(r#"{"startFrame":0,"endFrame":3600,"fps":30}"#, 2).unwrap();
+        assert!(json.contains("\"jobs\":2"), "{json}");
+        assert!(json.contains("\"totalFrames\":3600"), "{json}");
+        assert!(plan_segments_json("not json", 1).is_err());
+        assert!(plan_segments_json(r#"{"startFrame":10,"endFrame":5}"#, 1).is_err());
+    }
+
+    #[test]
     fn min_segment_frames_constant_is_900() {
         assert_eq!(MIN_SEGMENT_FRAMES, 900);
         assert_eq!(GOP_FRAMES, 240);

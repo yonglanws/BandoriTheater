@@ -115,8 +115,46 @@ fn track_output_frames(track: &MixTrack, sample_rate: u32) -> u64 {
     }
 }
 
+/// Soft-knee threshold (`-2.5 dBFS`); below this magnitude samples pass through untouched.
+pub const LIMIT_KNEE: f32 = 0.75;
+/// Soft-knee ceiling (`-1.0 dBFS`, `10^(-1/20)`).
+pub const LIMIT_CEILING: f32 = 0.891_250_9;
+/// Width of the tanh soft-knee transition band.
+pub const LIMIT_RANGE: f32 = LIMIT_CEILING - LIMIT_KNEE;
+
+/// Single-pass `-1 dBFS` soft-knee limiter applied only on the master output bus.
+///
+/// Non-finite samples collapse to `0`; `|x| <= KNEE` is untouched; above the knee
+/// a `tanh` curve asymptotically approaches (and is capped at) `CEILING`.
+pub fn soft_limit_sample(x: f32) -> f32 {
+    if !x.is_finite() {
+        return 0.0;
+    }
+    let a = x.abs();
+    if a <= LIMIT_KNEE {
+        return x;
+    }
+    let shaped = LIMIT_KNEE + LIMIT_RANGE * ((a - LIMIT_KNEE) / LIMIT_RANGE).tanh();
+    x.signum() * shaped.min(LIMIT_CEILING)
+}
+
 /// Mix `tracks` into `total_samples` interleaved frames, clamped to `[-1, 1]`.
 pub fn mix_tracks(
+    total_samples: usize,
+    channels: u16,
+    sample_rate: u32,
+    tracks: &[MixTrack],
+) -> Vec<f32> {
+    let mut out = mix_tracks_bus_unclamped(total_samples, channels, sample_rate, tracks);
+    for sample in &mut out {
+        *sample = sample.clamp(-1.0, 1.0);
+    }
+    out
+}
+
+/// Internal bus accumulator without hard clipping (used by `mix_audio_plan` so
+/// per-bus peaks survive for ducking and a single master soft-knee pass).
+fn mix_tracks_bus_unclamped(
     total_samples: usize,
     channels: u16,
     sample_rate: u32,
@@ -179,9 +217,6 @@ pub fn mix_tracks(
         }
     }
 
-    for sample in &mut out {
-        *sample = sample.clamp(-1.0, 1.0);
-    }
     out
 }
 
@@ -422,9 +457,9 @@ pub fn mix_audio_plan(plan: &MixAudioPlan, out_path: Option<&str>) -> Result<Mix
         ));
     }
 
-    let mut bgm_buf = mix_tracks(total_samples, channels, sample_rate, &bgm_tracks);
-    let mut se_buf = mix_tracks(total_samples, channels, sample_rate, &se_tracks);
-    let voice_buf = mix_tracks(total_samples, channels, sample_rate, &voice_tracks);
+    let mut bgm_buf = mix_tracks_bus_unclamped(total_samples, channels, sample_rate, &bgm_tracks);
+    let mut se_buf = mix_tracks_bus_unclamped(total_samples, channels, sample_rate, &se_tracks);
+    let voice_buf = mix_tracks_bus_unclamped(total_samples, channels, sample_rate, &voice_tracks);
 
     if !voice_spans.is_empty() {
         let bgm_duck = compute_duck_envelope(
@@ -448,7 +483,7 @@ pub fn mix_audio_plan(plan: &MixAudioPlan, out_path: Option<&str>) -> Result<Mix
     let mut mixed = vec![0.0f32; total_samples * usize::from(channels)];
     for (index, slot) in mixed.iter_mut().enumerate() {
         let value = bgm_buf[index] + se_buf[index] + voice_buf[index];
-        *slot = value.clamp(-1.0, 1.0);
+        *slot = soft_limit_sample(value);
     }
 
     let spec = WavSpec {
@@ -755,5 +790,69 @@ mod tests {
         assert!(json.contains("\"sampleRate\":48000"), "{json}");
         assert!(json.contains("\"durationSec\":0.1"), "{json}");
         assert!(json.contains("\"bgmTracks\":1"), "{json}");
+    }
+
+    #[test]
+    fn soft_limit_sample_numeric_contract() {
+        assert_eq!(soft_limit_sample(0.5), 0.5);
+        assert_eq!(soft_limit_sample(-0.75), -0.75);
+        assert_eq!(soft_limit_sample(0.75), 0.75);
+        assert_eq!(soft_limit_sample(f32::NAN), 0.0);
+        assert_eq!(soft_limit_sample(f32::INFINITY), 0.0);
+        assert_eq!(soft_limit_sample(f32::NEG_INFINITY), 0.0);
+        let s15 = soft_limit_sample(1.5);
+        assert!(s15 > 0.75 && s15 <= 0.891_250_9, "{s15}");
+        let sn15 = soft_limit_sample(-1.5);
+        assert!(sn15 >= -0.891_250_9 && sn15 < -0.75, "{sn15}");
+        assert!((soft_limit_sample(1e9) - LIMIT_CEILING).abs() < 1e-5);
+        assert!(soft_limit_sample(1e9) <= 0.891_251);
+        assert!(soft_limit_sample(10.0) <= LIMIT_CEILING);
+        assert_eq!(soft_limit_sample(-2.0), -soft_limit_sample(2.0));
+    }
+
+    #[test]
+    fn mix_audio_plan_soft_limits_overlapping_full_scale_sines_once() {
+        let dir = temp_dir("softlimit");
+        let p1 = dir.join("tone1.wav").to_string_lossy().to_string();
+        let p2 = dir.join("tone2.wav").to_string_lossy().to_string();
+        let out_path = dir.join("limited.wav").to_string_lossy().to_string();
+
+        let sr = 48_000u32;
+        let samples: Vec<f32> = (0..sr / 2)
+            .map(|i| {
+                let t = i as f32 / sr as f32;
+                (2.0 * std::f32::consts::PI * 200.0 * t).sin()
+            })
+            .collect();
+        write_wav_file(&p1, WavSpec { sample_rate: sr, channels: 1 }, &samples).unwrap();
+        write_wav_file(&p2, WavSpec { sample_rate: sr, channels: 1 }, &samples).unwrap();
+
+        // Two in-phase 0 dBFS sines on the SE bus (gain 0.8 each) sum to ~1.6 peak,
+        // which previously got hard-clamped at [-1, 1] per bus and master.
+        let plan = MixAudioPlan {
+            sample_rate: sr,
+            channels: 2,
+            total_frames: 15,
+            fps: 30,
+            bgm: vec![],
+            se: vec![
+                AudioCue { path: p1, at_sec: 0.0, volume: 1.0 },
+                AudioCue { path: p2, at_sec: 0.0, volume: 1.0 },
+            ],
+            voice: vec![],
+            out_path: out_path.clone(),
+        };
+        let report = mix_audio_plan(&plan, None).unwrap();
+        assert!(report.warnings.is_empty());
+        let decoded = read_wav_file(&out_path).unwrap();
+        let max_abs = decoded.samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(max_abs <= LIMIT_CEILING + 1e-4, "master peak exceeded -1 dBFS: {max_abs}");
+        // Loud content still peaks well above the knee region minimum — not squashed to silence.
+        assert!(max_abs > 0.80, "unexpectedly quiet master peak: {max_abs}");
+        // And soft limiter leaves rounded peaks without a run of identical +/-32767 flat-top samples.
+        let full_scale_count = decoded.samples.iter().filter(|s| s.abs() >= 0.999).count();
+        assert_eq!(full_scale_count, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

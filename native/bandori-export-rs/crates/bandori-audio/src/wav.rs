@@ -380,4 +380,18 @@ mod tests {
         let json = serde_json::to_string(&spec()).unwrap();
         assert_eq!(json, "{\"sampleRate\":48000,\"channels\":2}");
     }
+
+    #[test]
+    fn write_wav_quantization_rounds_half_lsb_instead_of_truncating() {
+        // Half-LSB input (+0.5/32768 and -0.5/32768) must round away from zero (1, -1),
+        // whereas truncating without round would emit (0, 0). Clamp to [-1, 1] stays intact.
+        let input = [0.5 / 32768.0, -0.5 / 32768.0, 1.5, -1.5];
+        let bytes = write_wav(spec(), &input).unwrap();
+        let decoded = read_wav(&bytes).unwrap();
+        let lsb = 1.0 / 32768.0;
+        assert!((decoded.samples[0] - lsb).abs() < 1e-7, "{}", decoded.samples[0]);
+        assert!((decoded.samples[1] + lsb).abs() < 1e-7, "{}", decoded.samples[1]);
+        assert!((decoded.samples[2] - 32767.0 / 32768.0).abs() < 1e-7);
+        assert!((decoded.samples[3] + 1.0).abs() < 1e-7);
+    }
 }

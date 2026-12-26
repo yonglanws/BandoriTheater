@@ -21,8 +21,9 @@ pub use lipsync::{
     smooth_envelope,
 };
 pub use mixer::{
-    AudioClip, AudioCue, BgmCue, DEFAULT_CHANNELS, DEFAULT_FPS, DEFAULT_SAMPLE_RATE, MixAudioPlan,
-    MixReport, MixTrack, mix_audio_plan, mix_tracks,
+    AudioClip, AudioCue, BgmCue, DEFAULT_CHANNELS, DEFAULT_FPS, DEFAULT_SAMPLE_RATE, LIMIT_CEILING,
+    LIMIT_KNEE, LIMIT_RANGE, MixAudioPlan, MixReport, MixTrack, mix_audio_plan, mix_tracks,
+    soft_limit_sample,
 };
 pub use wav::{
     WAV_HEADER_BYTES, WavData, WavSpec, read_wav, read_wav_file, write_wav, write_wav_file,

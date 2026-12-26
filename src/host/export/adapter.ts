@@ -59,6 +59,9 @@ import {
 } from '../../renderer/live2d/lipSyncEnvelope.js';
 import { decodeWavToMonoSamples } from '../../common/wavDecode.js';
 import { createRustExporter, type RustExporter, type RustExporterMode } from './rustExporter.js';
+import { ALIMITER_SUFFIX, buildFallbackAmixFilterPart } from './audioMixPlan.js';
+
+export { ALIMITER_SUFFIX };
 import { PARALLEL_SEGMENT_MIN_FRAMES, shouldUseParallelSegments } from './segmentCoordinator.js';
 
 const MAX_VIDEO_SECONDS = 900; // 15 min safety cap per single export job.
@@ -2136,9 +2139,7 @@ export async function createExportBridgeAdapter(
         }
 
         if (!mixedByRust && mixLabels.length > 0) {
-          filterParts.push(
-            `${mixLabels.join('')}amix=inputs=${mixLabels.length}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]`,
-          );
+          filterParts.push(buildFallbackAmixFilterPart(mixLabels));
           const muxArgs = [
             '-y',
             ...ffInputs,

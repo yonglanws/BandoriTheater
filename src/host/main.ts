@@ -446,6 +446,17 @@ export function buildStoryService(
       ]);
       throwIfRequestAborted(signal);
       const activePipeline = request.mode ?? aiOptions.pipeline ?? 'staged';
+      // TTS `ttsVariant` scope note: `agent`, `single`, and the non-long-harness `staged`
+      // branch below are script-authoring-only pipelines — they do NOT run a TTS
+      // translation/direction stage (`attachJapaneseTtsDirection` / `directBandoriVoices`)
+      // and leave `voice.textOverride` unset. Their LLM call schedules and tests assume
+      // no extra TTS pass, so `ttsVariant` is intentionally not plumbed into them.
+      // `ttsVariant` IS wired end-to-end where TTS stages exist:
+      // - long-story Pass 5 (`attachJapaneseTtsDirection`) & Pass 5.2 (`directBandoriVoices`)
+      //   and `revise` receive `aiOptions.ttsVariant` (= `config.tts.variant` in `startHost`);
+      // - export (`adapter.ts`) and `TtsClient` apply `config.tts.variant` for voice
+      //   resolution, tag/emoji sanitization, `style_caption`/`voice_caption` resolution,
+      //   and step/CFG/LoRA/speaker_kv gating.
       if (activePipeline === 'agent') {
         const agentRes = await generateAgentBandoriStory({
           prompt: request.prompt,

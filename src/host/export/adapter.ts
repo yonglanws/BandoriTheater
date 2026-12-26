@@ -54,6 +54,7 @@ import {
   type MemoryGuardrailSnapshot,
 } from '../pool/renderPool.js';
 import { TtsClient, type OneshotBangRegistry, type TtsVoiceProfile } from '../tts/index.js';
+import { extractSpeakableV5Text, isIrodoriV5 } from '../tts/irodoriV5.js';
 import {
   backendPixelFormat,
   listDriRenderNodes,
@@ -1830,6 +1831,12 @@ export async function createExportBridgeAdapter(
             continue;
           }
           const variant = config.tts.variant;
+          // v5 stage-direction/tag-only text (`[轻笑]`, `[pause]`): skip cleanly as
+          // non-verbal rather than synthesizing a bare tag or empty input over HTTP.
+          if (isIrodoriV5(variant) && extractSpeakableV5Text(spokenText) === '') {
+            ttsSkippedNonVerbalLines += 1;
+            continue;
+          }
           const profile: TtsVoiceProfile | undefined =
             oneshotRegistry?.resolveVoice(beat.speakerId, beat.voice?.emotion, variant) ??
             tts.voiceFor(beat.speakerId);

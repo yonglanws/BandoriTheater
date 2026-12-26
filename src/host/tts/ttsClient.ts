@@ -17,10 +17,15 @@ import { DEFAULT_CONFIG, type TtsConfig, type TtsProvider } from '../../common/c
 import type { LipSyncMode } from '../../common/storySchema.js';
 import { DEFAULT_EMOTION_CAPTIONS } from '../ai/ttsText.js';
 import {
+  extractSpeakableV5Text,
   isIrodoriV5,
   isIrodoriV5Mf,
+  normalizeTtsVariant,
   resolveV5StyleCaption,
+  sanitizeV5StyleCaption,
   sanitizeV5TaggedText,
+  sanitizeV5VoiceCaption,
+  v5StylePhraseForEmotion,
 } from './irodoriV5.js';
 
 // ---------------------------------------------------------------------------
@@ -60,8 +65,10 @@ export interface TtsVoiceProfile {
   readonly gptWeightsPath?: string;
   readonly sovitsWeightsPath?: string;
   readonly loraAdapter?: string;
-  /** Default emotion caption for this voice. */
+  /** Default emotion caption for this voice (v4 `caption`; English fallback for v5 `style_caption`). */
   readonly caption?: string;
+  /** v5-rf `voice_caption` (never sent for v5-mf or together with reference audio). */
+  readonly voiceCaption?: string;
   readonly speakerKvScale?: number;
   /** Optional Irodori one-shot (`main120_cap7`) generation parameters. */
   readonly numSteps?: number;
@@ -70,8 +77,10 @@ export interface TtsVoiceProfile {
   readonly cfgScaleStyle?: number;
   readonly cfgScaleTag?: number;
   readonly cfgScaleText?: number;
+  readonly cfgScaleVoice?: number;
   readonly speakerKvMinT?: number;
   readonly tScheduleMode?: string;
+  readonly seed?: number;
 }
 
 export interface TtsSynthesisRequest {
@@ -82,12 +91,18 @@ export interface TtsSynthesisRequest {
   readonly voice?: TtsVoiceProfile;
   /** Emotion label for telemetry (`emo=`). */
   readonly emotion?: string;
-  /** Irodori caption override (sanitized before sending). */
+  /** Irodori caption override (v4 `caption`; v5 English `style_caption` before voice/default fallbacks). */
   readonly caption?: string;
+  /** Explicit v5 `style_caption` override (takes precedence over `caption` for v5). */
+  readonly styleCaption?: string;
+  /** v5-rf `voice_caption` override (never sent with ref audio or on v5-mf). */
+  readonly voiceCaption?: string;
   readonly speed?: number;
   readonly specialScene?: boolean;
-  /** v5-Small-MF generation/chunking/clarity overrides (fall back to `config.tts`). */
+  /** v5 generation/chunking/clarity overrides (fall back to `config.tts`). */
   readonly durationScale?: number;
+  readonly numSteps?: number;
+  readonly loraAdapter?: string;
   readonly chunkMinChars?: number;
   readonly chunkingEnabled?: boolean;
   readonly continuationWav?: string;
@@ -100,9 +115,12 @@ export interface TtsSynthesisRequest {
   readonly cfgScaleStyle?: number;
   readonly cfgScaleTag?: number;
   readonly cfgScaleText?: number;
+  readonly cfgScaleVoice?: number;
   readonly speakerKvScale?: number;
   readonly speakerKvMinT?: number;
   readonly tScheduleMode?: string;
+  readonly seed?: number;
+  readonly model?: string;
   /** Story beat lip-sync mode; `2` is bypassed by the pipeline. */
   readonly lipSyncMode?: LipSyncMode;
   readonly signal?: AbortSignal;
@@ -157,10 +175,17 @@ export class TtsHttpError extends Error {
 // ---------------------------------------------------------------------------
 
 /**
- * Sanitize an Irodori emotion caption: single line, ≤ 4 clauses, ≤ 120 chars.
- * Identity/age/gender words are stripped (they fight `ref_wav` / LoRA).
+ * Sanitize an Irodori caption:
+ * - v4 (default): single line, ≤ 4 clauses, ≤ 120 chars, JP-safe, Han-without-kana rejected.
+ * - v5 (`variant: 'v5-mf' | 'v5-rf'`): English `style_caption` branch with no JP template fill,
+ *   no `...` → `。` conversion, and word/clause-boundary cap (≤256 tokens / ≤1000 chars).
  */
-export function sanitizeTtsCaption(caption: string | undefined): string {
+export function sanitizeTtsCaption(
+  caption: string | undefined,
+  variantOrOpts?: string | { variant?: string },
+): string {
+  const variant = typeof variantOrOpts === 'string' ? variantOrOpts : variantOrOpts?.variant;
+  if (isIrodoriV5(variant)) return sanitizeV5StyleCaption(caption);
   if (caption === undefined) return '';
   const single = caption.replace(/\s+/g, ' ').trim();
   if (single.length === 0) return '';
@@ -188,8 +213,9 @@ export function sanitizeTtsCaption(caption: string | undefined): string {
 }
 
 /**
- * Resolve the outgoing Irodori caption without ever sending `caption: ''`:
+ * v4 only: resolve outgoing Irodori `caption` without ever sending `caption: ''`:
  * request caption -> `voice.caption` -> Japanese default prosody caption.
+ * Kept strictly separate from v5 `resolveV5RequestStyleCaption` so v5 NEVER leaks JP captions.
  */
 function resolveRequestCaption(request: TtsSynthesisRequest): string {
   if (request.caption !== undefined && request.caption.trim() !== '') {
@@ -199,6 +225,66 @@ function resolveRequestCaption(request: TtsSynthesisRequest): string {
   const voiceCaption = sanitizeTtsCaption(request.voice?.caption);
   if (voiceCaption !== '') return voiceCaption;
   return DEFAULT_EMOTION_CAPTIONS['平静'];
+}
+
+function stylePhraseContradictsTags(phrase: string, taggedText: string): boolean {
+  const tags = (taggedText.match(/\[([^\]]*)\]/g) ?? []).join(' ').toLowerCase();
+  if (tags === '') return false;
+  const p = phrase.toLowerCase();
+  const tagHasHighAnger = /furious|shouting|indignant|exasperated|forceful/.test(tags);
+  if (tagHasHighAnger && /calm|composed|shy|gentle|sorrowful|soft|tender/.test(p)) return true;
+  if (
+    /\bangry\b|forceful/.test(p) &&
+    /\bcalm\b|\bcomposed\b|\bgentle\b|\btender\b|\bshy\b/.test(tags)
+  ) {
+    return true;
+  }
+  if (/cheerful|excited/.test(p) && /dejected|tearful|weary/.test(tags)) return true;
+  if (/sorrowful|dejected/.test(p) && /cheerful|excited|playful/.test(tags)) return true;
+  return false;
+}
+
+/**
+ * v5 `style_caption` resolution (separate from v4 `resolveRequestCaption`):
+ * explicit English `style_caption` (request.styleCaption / request.caption / config.styleCaption /
+ * English voice.caption, each sanitized by `sanitizeV5StyleCaption`) >
+ * English emotion-derived `style_caption` (omitted when unknown or contradicting tags) >
+ * `defaultStyleCaption` / clarity per `clarityStyleEnabled` settings.
+ */
+export function resolveV5RequestStyleCaption(
+  request: TtsSynthesisRequest,
+  config: TtsConfig,
+  taggedInput?: string,
+): string {
+  const explicitCandidates = [
+    request.styleCaption,
+    request.caption,
+    config.styleCaption,
+    request.voice?.caption,
+  ];
+  let base = '';
+  for (const candidate of explicitCandidates) {
+    const cleaned = sanitizeV5StyleCaption(candidate);
+    if (cleaned !== '') {
+      base = cleaned;
+      break;
+    }
+  }
+
+  const inputForTags =
+    taggedInput ?? sanitizeV5TaggedText(request.text, { emotion: request.emotion });
+  if (base === '') {
+    const derived = v5StylePhraseForEmotion(request.emotion);
+    if (derived !== '' && !stylePhraseContradictsTags(derived, inputForTags)) {
+      base = derived;
+    }
+  }
+
+  return resolveV5StyleCaption(base, {
+    clarityEnabled: request.clarityStyleEnabled ?? config.clarityStyleEnabled,
+    defaultStyleCaption: request.defaultStyleCaption ?? config.defaultStyleCaption,
+    emotion: request.emotion,
+  });
 }
 
 /**
@@ -314,81 +400,79 @@ export interface TtsRequestPayload {
   readonly body: Record<string, unknown>;
 }
 
+/**
+ * v2 cache key: versioned filesystem-safe prefix (`tts-v2-`) + SHA-256 over canonical
+ * EFFECTIVE payload fields (resolved `style_caption` actually used, `voice_caption` when
+ * sent for RF, `num_steps`, `duration_scale`, `speed`, `t_schedule_mode`, `cfg_scale_*`
+ * sent, effective ref(s), `lora_adapter`, `seed`, `num_candidates`, sanitized `input`,
+ * `model`) plus provider, canonical variant family, and `request.emotion`.
+ *
+ * Because it hashes the exact JSON body that would be sent (never `apiKey`, which is a
+ * header, and never raw baseUrl credentials), stale v1 entries never collide and
+ * overridden/ignored options (e.g. MF CFG scales or half-pair continuation) do not
+ * needlessly bust the cache.
+ */
 export function buildTtsCacheKey(
   request: TtsSynthesisRequest,
   provider: TtsProvider,
   configOrVariant?: Partial<TtsConfig> | string,
 ): string {
-  const hash = createHash('sha256');
-  hash.update(provider);
-  hash.update('\0');
-  hash.update(request.characterId.toString());
-  hash.update('\0');
-  hash.update(request.text);
-  hash.update('\0');
-  hash.update(request.caption ?? '');
-  hash.update('\0');
-  hash.update(String(request.speed ?? ''));
-  hash.update('\0');
-  hash.update(request.voice?.refWav ?? '');
-  hash.update('\0');
-  hash.update((request.voice?.refWavs ?? []).join(','));
-  hash.update('\0');
-  hash.update(request.voice?.loraAdapter ?? '');
-  hash.update('\0');
-  hash.update(
-    [
-      request.voice?.speakerKvScale ?? '',
-      request.voice?.numSteps ?? '',
-      request.voice?.cfgScaleSpeaker ?? '',
-      request.voice?.cfgScaleCaption ?? '',
-      request.voice?.cfgScaleText ?? '',
-    ].join(','),
-  );
-  hash.update('\0');
-  hash.update(request.specialScene === true ? 'special' : 'normal');
-  const variant = typeof configOrVariant === 'string' ? configOrVariant : configOrVariant?.variant;
-  if (isIrodoriV5(variant)) {
-    const mf = isIrodoriV5Mf(variant);
-    const cfg: Partial<TtsConfig> =
-      typeof configOrVariant === 'object' && configOrVariant !== null ? configOrVariant : {};
-    hash.update('\0');
-    hash.update(mf ? 'v5-mf' : 'v5-rf');
-    hash.update('\0');
-    hash.update(
-      [
-        request.durationScale ?? cfg.durationScale ?? '',
-        request.chunkMinChars ?? cfg.chunkMinChars ?? '',
-        request.chunkingEnabled ?? cfg.chunkingEnabled ?? '',
-        request.continuationWav ?? '',
-        request.originalText ?? '',
-        request.numCandidates ?? cfg.numCandidates ?? '',
-        request.clarityStyleEnabled ?? cfg.clarityStyleEnabled ?? '',
-        request.defaultStyleCaption ?? cfg.defaultStyleCaption ?? '',
-      ].join(','),
-    );
-    if (!mf) {
-      hash.update('\0');
-      hash.update(
-        [
-          request.cfgScaleSpeaker ?? request.voice?.cfgScaleSpeaker ?? '',
-          request.cfgScaleCaption ?? request.voice?.cfgScaleCaption ?? '',
-          request.cfgScaleStyle ?? request.voice?.cfgScaleStyle ?? '',
-          request.cfgScaleTag ?? request.voice?.cfgScaleTag ?? '',
-          request.cfgScaleText ?? request.voice?.cfgScaleText ?? '',
-          request.speakerKvScale ?? request.voice?.speakerKvScale ?? '',
-          request.speakerKvMinT ?? request.voice?.speakerKvMinT ?? '',
-          request.tScheduleMode ?? request.voice?.tScheduleMode ?? cfg.tScheduleMode ?? '',
-        ].join(','),
-      );
-    }
-  }
-  return hash.digest('hex').slice(0, 32);
+  const cfgOverrides: Partial<TtsConfig> =
+    typeof configOrVariant === 'object' && configOrVariant !== null ? configOrVariant : {};
+  const rawVariant =
+    typeof configOrVariant === 'string'
+      ? configOrVariant
+      : (cfgOverrides.variant ?? DEFAULT_CONFIG.tts.variant);
+  const effectiveCfg = {
+    ...DEFAULT_CONFIG.tts,
+    ...cfgOverrides,
+    provider,
+    variant: rawVariant,
+    // Placeholder non-empty URL only so payload construction is not skipped when the
+    // caller omits baseUrl; `payload.url` is NOT hashed (only `payload.body`).
+    baseUrl: (cfgOverrides.baseUrl ?? '').trim() || 'http://cache-key.placeholder',
+  } as TtsConfig;
+
+  const payload = buildTtsRequestPayload(request, effectiveCfg);
+  const canonicalVariant = isIrodoriV5(rawVariant)
+    ? isIrodoriV5Mf(rawVariant)
+      ? 'v5-mf'
+      : 'v5-rf'
+    : provider === 'irodori'
+      ? normalizeTtsVariant(rawVariant) || 'v4'
+      : rawVariant;
+
+  const canonical =
+    payload !== null
+      ? {
+          v: 2,
+          provider,
+          variant: canonicalVariant,
+          emotion: (request.emotion ?? '').trim(),
+          body: payload.body,
+        }
+      : {
+          v: 2,
+          provider,
+          variant: canonicalVariant,
+          emotion: (request.emotion ?? '').trim(),
+          text: request.text,
+          caption: request.caption ?? '',
+          characterId: request.characterId,
+          voiceCaption: request.voice?.caption ?? '',
+          refWav: request.voice?.refWav ?? '',
+        };
+
+  const digest = createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
+  // No ':' or '/' so `${cacheKey}.wav` is always a valid filename on Windows and POSIX.
+  return `tts-v2-${digest}`;
 }
 
 function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/, '');
 }
+
+const V5_VALID_SCHEDULE_MODES: ReadonlySet<string> = new Set(['linear', 'sway', 'nonuniform']);
 
 /** Build the provider-specific URL + JSON body (pure; used by tests). */
 export function buildTtsRequestPayload(
@@ -398,8 +482,10 @@ export function buildTtsRequestPayload(
   const baseUrl = normalizeBaseUrl(config.baseUrl);
   if (baseUrl === '' || config.provider === 'none') return null;
 
-  const caption = resolveRequestCaption(request);
-  const refWav = request.voice?.refWav ?? '';
+  const refWavRaw = request.voice?.refWav ?? '';
+  const refWav = refWavRaw.trim();
+  const refWavs = (request.voice?.refWavs ?? []).map((w) => w.trim()).filter((w) => w !== '');
+  const hasSpeakerRef = refWavs.length > 0 || refWav !== '';
   const speed = clampTtsSpeed(request.speed, {
     specialScene: request.specialScene,
     timbreLockMode: config.timbreLockMode,
@@ -411,7 +497,7 @@ export function buildTtsRequestPayload(
       body: {
         text: request.text,
         text_lang: 'ja',
-        ref_audio_path: refWav,
+        ref_audio_path: refWavRaw,
         prompt_text: request.voice?.promptText ?? '',
         prompt_lang: request.voice?.promptLang ?? 'ja',
         media_type: 'wav',
@@ -423,67 +509,122 @@ export function buildTtsRequestPayload(
 
   if (isIrodoriV5(config.variant)) {
     const mf = isIrodoriV5Mf(config.variant);
-    const styleCaption = resolveV5StyleCaption(resolveRequestCaption(request), {
-      clarityEnabled: request.clarityStyleEnabled ?? config.clarityStyleEnabled,
-      defaultStyleCaption: request.defaultStyleCaption ?? config.defaultStyleCaption,
+    // Continuation requires BOTH continuation_wav and original_text; continuation mode
+    // starts mid-utterance so no default leading delivery tag is auto-prepended.
+    const contWavRaw = (request.continuationWav ?? config.continuationWav)?.trim() ?? '';
+    const origTextRaw = (request.originalText ?? config.originalText)?.trim() ?? '';
+    const hasContinuation = contWavRaw !== '' && origTextRaw !== '';
+    const input = sanitizeV5TaggedText(request.text, {
+      emotion: request.emotion,
+      ...(hasContinuation ? { ensureLeadingTag: false, continuation: true } : {}),
     });
+    const styleCaption = resolveV5RequestStyleCaption(request, config, input);
+
+    const rawSchedule =
+      request.tScheduleMode ?? request.voice?.tScheduleMode ?? config.tScheduleMode ?? '';
+    const scheduleCandidate = rawSchedule.trim().toLowerCase();
+    const tScheduleMode = V5_VALID_SCHEDULE_MODES.has(scheduleCandidate) ? scheduleCandidate : '';
+
+    // v5-mf MeanFlow is distilled for fixed 4 steps (never min(4, x)); v5-rf defaults to
+    // 40 steps (24 only when t_schedule_mode === 'nonuniform' with no explicit numSteps).
+    const explicitSteps = request.numSteps ?? request.voice?.numSteps ?? config.numSteps;
     const numSteps = mf
-      ? Math.min(4, Math.max(1, request.voice?.numSteps ?? 4))
-      : Math.min(40, Math.max(1, Math.round(request.voice?.numSteps ?? 24)));
+      ? 4
+      : explicitSteps !== undefined && Number.isFinite(explicitSteps)
+        ? Math.max(1, Math.round(explicitSteps))
+        : tScheduleMode === 'nonuniform'
+          ? 24
+          : 40;
+
+    // Server computes `duration_scale / speed` itself (ylws _build_sampling_request):
+    // do NOT pre-divide durationScale by speed here. Set only one unless intentionally combining.
     const durationScale = request.durationScale ?? config.durationScale;
     const chunkingEnabled = request.chunkingEnabled ?? config.chunkingEnabled;
     const chunkMinChars = request.chunkMinChars ?? config.chunkMinChars;
-    const numCandidates = request.numCandidates ?? config.numCandidates;
-    const continuationWav = request.continuationWav?.trim() ?? '';
-    const originalText = request.originalText?.trim() ?? '';
-    const cfgScaleSpeaker = request.cfgScaleSpeaker ?? request.voice?.cfgScaleSpeaker;
-    const cfgScaleCaption = request.cfgScaleCaption ?? request.voice?.cfgScaleCaption;
-    const cfgScaleStyle = request.cfgScaleStyle ?? request.voice?.cfgScaleStyle;
-    const cfgScaleTag = request.cfgScaleTag ?? request.voice?.cfgScaleTag;
-    const cfgScaleText = request.cfgScaleText ?? request.voice?.cfgScaleText;
-    const speakerKvScale = request.speakerKvScale ?? request.voice?.speakerKvScale;
-    const speakerKvMinT = request.speakerKvMinT ?? request.voice?.speakerKvMinT;
-    const tScheduleMode =
-      (request.tScheduleMode ?? request.voice?.tScheduleMode ?? config.tScheduleMode)?.trim() ?? '';
+    const loraAdapter = (
+      request.loraAdapter ??
+      request.voice?.loraAdapter ??
+      config.loraAdapter ??
+      ''
+    ).trim();
+    const cfgScaleText = request.cfgScaleText ?? request.voice?.cfgScaleText ?? config.cfgScaleText;
+    const cfgScaleSpeaker =
+      request.cfgScaleSpeaker ?? request.voice?.cfgScaleSpeaker ?? config.cfgScaleSpeaker;
+    const cfgScaleCaption =
+      request.cfgScaleCaption ?? request.voice?.cfgScaleCaption ?? config.cfgScaleCaption;
+    const cfgScaleVoice =
+      request.cfgScaleVoice ?? request.voice?.cfgScaleVoice ?? config.cfgScaleVoice;
+    const cfgScaleStyle =
+      request.cfgScaleStyle ?? request.voice?.cfgScaleStyle ?? config.cfgScaleStyle;
+    const cfgScaleTag = request.cfgScaleTag ?? request.voice?.cfgScaleTag ?? config.cfgScaleTag;
+    const speakerKvScale =
+      request.speakerKvScale ?? request.voice?.speakerKvScale ?? config.speakerKvScale;
+    const speakerKvMinT =
+      request.speakerKvMinT ?? request.voice?.speakerKvMinT ?? config.speakerKvMinT;
+    const voiceCaptionRaw =
+      request.voiceCaption ?? request.voice?.voiceCaption ?? config.voiceCaption;
+    const voiceCaption = mf ? '' : sanitizeV5VoiceCaption(voiceCaptionRaw);
+    const seed = request.seed ?? request.voice?.seed ?? config.seed;
+    const model = (request.model ?? config.model ?? 'irodori-tts').trim() || 'irodori-tts';
+
     return {
       url: `${baseUrl}/v1/audio/speech`,
       body: {
-        model: 'irodori-tts',
-        input: sanitizeV5TaggedText(request.text, { emotion: request.emotion }),
+        model,
+        input,
+        // No reference audio -> explicit voice 'none' (upstream voice_caption / no-ref convention);
+        // when sending ref_wavs/ref_wav omit `voice` so it is never mapped onto reference fields.
+        ...(hasSpeakerRef ? {} : { voice: 'none' }),
         response_format: 'wav',
         speed,
         irodori: {
-          ...(request.voice?.refWavs && request.voice.refWavs.length > 0
-            ? { ref_wavs: request.voice.refWavs }
-            : { ref_wav: refWav }),
+          // Server rejects combining ref_wav and ref_wavs (HTTP 400). Non-empty ref_wavs
+          // wins; otherwise non-empty ref_wav; otherwise neither.
+          ...(refWavs.length > 0
+            ? { ref_wavs: refWavs }
+            : refWav !== ''
+              ? { ref_wav: refWav }
+              : {}),
           ...(styleCaption !== '' ? { style_caption: styleCaption } : {}),
           num_steps: numSteps,
           ...(!mf
             ? {
+                // v5-rf supports CFG, voice_caption, LoRA, speaker_kv_* and RF schedule.
+                // voice_caption is mutually exclusive with ref_wav/ref_wavs (ref wins).
+                ...(!hasSpeakerRef && voiceCaption !== '' ? { voice_caption: voiceCaption } : {}),
+                // Server ignores LoRA unless IRODORI_V5_DISABLE_LORA=0; pass through for v5-rf.
+                ...(loraAdapter !== '' ? { lora_adapter: loraAdapter } : {}),
                 ...(cfgScaleText !== undefined ? { cfg_scale_text: cfgScaleText } : {}),
                 ...(cfgScaleSpeaker !== undefined ? { cfg_scale_speaker: cfgScaleSpeaker } : {}),
                 ...(cfgScaleCaption !== undefined ? { cfg_scale_caption: cfgScaleCaption } : {}),
+                ...(cfgScaleVoice !== undefined ? { cfg_scale_voice: cfgScaleVoice } : {}),
                 ...(cfgScaleStyle !== undefined ? { cfg_scale_style: cfgScaleStyle } : {}),
                 ...(cfgScaleTag !== undefined ? { cfg_scale_tag: cfgScaleTag } : {}),
-                ...(speakerKvScale !== undefined ? { speaker_kv_scale: speakerKvScale } : {}),
-                ...(speakerKvMinT !== undefined ? { speaker_kv_min_t: speakerKvMinT } : {}),
+                // speaker_kv_* only applies with speaker reference audio (and never on v5-mf).
+                ...(hasSpeakerRef && speakerKvScale !== undefined
+                  ? { speaker_kv_scale: speakerKvScale }
+                  : {}),
+                ...(hasSpeakerRef && speakerKvMinT !== undefined
+                  ? { speaker_kv_min_t: speakerKvMinT }
+                  : {}),
                 ...(tScheduleMode !== '' ? { t_schedule_mode: tScheduleMode } : {}),
               }
             : {}),
           ...(durationScale !== undefined ? { duration_scale: durationScale } : {}),
           ...(chunkingEnabled !== undefined ? { chunking_enabled: chunkingEnabled } : {}),
           ...(chunkMinChars !== undefined ? { chunk_min_chars: chunkMinChars } : {}),
-          ...(numCandidates !== undefined && numCandidates > 1
-            ? { num_candidates: numCandidates }
-            : {}),
-          ...(continuationWav !== '' && originalText !== ''
-            ? { continuation_wav: continuationWav, original_text: originalText }
-            : {}),
+          // ylws HTTP endpoint only encodes result.audio (candidate 0) and silently drops
+          // candidates 2..N while still charging generation compute -> force num_candidates: 1.
+          num_candidates: 1,
+          ...(seed !== undefined && Number.isInteger(seed) ? { seed } : {}),
+          ...(hasContinuation ? { continuation_wav: contWavRaw, original_text: origTextRaw } : {}),
         },
       },
     };
   }
 
+  // v4 Irodori payload: unchanged except `ref_wav` / `ref_wavs` mutual exclusion.
+  const caption = resolveRequestCaption(request);
   return {
     url: `${baseUrl}/v1/audio/speech`,
     body: {
@@ -492,10 +633,8 @@ export function buildTtsRequestPayload(
       response_format: 'wav',
       speed,
       irodori: {
-        ref_wav: refWav,
-        ...(request.voice?.refWavs && request.voice.refWavs.length > 0
-          ? { ref_wavs: request.voice.refWavs }
-          : {}),
+        // Never send ref_wav and ref_wavs together; non-empty ref_wavs wins.
+        ...(refWavs.length > 0 ? { ref_wavs: refWavs } : { ref_wav: refWavRaw }),
         ...(request.voice?.loraAdapter ? { lora_adapter: request.voice.loraAdapter } : {}),
         caption,
         speaker_kv_scale: request.voice?.speakerKvScale ?? IRODORI_SPEAKER_KV_SCALE,
@@ -589,8 +728,13 @@ export class TtsClient {
 
   /** Synthesize a line; never throws — failures return a silent WAV fallback. */
   async synthesize(request: TtsSynthesisRequest): Promise<TtsAudioResult> {
-    const rawCaption = sanitizeTtsCaption(request.caption ?? request.voice?.caption);
-    const caption = resolveRequestCaption(request);
+    const v5 = isIrodoriV5(this.config.variant);
+    const rawCaption = v5
+      ? sanitizeV5StyleCaption(request.caption ?? request.voice?.caption)
+      : sanitizeTtsCaption(request.caption ?? request.voice?.caption);
+    const caption = v5
+      ? resolveV5RequestStyleCaption(request, this.config)
+      : resolveRequestCaption(request);
     const emotion = (request.emotion ?? rawCaption).trim() || 'neutral';
     const refWav = request.voice?.refWav ?? '';
 
@@ -615,6 +759,17 @@ export class TtsClient {
 
     const payload = buildTtsRequestPayload(request, this.config);
     if (payload === null) return fallback('tts_disabled');
+
+    // v5 tag-only / stage-direction-only input (`[轻笑]`, `[pause]`, etc.) sanitizes to no
+    // spoken words: skip HTTP cleanly (server also enforces input min_length=1) instead of
+    // sending an empty input or a bare fallback tag.
+    if (this.config.provider === 'irodori') {
+      const effectiveInput = String(payload.body['input'] ?? '');
+      const hasNoSpoken = v5
+        ? extractSpeakableV5Text(effectiveInput).length === 0
+        : effectiveInput.trim().length === 0;
+      if (hasNoSpoken) return fallback('empty_text');
+    }
 
     const cacheKey = buildTtsCacheKey(request, this.config.provider, this.config);
     const cachePath =

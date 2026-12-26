@@ -26,9 +26,9 @@ import { actingPersonaPrompt, dialoguePersonaPrompt, type PersonaEntry } from '.
 import { LINE_LIMITS, TERSE_CHARACTER_IDS, type StoryLanguage } from './prompts.js';
 import { inferEmotionFromBeat, sanitizeTtsCaption } from './ttsText.js';
 import {
-  DEFAULT_V5_CLARITY_STYLE_CAPTION,
   isIrodoriV5,
-  V5_MF_VOICE_DIRECTION_RULES,
+  sanitizeV5StyleCaption,
+  v5VoiceDirectionRulesForVariant,
 } from '../tts/irodoriV5.js';
 
 export interface PolishDialogueLine {
@@ -198,7 +198,7 @@ export async function directBandoriVoices(
     'You are the voice recording director for BanG Dream! TTS synthesis.',
     ...(v5
       ? [
-          V5_MF_VOICE_DIRECTION_RULES,
+          v5VoiceDirectionRulesForVariant(options.ttsVariant),
           'Every `ttsCaption` MUST be concise natural English for `style_caption` with clear articulation (never Japanese-only prosody or Chinese).',
         ]
       : [
@@ -245,12 +245,10 @@ export async function directBandoriVoices(
         const id = row.id.trim();
         const targetBeat = sayBeats.find((b) => b.id === id);
         const emotion = targetBeat !== undefined ? inferEmotionFromBeat(targetBeat) : undefined;
-        // Route v4 through JP caption hygiene; v5 style_caption is English.
-        const compact = row.ttsCaption.replace(/\s+/g, ' ').trim();
+        // Route v4 through JP caption hygiene; v5 uses English style_caption sanitizer
+        // (no JP template fill, no 120-char mid-word cut, ≤256-token word/clause cap).
         const cleaned = v5
-          ? /^[\x20-\x7e]+$/.test(compact)
-            ? compact.slice(0, 120)
-            : DEFAULT_V5_CLARITY_STYLE_CAPTION
+          ? sanitizeV5StyleCaption(row.ttsCaption)
           : sanitizeTtsCaption(row.ttsCaption, emotion);
         if (cleaned !== '') dirMap.set(id, cleaned);
       }

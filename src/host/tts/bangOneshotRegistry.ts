@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { CHARACTER_PROFILES } from '../../common/bandori/characters.js';
-import { isIrodoriV5Mf } from './irodoriV5.js';
+import { isIrodoriV5, isIrodoriV5Mf } from './irodoriV5.js';
 import type { TtsVoiceProfile } from './ttsClient.js';
 
 export const ONESHOT_DEFAULT_RECIPE = 'main120_cap7' as const;
@@ -235,12 +235,30 @@ export function createBangOneshotRegistry(
     ): TtsVoiceProfile | undefined {
       const voice = byCharacterId.get(characterId);
       if (voice === undefined) return undefined;
+
+      // v5 variants: never carry over v4 `emotion_storage` JP `caption` (style_caption is
+      // English) or v4 `main120_cap7` recipe steps/CFG defaults (which would override v5
+      // defaults 4 / 40). `ttsClient` applies variant-exact defaults and gating.
+      if (isIrodoriV5Mf(variant)) {
+        return {
+          characterId,
+          refWav: voice.serverRefWav,
+          numSteps: 4,
+        };
+      }
+      if (isIrodoriV5(variant)) {
+        return {
+          characterId,
+          refWav: voice.serverRefWav,
+        };
+      }
+
       const caption = voice.emotions[emotion] ?? voice.emotions['平静'] ?? '';
       return {
         characterId,
         refWav: voice.serverRefWav,
         caption,
-        numSteps: isIrodoriV5Mf(variant) ? Math.min(4, voice.numSteps) : voice.numSteps,
+        numSteps: voice.numSteps,
         cfgScaleSpeaker: voice.cfgScaleSpeaker,
         cfgScaleCaption: voice.cfgScaleCaption,
         cfgScaleText: voice.cfgScaleText,

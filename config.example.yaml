@@ -94,3 +94,17 @@ tts:
   lookahead: 4 # BANDORI_TTS_LOOKAHEAD
   timbreLockMode: 'normal' # BANDORI_TTS_TIMBRE_LOCK ("normal" | "off")
   oneshotConfigPath: '' # BANDORI_TTS_ONESHOT_CONFIG (optional plugin_config_oneshot_bang.json)
+  variant: 'v4' # BANDORI_TTS_VARIANT ('v4' default | 'v5-mf' MeanFlow 4 steps | 'v5-rf' standard RF 40 steps)
+  clarityStyleEnabled: false # BANDORI_TTS_CLARITY_STYLE (v5 clarity style_caption merge)
+  defaultStyleCaption: '' # BANDORI_TTS_DEFAULT_STYLE_CAPTION (v5 English clarity/default caption)
+  # v5 notes (snake_case YAML aliases such as t_schedule_mode / num_steps / duration_scale /
+  # style_caption / voice_caption / cfg_scale_* / num_candidates / continuation_wav /
+  # original_text / lora_adapter are normalized automatically; camelCase wins if both set):
+  # - v5-mf: fixed num_steps=4, no voice_caption, no cfg_scale_*, no lora_adapter/speaker_kv_*.
+  # - v5-rf: default num_steps=40 (24 when tScheduleMode: nonuniform), optional voice_caption
+  #   (mutually exclusive with ref_wav/ref_wavs), lora_adapter honored only when server has
+  #   IRODORI_V5_DISABLE_LORA=0, speaker_kv_* only with speaker ref.
+  # - duration_scale is combined by the server as duration_scale / speed; set only one of
+  #   durationScale or speed/ttsSpeed unless intentionally combining. HTTP num_candidates is always 1.
+  # tScheduleMode: 'linear' # BANDORI_TTS_T_SCHEDULE_MODE ('linear' | 'sway' | 'nonuniform')
+  # numSteps: 40 # BANDORI_TTS_NUM_STEPS

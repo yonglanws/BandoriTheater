@@ -193,7 +193,9 @@ export type RagConfig = z.infer<typeof RagConfigSchema>;
 export const TTS_PROVIDERS = ['none', 'gpt-sovits', 'irodori'] as const;
 export type TtsProvider = (typeof TTS_PROVIDERS)[number];
 
-export const TtsConfigSchema = z.object({
+export const TTS_SCHEDULE_MODES = ['linear', 'sway', 'nonuniform'] as const;
+
+export const TtsConfigObjectSchema = z.object({
   provider: z.enum(TTS_PROVIDERS).default('none'),
   baseUrl: z.string().default(''),
   apiKey: z.string().default(''),
@@ -204,14 +206,162 @@ export const TtsConfigSchema = z.object({
   /** Optional path to operator-supplied `plugin_config_oneshot_bang.json`. */
   oneshotConfigPath: z.string().default(''),
   variant: z.enum(['v4', 'v5-mf', 'v5-rf']).default('v4'),
-  durationScale: z.number().positive().optional(),
+  durationScale: z
+    .number()
+    .positive()
+    .optional()
+    .describe(
+      'v5 duration_scale (>1 slower). Server combines duration_scale and speed as duration_scale / speed, so set only one of durationScale or speed/ttsSpeed unless intentionally combining.',
+    ),
+  numSteps: z
+    .number()
+    .int()
+    .positive()
+    .optional()
+    .describe(
+      'v5-rf num_steps (default 40; defaults to 24 only when tScheduleMode is nonuniform). v5-mf always uses fixed 4 steps and ignores this.',
+    ),
   chunkMinChars: z.number().int().positive().optional(),
   chunkingEnabled: z.boolean().optional(),
   clarityStyleEnabled: z.boolean().default(false),
   defaultStyleCaption: z.string().default(''),
-  numCandidates: z.number().int().min(1).max(4).optional(),
-  tScheduleMode: z.string().optional(),
+  styleCaption: z
+    .string()
+    .optional()
+    .describe(
+      'Explicit English v5 style_caption default (how the line is spoken; YAML alias style_caption). v5 never falls back to Japanese v4 captions.',
+    ),
+  voiceCaption: z
+    .string()
+    .optional()
+    .describe(
+      'v5-rf voice_caption (who speaks: pitch, resonance, texture). Never sent for v5-mf and mutually exclusive with reference audio ref_wav/ref_wavs (YAML alias voice_caption).',
+    ),
+  cfgScaleText: z
+    .number()
+    .min(0)
+    .optional()
+    .describe('v5-rf cfg_scale_text (ignored/omitted on v5-mf).'),
+  cfgScaleSpeaker: z
+    .number()
+    .min(0)
+    .optional()
+    .describe('v5-rf cfg_scale_speaker (ignored/omitted on v5-mf).'),
+  cfgScaleVoice: z
+    .number()
+    .min(0)
+    .optional()
+    .describe('v5-rf cfg_scale_voice (ignored/omitted on v5-mf).'),
+  cfgScaleStyle: z
+    .number()
+    .min(0)
+    .optional()
+    .describe('v5-rf cfg_scale_style (ignored/omitted on v5-mf).'),
+  cfgScaleTag: z
+    .number()
+    .min(0)
+    .optional()
+    .describe('v5-rf cfg_scale_tag (ignored/omitted on v5-mf).'),
+  cfgScaleCaption: z
+    .number()
+    .min(0)
+    .optional()
+    .describe('v5-rf cfg_scale_caption alias (ignored/omitted on v5-mf).'),
+  speakerKvScale: z
+    .number()
+    .positive()
+    .optional()
+    .describe('v5-rf speaker_kv_scale (only sent with speaker reference audio; never on v5-mf).'),
+  speakerKvMinT: z
+    .number()
+    .min(0)
+    .max(1)
+    .optional()
+    .describe('v5-rf speaker_kv_min_t in [0,1] (only with speaker reference; never on v5-mf).'),
+  loraAdapter: z
+    .string()
+    .optional()
+    .describe(
+      'v5-rf lora_adapter (omitted on v5-mf). Server requires IRODORI_V5_DISABLE_LORA=0 to honor LoRA on v5.',
+    ),
+  continuationWav: z
+    .string()
+    .optional()
+    .describe('Continuation reference audio; must be paired with originalText to take effect.'),
+  originalText: z
+    .string()
+    .optional()
+    .describe('Transcript of continuationWav; must be paired with continuationWav.'),
+  seed: z.number().int().optional().describe('Optional Irodori seed for reproducible sampling.'),
+  model: z.string().optional().describe('OpenAI speech model field (default irodori-tts).'),
+  numCandidates: z
+    .number()
+    .int()
+    .min(1)
+    .max(4)
+    .optional()
+    .describe(
+      'Candidate count setting. HTTP transport always forces num_candidates: 1 because the ylws HTTP endpoint only encodes result.audio (first candidate) and drops candidates 2..N.',
+    ),
+  tScheduleMode: z
+    .enum(TTS_SCHEDULE_MODES)
+    .optional()
+    .describe(
+      'v5-rf t_schedule_mode: linear | sway | nonuniform (nonuniform defaults to 24 steps when numSteps unset). Ignored by v5-mf.',
+    ),
 });
+
+/**
+ * Normalize snake_case YAML keys for TTS options into camelCase. When both are
+ * present, the canonical camelCase key wins. Pure and idempotent.
+ */
+export function normalizeTtsConfigAliases(input: unknown): unknown {
+  if (!isPlainRecord(input)) return input;
+  const out: Record<string, unknown> = { ...input };
+  for (const [snake, camel] of Object.entries(TTS_YAML_ALIASES)) {
+    if (Object.prototype.hasOwnProperty.call(input, snake)) {
+      if (!Object.prototype.hasOwnProperty.call(out, camel) || out[camel] === undefined) {
+        out[camel] = input[snake];
+      }
+      delete out[snake];
+    }
+  }
+  if (typeof out.tScheduleMode === 'string') {
+    out.tScheduleMode = out.tScheduleMode.trim().toLowerCase();
+  }
+  return out;
+}
+
+/** snake_case YAML alias -> canonical camelCase `tts` config field. */
+export const TTS_YAML_ALIASES: Readonly<Record<string, string>> = {
+  t_schedule_mode: 'tScheduleMode',
+  num_steps: 'numSteps',
+  duration_scale: 'durationScale',
+  chunk_min_chars: 'chunkMinChars',
+  chunking_enabled: 'chunkingEnabled',
+  clarity_style_enabled: 'clarityStyleEnabled',
+  default_style_caption: 'defaultStyleCaption',
+  style_caption: 'styleCaption',
+  voice_caption: 'voiceCaption',
+  cfg_scale_style: 'cfgScaleStyle',
+  cfg_scale_tag: 'cfgScaleTag',
+  cfg_scale_text: 'cfgScaleText',
+  cfg_scale_speaker: 'cfgScaleSpeaker',
+  cfg_scale_voice: 'cfgScaleVoice',
+  cfg_scale_caption: 'cfgScaleCaption',
+  speaker_kv_scale: 'speakerKvScale',
+  speaker_kv_min_t: 'speakerKvMinT',
+  num_candidates: 'numCandidates',
+  continuation_wav: 'continuationWav',
+  original_text: 'originalText',
+  lora_adapter: 'loraAdapter',
+  timbre_lock_mode: 'timbreLockMode',
+  oneshot_config_path: 'oneshotConfigPath',
+  base_url: 'baseUrl',
+  api_key: 'apiKey',
+};
+
+export const TtsConfigSchema = z.preprocess(normalizeTtsConfigAliases, TtsConfigObjectSchema);
 export type TtsConfig = z.infer<typeof TtsConfigSchema>;
 
 // ---------------------------------------------------------------------------
@@ -385,6 +535,19 @@ export const BANDORI_ENV_SPECS: readonly BandoriEnvSpec[] = [
   envSpec('BANDORI_TTS_CLARITY_STYLE', 'tts', 'clarityStyleEnabled', 'bool'),
   envSpec('BANDORI_TTS_DEFAULT_STYLE_CAPTION', 'tts', 'defaultStyleCaption', 'string'),
   envSpec('BANDORI_TTS_NUM_CANDIDATES', 'tts', 'numCandidates', 'int'),
+  envSpec('BANDORI_TTS_T_SCHEDULE_MODE', 'tts', 'tScheduleMode', 'string'),
+  envSpec('BANDORI_TTS_NUM_STEPS', 'tts', 'numSteps', 'int'),
+  envSpec('BANDORI_TTS_STYLE_CAPTION', 'tts', 'styleCaption', 'string'),
+  envSpec('BANDORI_TTS_VOICE_CAPTION', 'tts', 'voiceCaption', 'string'),
+  envSpec('BANDORI_TTS_LORA_ADAPTER', 'tts', 'loraAdapter', 'string'),
+  envSpec('BANDORI_TTS_SEED', 'tts', 'seed', 'int'),
+  envSpec('BANDORI_TTS_CFG_SCALE_TEXT', 'tts', 'cfgScaleText', 'float'),
+  envSpec('BANDORI_TTS_CFG_SCALE_SPEAKER', 'tts', 'cfgScaleSpeaker', 'float'),
+  envSpec('BANDORI_TTS_CFG_SCALE_VOICE', 'tts', 'cfgScaleVoice', 'float'),
+  envSpec('BANDORI_TTS_CFG_SCALE_STYLE', 'tts', 'cfgScaleStyle', 'float'),
+  envSpec('BANDORI_TTS_CFG_SCALE_TAG', 'tts', 'cfgScaleTag', 'float'),
+  envSpec('BANDORI_TTS_SPEAKER_KV_SCALE', 'tts', 'speakerKvScale', 'float'),
+  envSpec('BANDORI_TTS_SPEAKER_KV_MIN_T', 'tts', 'speakerKvMinT', 'float'),
 ];
 
 /** Normalize CLI/server aliases before Zod validates `tts.variant`. */
@@ -527,6 +690,8 @@ export function applyBandoriEnv(
       target[key] = merged;
     } else if (section === 'tts' && key === 'variant') {
       target[key] = normalizeTtsVariantEnv(parsed);
+    } else if (section === 'tts' && key === 'tScheduleMode' && typeof parsed === 'string') {
+      target[key] = parsed.trim().toLowerCase();
     } else {
       target[key] = parsed;
     }

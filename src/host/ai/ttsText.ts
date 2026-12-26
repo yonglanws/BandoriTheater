@@ -12,7 +12,15 @@
  */
 import type { SayBeat, StoryScript } from '../../common/storySchema.js';
 import { getCharacterProfile } from '../../common/bandori/characters.js';
-import { isIrodoriV5, sanitizeV5TaggedText, V5_MF_TRANSLATE_RULES } from '../tts/irodoriV5.js';
+import {
+  extractSpeakableV5Text,
+  isIrodoriV5,
+  isIrodoriV5Mf,
+  sanitizeV5StyleCaption,
+  sanitizeV5TaggedText,
+  v5StylePhraseForEmotion,
+  v5TranslateRulesForVariant,
+} from '../tts/irodoriV5.js';
 import { isAbortError, parseJsonResponse, type LlmClient, type LlmMessage } from './llmClient.js';
 
 export const BANG_EMOTIONS = ['平静', '开心', '生气', '伤心', '害羞', '惊讶'] as const;
@@ -67,8 +75,21 @@ const KANA_CAPTION_RE = /[ぁ-んァ-ヶ]/u;
  * the Japanese `DEFAULT_EMOTION_CAPTIONS` prosody fallback.
  *
  * Only applied to `ttsCaption` — never to spoken `textOverride` (`isJapaneseSpeechText`).
+ *
+ * When `ttsVariant` is a v5 variant, routes to the v5 English `style_caption` branch:
+ * no JP template fill, no `...` → `。` conversion, word/clause-boundary ≤256-token cap
+ * (`''` when invalid so transport emotion/clarity fallback applies cleanly).
+ *
+ * Emoji note: Bandori has NO `♪`→`🎵` rewrite and NO emoji-budget function; the only emoji
+ * feature is the v4-only prompt line below (gated `!v5`), and v5 transport sanitization
+ * additionally strips all emoji and music notes from `textOverride`.
  */
-export function sanitizeTtsCaption(caption: string, emotion?: BangEmotion): string {
+export function sanitizeTtsCaption(
+  caption: string,
+  emotion?: BangEmotion,
+  ttsVariant?: string,
+): string {
+  if (isIrodoriV5(ttsVariant)) return sanitizeV5StyleCaption(caption);
   const fallback =
     emotion !== undefined ? DEFAULT_EMOTION_CAPTIONS[emotion] : DEFAULT_EMOTION_CAPTIONS['平静'];
   const cleaned = caption
@@ -126,6 +147,10 @@ export interface TranslateBatchOptions {
   /** When provided, translate only `say` beats whose `id` is in this set. */
   readonly onlyBeatIds?: readonly string[];
   readonly ttsVariant?: string;
+  /** Continuation mode (`continuation_wav` + `original_text`): no auto leading delivery tag. */
+  readonly continuation?: boolean;
+  readonly continuationWav?: string;
+  readonly originalText?: string;
 }
 
 function normalizeEmotion(raw: unknown, fallback: BangEmotion): BangEmotion {
@@ -198,12 +223,12 @@ export function buildTranslateMessages(
     '- Preserve pauses (`……`), hesitation, breathing, and emotional subtext.',
     '- Choose emotion ONLY from: 平静, 开心, 生气, 伤心, 害羞, 惊讶.',
     v5
-      ? '- `ttsCaption`: 1–3 short English style_caption delivery phrases with clear articulation (never age, gender, or voice identity).'
+      ? '- `ttsCaption` (sent as `style_caption`): 1–3 short English style_caption delivery phrases with clear articulation describing how to speak (never Japanese prosody, never age, gender, or voice identity).'
       : '- `ttsCaption`: 2–3 short Japanese prosody/breath phrases describing delivery ONLY (never age, gender, or voice identity).',
     '- For sad/angry lines, do NOT use bright/smiling wording.',
     '- `ttsSpeed`: 0.92–1.08 normally, 0.85–1.18 only when `specialScene: true`.',
     '- Mark `specialScene: true` on at most 1–2 climax lines per batch.',
-    ...(isIrodoriV5(ttsVariant) ? [V5_MF_TRANSLATE_RULES] : []),
+    ...(v5 ? [v5TranslateRulesForVariant(ttsVariant)] : []),
     'Return ONE JSON object: { "lines": [{ "beatId": "...", "jpText": "...", "emotion": "...", "ttsCaption": "...", "ttsSpeed": 1.0, "specialScene": false }] }.',
   ].join('\n');
 
@@ -223,6 +248,16 @@ export function buildTranslateMessages(
     { role: 'system', content: system },
     { role: 'user', content: user },
   ];
+}
+
+/** v5 rescue prompt: English tags + English `ttsCaption` (`style_caption`), split MF vs RF. */
+export function buildV5RescueSystemPrompt(variant?: string): string {
+  const common =
+    'Translate these BanG Dream! CN lines into 100% natural spoken JAPANESE WITH KANA (zero simplified Chinese characters!). Use lower-case English inline tags in [...] such as [calm, composed] or [tearful, trembling] (at most 4 per line), put sound tags such as [soft inhalation], [soft breathy sigh] or [laughing] at sound positions (sound before delivery, delivery inside <soft> and before <slow>/<fast>/<forceful>), and NEVER output mood emoji or Chinese/Japanese stage directions. Write "ttsCaption" as short English style_caption phrases (never Japanese prosody conventions).';
+  const modelLine = isIrodoriV5Mf(variant)
+    ? ' This line runs on v5-mf MeanFlow (fixed 4 steps, style_caption only — keep tags and English style_caption aligned).'
+    : ' This line runs on v5-rf standard RF (default 40 steps; optional voice_caption without reference audio and cfg_scale_* guidance are supported by request settings, while your ttsCaption output is English style_caption).';
+  return `${common}${modelLine} Return JSON: { "lines": [{ "beatId": "...", "jpText": "...", "emotion": "平静|开心|生气|伤心|害羞|惊讶", "ttsCaption": "calm, composed delivery", "ttsSpeed": 1.0, "specialScene": false }] }.`;
 }
 
 /**
@@ -268,6 +303,9 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
   const failedBeatIds: string[] = [];
   let lastModel = 'llm';
   const v5 = isIrodoriV5(options.ttsVariant);
+  const continuation =
+    options.continuation === true ||
+    Boolean(options.continuationWav?.trim() && options.originalText?.trim());
 
   for (let start = 0; start < sayEntries.length; start += batchSize) {
     if (options.signal?.aborted) {
@@ -316,9 +354,18 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
       if (options.story.language === 'jp' && isJapaneseSpeechText(beat.body)) {
         results.set(beat.id, {
           beatId: beat.id,
-          jpText: v5 ? sanitizeV5TaggedText(beat.body, { emotion: fallbackEmotion }) : beat.body,
+          jpText: v5
+            ? sanitizeV5TaggedText(beat.body, {
+                emotion: fallbackEmotion,
+                ensureLeadingTag: !continuation,
+                continuation,
+              })
+            : beat.body,
           emotion: fallbackEmotion,
-          ttsCaption: DEFAULT_EMOTION_CAPTIONS[fallbackEmotion],
+          // v5 must never get the Japanese v4 DEFAULT_EMOTION_CAPTIONS template.
+          ttsCaption: v5
+            ? v5StylePhraseForEmotion(fallbackEmotion)
+            : DEFAULT_EMOTION_CAPTIONS[fallbackEmotion],
           ttsSpeed: 1,
           specialScene: false,
         });
@@ -329,11 +376,13 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
       const emotion = normalizeEmotion(raw?.emotion, fallbackEmotion);
       const jpCandidate =
         v5 && rawJpCandidate !== ''
-          ? sanitizeV5TaggedText(rawJpCandidate, { emotion, ensureLeadingTag: true })
+          ? sanitizeV5TaggedText(rawJpCandidate, {
+              emotion,
+              ensureLeadingTag: !continuation,
+              continuation,
+            })
           : rawJpCandidate;
-      const speechCheck = v5
-        ? jpCandidate.replace(/\[[^\]]*\]|<\/?[a-z]+>/gi, '').trim()
-        : jpCandidate;
+      const speechCheck = v5 ? extractSpeakableV5Text(jpCandidate) : jpCandidate;
       if (speechCheck !== '' && isJapaneseSpeechText(speechCheck)) {
         const specialScene = raw?.specialScene === true;
         results.set(beat.id, {
@@ -343,6 +392,7 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
           ttsCaption: sanitizeTtsCaption(
             typeof raw?.ttsCaption === 'string' ? raw.ttsCaption : '',
             emotion,
+            options.ttsVariant,
           ),
           ttsSpeed: clampTtsSpeed(
             typeof raw?.ttsSpeed === 'number' ? raw.ttsSpeed : undefined,
@@ -369,8 +419,9 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
         const rescueMsgs: LlmMessage[] = [
           {
             role: 'system',
-            content:
-              'Translate these BanG Dream! CN lines into 100% natural spoken JAPANESE WITH KANA (zero simplified Chinese characters!). Return JSON: { "lines": [{ "beatId": "...", "jpText": "...", "emotion": "平静|开心|生气|伤心|害羞|惊讶", "ttsCaption": "short JP prosody", "ttsSpeed": 1.0, "specialScene": false }] }.',
+            content: v5
+              ? buildV5RescueSystemPrompt(options.ttsVariant)
+              : 'Translate these BanG Dream! CN lines into 100% natural spoken JAPANESE WITH KANA (zero simplified Chinese characters!). Return JSON: { "lines": [{ "beatId": "...", "jpText": "...", "emotion": "平静|开心|生气|伤心|害羞|惊讶", "ttsCaption": "short JP prosody", "ttsSpeed": 1.0, "specialScene": false }] }.',
           },
           {
             role: 'user',
@@ -404,8 +455,14 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
           if (!entry || !jp) continue;
           const fallbackEmotion = inferEmotionFromBeat(entry.beat);
           const emotion = normalizeEmotion(rec.emotion, fallbackEmotion);
-          const jpOut = v5 ? sanitizeV5TaggedText(jp, { emotion, ensureLeadingTag: true }) : jp;
-          const speechCheck = v5 ? jpOut.replace(/\[[^\]]*\]|<\/?[a-z]+>/gi, '').trim() : jpOut;
+          const jpOut = v5
+            ? sanitizeV5TaggedText(jp, {
+                emotion,
+                ensureLeadingTag: !continuation,
+                continuation,
+              })
+            : jp;
+          const speechCheck = v5 ? extractSpeakableV5Text(jpOut) : jpOut;
           if (!speechCheck || !isJapaneseSpeechText(speechCheck)) continue;
           results.set(id, {
             beatId: id,
@@ -414,6 +471,7 @@ export async function attachJapaneseTtsDirection(options: TranslateBatchOptions)
             ttsCaption: sanitizeTtsCaption(
               typeof rec.ttsCaption === 'string' ? rec.ttsCaption : '',
               emotion,
+              options.ttsVariant,
             ),
             ttsSpeed: clampTtsSpeed(
               typeof rec.ttsSpeed === 'number' ? rec.ttsSpeed : undefined,

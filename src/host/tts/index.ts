@@ -9,3 +9,4 @@
 export * from './ttsClient.js';
 export * from './ttsPipeline.js';
 export * from './bangOneshotRegistry.js';
+export * from './irodoriV5.js';
